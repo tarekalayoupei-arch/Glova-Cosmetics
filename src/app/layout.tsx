@@ -21,6 +21,8 @@ const cormorant = Cormorant_Garamond({
   variable: "--font-cormorant",
 });
 
+export const metadata: Metadata = {
+  title: { default: "Glova Cosmetics", template: "%s | Glova Cosmetics" },
   description:
     "100% Emirati-owned company based in Business Bay, Dubai, specializing in 300+ authentic Korean skincare, hair care, sun care, and lip care products.",
   openGraph: { type: "website", siteName: "Glova Cosmetics", images: ["/images/glova-logo.png"] },

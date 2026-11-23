@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1795265047992,
+      "tag": "0000_glova_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795272280858,
+      "tag": "0001_product_management_and_enquiries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795290921555,
+      "tag": "0002_arabic_content",
+      "breakpoints": true
+    }
+  ]
+}

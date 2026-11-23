@@ -1,27 +1,23 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import localFont from "next/font/local";
+import { Poppins, Cormorant_Garamond } from "next/font/google";
 import { siteUrl } from "@/lib/site-url";
 import "./globals.css";
 
-const poppins = localFont({
-  src: [
-    { path: "./fonts/poppins-latin-300-normal.woff2", weight: "300", style: "normal" },
-    { path: "./fonts/poppins-latin-400-normal.woff2", weight: "400", style: "normal" },
-    { path: "./fonts/poppins-latin-500-normal.woff2", weight: "500", style: "normal" },
-    { path: "./fonts/poppins-latin-600-normal.woff2", weight: "600", style: "normal" },
-  ],
+const poppins = Poppins({
+  subsets: ["latin"],
+  weight: ["300", "400", "500", "600"],
+  style: ["normal"],
   display: "swap",
   variable: "--font-poppins",
 });
 
-const cormorant = localFont({
-  src: [
-    { path: "./fonts/cormorant-garamond-latin-wght-normal.woff2", weight: "300 700", style: "normal" },
-    { path: "./fonts/cormorant-garamond-latin-wght-italic.woff2", weight: "300 700", style: "italic" },
-  ],
+const cormorant = Cormorant_Garamond({
+  subsets: ["latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  style: ["normal", "italic"],
   display: "swap",
-  adjustFontFallback: "Times New Roman",
+  adjustFontFallback: true,
   variable: "--font-cormorant",
 });
 

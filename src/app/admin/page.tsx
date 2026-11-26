@@ -20,31 +20,29 @@ const groups: { title: string; fields: [keyof SiteSettings, string, ("color" | "
       ["brandName", "Company name"],
       ["logoUrl", "Logo image", "image"],
       ["currency", "Currency prefix (e.g. AED )"],
-      ["whatsappNumber", "WhatsApp number (digits with country code)"],
-      ["arabicEnabled", "Arabic switch (true / false)"],
       ["primaryColor", "Primary rose-bronze color", "color"],
       ["darkColor", "Dark plum/espresso color", "color"],
       ["bgColor", "Page background color", "color"],
       ["cardColor", "Card surface tint", "color"],
       ["borderColor", "Divider / border color", "color"],
-      ["announcement", "Top ribbon text (English)"],
-      ["announcementAr", "Top ribbon text (Arabic)"],
+      ["announcement", "Top metallic ribbon text"],
     ],
   },
   {
     title: "Hero Section",
     fields: [
-      ["heroEyebrow", "Top eyebrow"],
-      ["heroTitle", "Main tagline"],
+      ["heroImage", "Hero image 1", "image"],
+      ["heroImage2", "Hero image 2 (optional)", "image"],
+      ["heroImage3", "Hero image 3 (optional)", "image"],
+      ["heroImage4", "Hero image 4 (optional)", "image"],
+      ["heroImage5", "Hero image 5 (optional)", "image"],
+      ["heroImage6", "Hero image 6 (optional)", "image"],
+      ["heroImage7", "Hero image 7 (optional)", "image"],
+      ["heroImage8", "Hero image 8 (optional)", "image"],
+      ["heroTitle", "Tagline below the images"],
       ["heroButton", "Primary button text"],
       ["heroSecondaryButton", "Secondary button text"],
-      ["heroImage", "Hero image", "image"],
       ["shopTitle", "Catalog section title"],
-      ["heroSubtitle", "Hero description", "area"],
-      ["heroTitleAr", "Hero title (Arabic)"],
-      ["heroButtonAr", "Primary button (Arabic)"],
-      ["shopTitleAr", "Catalog title (Arabic)"],
-      ["heroSubtitleAr", "Hero description (Arabic)", "area"],
     ],
   },
   {
@@ -60,9 +58,6 @@ const groups: { title: string; fields: [keyof SiteSettings, string, ("color" | "
       ["stat4Num", "Stat 4 number"],
       ["stat4Label", "Stat 4 label"],
       ["aboutText", "About description", "area"],
-      ["aboutTextAr", "About description (Arabic)", "area"],
-      ["newsletterTextAr", "Newsletter text (Arabic)", "area"],
-      ["footerTextAr", "Footer text (Arabic)"],
     ],
   },
   {
@@ -236,14 +231,12 @@ async function Products({ editId, currency }: { editId?: number; currency: strin
           <label className="space-y-1 text-xs"><span>Sort order</span><input name="sortOrder" type="number" step="1" defaultValue={p?.sortOrder ?? 0} className={inp} /></label>
         </div>
         <input name="badge" placeholder="Badge (e.g. Bestseller, New)" defaultValue={p?.badge} className={inp} />
-        <input name="nameAr" placeholder="Arabic product name" defaultValue={p?.nameAr} dir="rtl" className={inp} />
-        <textarea name="descriptionAr" placeholder="Arabic description" defaultValue={p?.descriptionAr} rows={3} dir="rtl" className={inp} />
-        <input name="badgeAr" placeholder="Arabic badge" defaultValue={p?.badgeAr} dir="rtl" className={inp} />
         <div className="flex flex-wrap gap-4 rounded-lg bg-[#fdf0eb] p-3 text-xs">
           <label className="flex items-center gap-2"><input type="checkbox" name="visible" defaultChecked={p?.visible ?? true} /> Visible on website</label>
           <label className="flex items-center gap-2"><input type="checkbox" name="featured" defaultChecked={p?.featured ?? false} /> Featured product</label>
         </div>
         <ImageInput name="image" label="Product photo URL" defaultValue={p?.image ?? ""} placeholder="Image URL or upload" required />
+        <ImageInput name="lifestyleImage" label="Lifestyle photo (woman using the product)" defaultValue={p?.lifestyleImage ?? ""} placeholder="Lifestyle photo URL or upload (optional)" />
         <div className="flex gap-2 pt-2">
           <button className="flex-1 bg-[#2e1520] text-white rounded-full py-2.5 text-sm">{p ? "Update product" : "Add product"}</button>
           {p && <a href="/admin?tab=products" className="px-4 py-2 border border-[#dfc1b5] rounded-full text-sm">Cancel</a>}

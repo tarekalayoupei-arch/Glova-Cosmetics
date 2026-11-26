@@ -1,5 +1,5 @@
 {
-  "id": "ba52f6ce-c214-4988-9659-17e60e9dae7b",
+  "id": "130e8ad7-fb6e-43ce-8a51-66f9329fa97e",
   "prevId": "a006f017-02bc-40d9-ba8e-7af9be2c3668",
   "version": "7",
   "dialect": "postgresql",
@@ -243,6 +243,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "lifestyle_image": {
+          "name": "lifestyle_image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
         "rating": {
           "name": "rating",
           "type": "real",
@@ -272,27 +279,6 @@
         },
         "badge": {
           "name": "badge",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "name_ar": {
-          "name": "name_ar",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "description_ar": {
-          "name": "description_ar",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "badge_ar": {
-          "name": "badge_ar",
           "type": "text",
           "primaryKey": false,
           "notNull": true,

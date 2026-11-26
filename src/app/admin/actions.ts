@@ -40,14 +40,12 @@ function productFromForm(fd: FormData) {
     description: String(fd.get("description") ?? "").trim(),
     price: Math.round(parseFloat(String(fd.get("price"))) * 100) || 0,
     image: String(fd.get("image") ?? "").trim(),
+    lifestyleImage: String(fd.get("lifestyleImage") ?? "").trim(),
     rating: Math.min(5, Math.max(0, parseFloat(String(fd.get("rating"))) || 4.8)),
     visible: fd.get("visible") === "on",
     featured: fd.get("featured") === "on",
     stock: Number.isFinite(stock) ? stock : null,
     badge: String(fd.get("badge") ?? "").trim(),
-    nameAr: String(fd.get("nameAr") ?? "").trim(),
-    descriptionAr: String(fd.get("descriptionAr") ?? "").trim(),
-    badgeAr: String(fd.get("badgeAr") ?? "").trim(),
     sortOrder: Math.round(Number(fd.get("sortOrder"))) || 0,
   };
 }

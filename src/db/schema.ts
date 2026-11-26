@@ -18,14 +18,12 @@ export const products = pgTable("products", {
   description: text("description").notNull(),
   price: integer("price").notNull(), // fils/cents
   image: text("image").notNull(),
+  lifestyleImage: text("lifestyle_image").notNull().default(""),
   rating: real("rating").notNull().default(4.8),
   visible: boolean("visible").notNull().default(true),
   featured: boolean("featured").notNull().default(false),
   stock: integer("stock"), // null means availability is not tracked
   badge: text("badge").notNull().default(""),
-  nameAr: text("name_ar").notNull().default(""),
-  descriptionAr: text("description_ar").notNull().default(""),
-  badgeAr: text("badge_ar").notNull().default(""),
   sortOrder: integer("sort_order").notNull().default(0),
 });
 

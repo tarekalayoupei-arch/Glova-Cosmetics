@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { ReactNode } from "react";
 import { Poppins, Cormorant_Garamond } from "next/font/google";
 import { siteUrl } from "@/lib/site-url";
 import { LanguageProvider } from "./LanguageProvider";
@@ -19,10 +20,9 @@ const cormorant = Cormorant_Garamond({
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl()),
-    title: { default: "Glova Cosmetics L.L.C — Authentic Korean Beauty in Dubai", template: "%s — Glova Cosmetics" },
+  title: { default: "Glova Cosmetics L.L.C — Authentic Korean Beauty in Dubai", template: "%s — Glova Cosmetics" },
   description:
     "100% Emirati-owned company based in Business Bay, Dubai, specializing in 300+ authentic Korean skincare and beauty products.",
-
   openGraph: { type: "website", siteName: "Glova Cosmetics", images: ["/images/glova-logo.png"] },
   twitter: { card: "summary_large_image", images: ["/images/glova-logo.png"] },
   robots: { index: true, follow: true },
@@ -30,8 +30,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    // lang and dir are managed by LanguageProvider once the visitor picks a language.
-    <html lang="en" dir="ltr" suppressHydrationWarning className={`${poppins.variable} ${cormorant.variable} ${arabic.variable}`}>
+    <html lang="en" dir="ltr" suppressHydrationWarning className={`${poppins.variable} ${cormorant.variable}`}>
       <body className="font-sans antialiased bg-[#fdf0eb] text-[#4a2535]">
         <LanguageProvider>{children}</LanguageProvider>
       </body>

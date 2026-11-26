@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
 import { Poppins, Cormorant_Garamond } from "next/font/google";
 import { siteUrl } from "@/lib/site-url";
 import { LanguageProvider } from "./LanguageProvider";
@@ -18,18 +17,6 @@ const cormorant = Cormorant_Garamond({
   variable: "--font-serif",
 });
 
-const arabic = localFont({
-  src: [
-    { path: "./fonts/ibm-plex-sans-arabic-300-normal.woff2", weight: "300", style: "normal" },
-    { path: "./fonts/ibm-plex-sans-arabic-400-normal.woff2", weight: "400", style: "normal" },
-    { path: "./fonts/ibm-plex-sans-arabic-500-normal.woff2", weight: "500", style: "normal" },
-    { path: "./fonts/ibm-plex-sans-arabic-600-normal.woff2", weight: "600", style: "normal" },
-  ],
-  display: "swap",
-  variable: "--font-arabic",
-});
-
-export const metadata: Metadata = {
   metadataBase: new URL(siteUrl()),
   title: { default: "Glova Cosmetics L.L.C — Authentic Korean Beauty in Dubai", template: "%s | Glova Cosmetics" },
   description:

@@ -38,6 +38,7 @@ export default function ProductActions({ product, canOrder, currency }: { produc
       const ids = Array.isArray(savedIds) ? savedIds.filter((id): id is number => typeof id === "number") : [];
       const next = saved ? ids.filter((id) => id !== product.id) : [...new Set([...ids, product.id])];
       localStorage.setItem("glova_wishlist", JSON.stringify(next));
+      window.dispatchEvent(new Event("glova:wishlist"));
       setSaved(!saved);
       setNotice(saved ? "Removed from saved products." : "Saved for later.");
     } catch {

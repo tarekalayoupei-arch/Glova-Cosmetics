@@ -19,9 +19,10 @@ const cormorant = Cormorant_Garamond({
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl()),
-  title: { default: "Glova Cosmetics L.L.C — Authentic Korean Beauty in Dubai", template:
+    title: { default: "Glova Cosmetics L.L.C — Authentic Korean Beauty in Dubai", template: "%s — Glova Cosmetics" },
+  description:
+    "100% Emirati-owned company based in Business Bay, Dubai, specializing in 300+ authentic Korean skincare and beauty products.",
 
-    "100% Emirati-owned company based in Business Bay, Dubai, specializing in 300+ authentic Korean skincare, hair care, sun care, and lip care products.",
   openGraph: { type: "website", siteName: "Glova Cosmetics", images: ["/images/glova-logo.png"] },
   twitter: { card: "summary_large_image", images: ["/images/glova-logo.png"] },
   robots: { index: true, follow: true },

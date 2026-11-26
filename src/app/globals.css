@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
-  --font-serif: var(--font-cormorant), ui-serif, Georgia, serif;
+  --font-sans: var(--font-poppins), var(--font-arabic), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-cormorant), var(--font-arabic), ui-serif, Georgia, serif;
 }
 
 html { scroll-behavior: smooth; }
@@ -18,7 +18,7 @@ button:disabled { cursor: not-allowed; }
 .skip-link {
   position: fixed;
   top: 0.75rem;
-  left: 0.75rem;
+  inset-inline-start: 0.75rem;
   z-index: 100;
   transform: translateY(-200%);
   border-radius: 999px;
@@ -28,6 +28,23 @@ button:disabled { cursor: not-allowed; }
   font-size: 0.8rem;
 }
 .skip-link:focus { transform: translateY(0); }
+
+/* Mobile drawer: anchored to the inline-start edge so it mirrors in RTL.
+   The hidden offset flips with the writing direction. */
+:root { --drawer-hidden: -100%; }
+:root[dir="rtl"] { --drawer-hidden: 100%; }
+
+.drawer-panel {
+  inset-inline-start: 0;
+  transform: translateX(var(--drawer-hidden));
+  transition: transform 340ms cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform;
+}
+.drawer-panel[data-open="true"] { transform: translateX(0); }
+
+/* Arabic reads better with slightly looser line height. */
+:root[dir="rtl"] body { line-height: 1.75; }
+:root[dir="rtl"] .font-serif { font-style: normal; letter-spacing: 0; }
 
 /* Hero slider: slow zoom on the active image */
 @keyframes hero-zoom {
@@ -50,4 +67,5 @@ button:disabled { cursor: not-allowed; }
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .drawer-panel { transition: none; }
 }

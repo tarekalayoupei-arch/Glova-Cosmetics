@@ -5,6 +5,9 @@ import type { CSSProperties, FormEvent, ReactNode } from "react";
 import type { Product } from "@/lib/products";
 import type { SiteSettings } from "@/lib/settings";
 import HeroSlider from "./HeroSlider";
+import SiteHeader, { WISHLIST_EVENT } from "./SiteHeader";
+import { useLang } from "./LanguageProvider";
+import { NAV_KEYS, NAV_TARGETS } from "@/lib/i18n";
 
 type Cart = Record<number, number>;
 type Notice = { text: string; kind: "info" | "success" | "error" };
@@ -23,6 +26,7 @@ function SectionHeading({ title, eyebrow, children }: { title: string; eyebrow?:
 }
 
 export default function Store({ products, s, canOrder }: { products: Product[]; s: SiteSettings; canOrder: boolean }) {
+  const { t } = useLang();
   const [cat, setCat] = useState("All");
   const [brandFilter, setBrandFilter] = useState("All");
   const [query, setQuery] = useState("");
@@ -33,7 +37,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [cart, setCart] = useState<Cart>({});
   const [cartReady, setCartReady] = useState(false);
   const [open, setOpen] = useState(false);
-  const [mobileNav, setMobileNav] = useState(false);
   const [checkout, setCheckout] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState("");
@@ -44,6 +47,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [enquiryStatus, setEnquiryStatus] = useState("");
   const [enquiryBusy, setEnquiryBusy] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const fmt = (amount: number) => `${s.currency}${(amount / 100).toFixed(2)}`;
 
@@ -190,6 +194,14 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       setNotice({ kind: "info", text: current.includes(product.id) ? `${product.name} removed from saved products.` : `${product.name} saved for later.` });
       return next;
     });
+    window.dispatchEvent(new Event(WISHLIST_EVENT));
+  }
+
+  /** Header search icon: open the catalogue and focus its field. */
+  function focusSearch() {
+    setShowSaved(false);
+    document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" });
+    window.setTimeout(() => searchRef.current?.focus(), 450);
   }
 
   async function placeOrder(event: FormEvent<HTMLFormElement>) {
@@ -263,36 +275,22 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   }
 
   const vars = { "--primary": s.primaryColor, "--dark": s.darkColor, "--bg": s.bgColor, "--card": s.cardColor, "--line": s.borderColor } as CSSProperties;
-  const links = [["#shop", "Products"], ["#brands", "Our brands"], ["#about", "About Glova"], ["#contact", "Contact"]];
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--dark)]" style={vars}>
-      <a href="#main-content" className="skip-link">Skip to content</a>
-      {s.announcement && (
-        <div className="px-5 py-2.5 text-center text-[9px] font-medium uppercase leading-relaxed tracking-[0.22em] sm:text-[10px]" style={{ background: `linear-gradient(90deg, ${s.primaryColor}28, ${s.borderColor}, ${s.primaryColor}28)` }}>
-          {s.announcement}
-        </div>
-      )}
+      <a href="#main-content" className="skip-link">{t("skip.link")}</a>
 
-      <header className="sticky top-0 z-30 border-b border-[var(--line)]/70 bg-[var(--bg)]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-3 sm:px-6">
-          <a href="#" aria-label={`${s.brandName} home`}>
-            {s.logoUrl ? <img src={s.logoUrl} alt={s.brandName} width={146} height={68} className="h-14 w-auto max-w-40 object-contain sm:h-16" /> : <span className="font-serif text-2xl italic text-[var(--primary)]">{s.brandName}</span>}
-          </a>
-          <nav aria-label="Main navigation" className="hidden items-center gap-7 text-xs md:flex">
-            {links.map(([href, label]) => <a key={href} href={href} className="transition hover:text-[var(--primary)]">{label}</a>)}
-          </nav>
-          <div className={`flex items-center gap-2${canOrder ? "" : " md:hidden"}`}>
-            <button type="button" onClick={() => { setShowSaved(true); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }} aria-pressed={showSaved} className="rounded-full border border-[var(--line)] px-3 py-2 text-xs transition hover:border-[var(--primary)]">Saved ({wishlist.length})</button>
-            <button type="button" aria-expanded={mobileNav} aria-controls="mobile-navigation" onClick={() => setMobileNav(!mobileNav)} className="rounded-full border border-[var(--line)] px-3 py-2 text-xs md:hidden">{mobileNav ? "Close" : "Menu"}</button>
-            {canOrder && <button type="button" onClick={() => { setOpen(true); setMobileNav(false); }} aria-haspopup="dialog" className="flex items-center gap-2 rounded-full bg-[var(--dark)] px-4 py-2.5 text-xs text-white transition hover:opacity-90">
-              <svg width="15" height="17" viewBox="0 0 20 22" fill="none" aria-hidden="true"><path d="M3 7h14l1 13H2L3 7ZM7 8V5a3 3 0 1 1 6 0v3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              Bag ({count})
-            </button>}
-          </div>
-        </div>
-        {mobileNav && <nav id="mobile-navigation" aria-label="Mobile navigation" className="grid grid-cols-2 gap-1 border-t border-[var(--line)]/60 px-5 py-3 text-sm md:hidden">{links.map(([href, label]) => <a key={href} href={href} onClick={() => setMobileNav(false)} className="rounded-lg p-3 hover:bg-[var(--card)]">{label}</a>)}</nav>}
-      </header>
+      <SiteHeader
+        brandName={s.brandName}
+        logoUrl={s.logoUrl}
+        announcement={s.announcement}
+        canOrder={canOrder}
+        bagCount={count}
+        onOpenBag={() => setOpen(true)}
+        savedActive={showSaved}
+        onSaved={() => { setShowSaved(true); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }}
+        onSearch={focusSearch}
+      />
 
       <main id="main-content">
         {/* Full-width animated hero with tagline below. */}
@@ -310,7 +308,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         <section id="shop" className="mx-auto max-w-6xl px-5 py-14 sm:px-6 md:py-20">
           <SectionHeading title={s.shopTitle} eyebrow="Your everyday beauty rituals">
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-              <label className="relative"><span className="sr-only">Search products or brands</span><input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the collection..." className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52" /></label>
+              <label className="relative"><span className="sr-only">Search products or brands</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the collection..." className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52" /></label>
               <label><span className="sr-only">Filter by brand</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40"><option value="All">All brands</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
               <label><span className="sr-only">Sort products</span><select value={sort} onChange={(e) => setSort(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-44"><option value="featured">Featured</option><option value="name">Name A–Z</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Top rated</option></select></label>
             </div>
@@ -444,11 +442,11 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
 
       <footer className="bg-[var(--dark)] px-5 py-10 text-center text-white">
         <p className="font-serif text-2xl italic">{s.brandName}</p>
-        <div className="my-5 flex flex-wrap justify-center gap-x-6 gap-y-3 text-[11px] text-white/75">{links.map(([href, label]) => <a key={href} href={href} className="hover:text-white">{label}</a>)}{s.instagram && <a href={s.instagram} target="_blank" rel="noreferrer" className="hover:text-white">Instagram ↗</a>}</div>
+        <div className="my-5 flex flex-wrap justify-center gap-x-6 gap-y-3 text-[11px] text-white/75">{NAV_KEYS.map((key) => <a key={key} href={NAV_TARGETS[key]} className="hover:text-white">{t(key)}</a>)}{s.instagram && <a href={s.instagram} target="_blank" rel="noreferrer" className="hover:text-white">Instagram ↗</a>}</div>
         <p className="text-[10px] leading-6 text-white/65">{s.footerText}</p>
       </footer>
 
-      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 left-4 right-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
+      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
 
       {canOrder && open && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={() => setOpen(false)}>

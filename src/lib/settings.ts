@@ -6,9 +6,17 @@ export const defaultSettings = {
   brandName: "Glova Cosmetics L.L.C",
   logoUrl: "/images/glova-logo.png",
   announcement: "PROUDLY EMIRATI · LOCAL COMPANY · AUTHENTIC KOREAN BEAUTY",
+  // Hero overlay. Each *Ar field is the Arabic version; leave it empty to fall back to English.
+  heroEyebrow: "Proudly Emirati · Authentic Korean Beauty",
+  heroEyebrowAr: "إماراتية بفخر · جمال كوري أصلي",
   heroTitle: "Serums, creams, masks — every ritual of beauty.",
+  heroTitleAr: "أمصال وكريمات وأقنعة — لكل طقوس الجمال.",
+  heroSubtitle: "Authentic Korean skincare from official brand agents, stocked in our Dubai warehouse for fast UAE delivery.",
+  heroSubtitleAr: "منتجات عناية كورية أصلية من الوكلاء الرسميين، متوفرة في مستودعنا في دبي لتوصيل سريع داخل الإمارات.",
   heroButton: "Explore Collection",
+  heroButtonAr: "تسوّق المجموعة",
   heroSecondaryButton: "Partner With Us",
+  heroSecondaryButtonAr: "كن شريكاً لنا",
   heroImage: "/images/hero-beauty.jpg",
   heroImage2: "/images/hero-glow-skin.jpg",
   heroImage3: "/images/hero-beauty-2.jpg",
@@ -62,13 +70,40 @@ export const defaultSettings = {
     "As a 100% Emirati-owned company with our own Dubai warehouse, we welcome retailers and distributors who want authentic Korean beauty with local stock.",
 
   newsletterTitle: "Join the Glova Club",
+  newsletterTitleAr: "انضمّ إلى نادي Glova",
   newsletterText: "Get updates on new Korean skincare arrivals, wholesale offers, and Dubai warehouse restocks.",
+  newsletterTextAr: "تابع أحدث منتجات العناية الكورية وعروض الجملة وتوفّر المخزون في مستودع دبي.",
   contactName: "Tarek Alayoupei",
   contactEmail: "glova.cos.p2@gmail.com",
   contactPhone: "+971 56 903 2939",
   contactAddress: "The Exchange Tower, Business Bay, Dubai",
+  contactAddressAr: "برج ذا إكستشينج، الخليج التجاري، دبي",
+  /** International format, digits only (used for wa.me links). */
+  whatsapp: "971569032939",
   instagram: "",
+  tiktok: "",
+  footerTagline: "100% Emirati-owned K-Beauty distributor in Dubai.",
+  footerTaglineAr: "موزّع إماراتي 100% لمنتجات الجمال الكوري في دبي.",
   footerText: "© 2026 Glova Cosmetics L.L.C · Local Company · Korean Beauty",
+
+  // Footer policy pop-ups. Separate paragraphs with a blank line.
+  // DRAFT wording — review with your business/legal adviser before launch.
+  shippingPolicy:
+    "We deliver to all seven emirates from our own warehouse in Dubai.\n\nDelivery fees and timings depend on your location and order size. We confirm both with you by WhatsApp or email before your order is dispatched, so there are no surprises.\n\nFor wholesale and bulk orders, delivery is arranged individually with our team.",
+  shippingPolicyAr:
+    "نوصل الطلبات إلى جميع الإمارات السبع من مستودعنا الخاص في دبي.\n\nتعتمد رسوم التوصيل ومدته على موقعك وحجم الطلب، ونؤكدها معك عبر واتساب أو البريد الإلكتروني قبل شحن الطلب حتى لا تكون هناك أي مفاجآت.\n\nبالنسبة لطلبات الجملة والكميات الكبيرة، يتم ترتيب التوصيل بشكل منفصل مع فريقنا.",
+  returnPolicy:
+    "Because skincare is a personal-care product, we can only accept returns of items that are unopened, unused and in their original sealed packaging.\n\nIf an item arrives damaged or you receive the wrong product, please contact us within 7 days of delivery with your order details and a photo, and we will arrange a replacement or refund.\n\nTo start a return, contact us by WhatsApp or email.",
+  returnPolicyAr:
+    "نظراً لأن منتجات العناية بالبشرة منتجات شخصية، لا نقبل إرجاع المنتجات إلا إذا كانت غير مفتوحة وغير مستخدمة وفي عبوتها الأصلية المغلقة.\n\nإذا وصلك منتج تالف أو منتج غير الذي طلبته، يُرجى التواصل معنا خلال 7 أيام من الاستلام مع تفاصيل الطلب وصورة للمنتج، وسنرتب الاستبدال أو استرداد المبلغ.\n\nلبدء عملية الإرجاع، تواصل معنا عبر واتساب أو البريد الإلكتروني.",
+  privacyPolicy:
+    "We collect only the details you choose to send us: your name, email, phone number and delivery address when you place an order request or enquiry, and your email when you join the Glova Club.\n\nWe use these details only to reply to you, process your order and send updates you signed up for. We never sell your personal information.\n\nTo update or delete your details, or to unsubscribe, contact us by email.",
+  privacyPolicyAr:
+    "نجمع فقط البيانات التي تختار إرسالها إلينا: اسمك وبريدك الإلكتروني ورقم هاتفك وعنوان التوصيل عند إرسال طلب أو استفسار، وبريدك الإلكتروني عند الانضمام إلى نادي Glova.\n\nنستخدم هذه البيانات فقط للرد عليك ومعالجة طلبك وإرسال التحديثات التي اشتركت فيها، ولا نبيع بياناتك الشخصية أبداً.\n\nلتحديث بياناتك أو حذفها أو إلغاء الاشتراك، تواصل معنا عبر البريد الإلكتروني.",
+  termsPolicy:
+    "Glova Cosmetics L.L.C sells authentic Korean beauty products sourced through official brand agents.\n\nProduct availability and prices are confirmed with you before any order is finalised. Product information on this website is for general guidance; always read the packaging before use and patch-test new products.\n\nAll brand names and logos belong to their respective owners. These terms are governed by the laws of the United Arab Emirates.",
+  termsPolicyAr:
+    "تبيع Glova Cosmetics L.L.C منتجات جمال كورية أصلية يتم توريدها عبر الوكلاء الرسميين للعلامات التجارية.\n\nيتم تأكيد توفر المنتجات وأسعارها معك قبل إتمام أي طلب. المعلومات المعروضة على الموقع إرشادية عامة؛ يُرجى دائماً قراءة العبوة قبل الاستخدام وتجربة المنتج الجديد على جزء صغير من البشرة أولاً.\n\nجميع أسماء العلامات التجارية وشعاراتها مملوكة لأصحابها. تخضع هذه الشروط لقوانين دولة الإمارات العربية المتحدة.",
 };
 
 export type SiteSettings = typeof defaultSettings;

@@ -7,7 +7,9 @@ import type { SiteSettings } from "@/lib/settings";
 import HeroSlider from "./HeroSlider";
 import SiteHeader, { WISHLIST_EVENT } from "./SiteHeader";
 import { useLang } from "./LanguageProvider";
-import { NAV_KEYS, NAV_TARGETS } from "@/lib/i18n";
+import SiteFooter from "./SiteFooter";
+import { CONCERNS, matchesConcern, productCountLabel } from "@/lib/concerns";
+import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
 type Notice = { text: string; kind: "info" | "success" | "error" };
@@ -26,7 +28,9 @@ function SectionHeading({ title, eyebrow, children }: { title: string; eyebrow?:
 }
 
 export default function Store({ products, s, canOrder }: { products: Product[]; s: SiteSettings; canOrder: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  /** Picks the Arabic setting when Arabic is active and the field is filled in. */
+  const pick = (en: string, ar: string) => (lang === "ar" && ar.trim() ? ar : en);
   const [cat, setCat] = useState("All");
   const [brandFilter, setBrandFilter] = useState("All");
   const [query, setQuery] = useState("");
@@ -34,6 +38,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [visibleCount, setVisibleCount] = useState(12);
   const [wishlist, setWishlist] = useState<number[]>([]);
   const [showSaved, setShowSaved] = useState(false);
+  const [concern, setConcern] = useState<ConcernId | null>(null);
   const [cart, setCart] = useState<Cart>({});
   const [cartReady, setCartReady] = useState(false);
   const [open, setOpen] = useState(false);
@@ -41,9 +46,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [email, setEmail] = useState("");
-  const [sub, setSub] = useState("");
-  const [submittingEmail, setSubmittingEmail] = useState(false);
   const [enquiryStatus, setEnquiryStatus] = useState("");
   const [enquiryBusy, setEnquiryBusy] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
@@ -87,7 +89,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     try { localStorage.setItem("glova_wishlist", JSON.stringify(wishlist)); } catch { /* Storage may be unavailable. */ }
   }, [wishlist]);
 
-  useEffect(() => { setVisibleCount(12); }, [cat, brandFilter, query, sort, showSaved]);
+  useEffect(() => { setVisibleCount(12); }, [cat, brandFilter, query, sort, showSaved, concern]);
 
   useEffect(() => {
     if (!notice || notice.kind === "error") return;
@@ -135,6 +137,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const shown = useMemo(() => {
     const filtered = products.filter((p) => {
       if (showSaved && !wishlist.includes(p.id)) return false;
+      if (concern && !matchesConcern(p, concern)) return false;
       if (cat !== "All" && p.category !== cat) return false;
       if (brandFilter !== "All" && normalizeBrand(p.brand) !== normalizeBrand(brandFilter)) return false;
       const q = query.trim().toLowerCase();
@@ -149,16 +152,29 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       default: sorted.sort((a, b) => Number(b.featured) - Number(a.featured) || a.sortOrder - b.sortOrder || b.rating - a.rating || a.id - b.id);
     }
     return sorted;
-  }, [products, cat, brandFilter, query, sort, showSaved, wishlist]);
+  }, [products, cat, brandFilter, query, sort, showSaved, wishlist, concern]);
   const visibleProducts = shown.slice(0, visibleCount);
 
   const lines = useMemo(() => products.filter((p) => cart[p.id] > 0).map((p) => ({ p, qty: cart[p.id] })), [cart, products]);
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
   const total = lines.reduce((sum, line) => sum + line.qty * line.p.price, 0);
-  const hasFilters = cat !== "All" || brandFilter !== "All" || !!query || showSaved;
+  const hasFilters = cat !== "All" || brandFilter !== "All" || !!query || showSaved || !!concern;
   const heroImages = [s.heroImage, s.heroImage2, s.heroImage3, s.heroImage4, s.heroImage5, s.heroImage6, s.heroImage7, s.heroImage8].filter((src) => src && !src.includes("/glova-logo"));
 
-  function resetFilters() { setCat("All"); setBrandFilter("All"); setQuery(""); setShowSaved(false); }
+  function resetFilters() { setCat("All"); setBrandFilter("All"); setQuery(""); setShowSaved(false); setConcern(null); }
+
+  /** Concern card: toggle the filter and bring the catalogue into view. */
+  function selectConcern(id: ConcernId) {
+    setConcern((current) => (current === id ? null : id));
+    setCat("All");
+    setShowSaved(false);
+    document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" });
+  }
+  const concernCounts = useMemo(
+    () => Object.fromEntries(CONCERNS.map((c) => [c.id, products.filter((p) => matchesConcern(p, c.id)).length])) as Record<ConcernId, number>,
+    [products]
+  );
+  const activeConcern = CONCERNS.find((c) => c.id === concern);
   function setQty(id: number, value: number) {
     setCart((current) => {
       const next = { ...current };
@@ -227,24 +243,11 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     } finally { setPlacingOrder(false); }
   }
 
-  async function subscribe(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (submittingEmail) return;
-    setSubmittingEmail(true);
-    setSub("");
-    try {
-      const response = await fetch("/api/subscribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
-      const data = await response.json();
-      setSub(response.ok ? "Welcome to Glova! You're on the list." : data.error || "Please try again.");
-      if (response.ok) setEmail("");
-    } catch { setSub("We couldn't connect. Please try subscribing again."); }
-    finally { setSubmittingEmail(false); }
-  }
-
   async function submitEnquiry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (enquiryBusy) return;
-    const form = new FormData(event.currentTarget);
+    const formEl = event.currentTarget;
+    const form = new FormData(formEl);
     setEnquiryBusy(true);
     setEnquiryStatus("");
     try {
@@ -262,7 +265,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       });
       const data = await response.json();
       if (response.ok) {
-        event.currentTarget.reset();
+        formEl.reset();
         setEnquiryStatus("Thank you. Your enquiry has been sent to Glova.");
       } else {
         setEnquiryStatus(data.error || "Your enquiry could not be sent. Please try again.");
@@ -293,15 +296,69 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       />
 
       <main id="main-content">
-        {/* Full-width animated hero with tagline below. */}
-        <section className="relative border-b border-[var(--line)]/60">
-          <HeroSlider images={heroImages} alt={`${s.brandName} beauty`} />
-          <div className="mx-auto max-w-4xl px-5 py-10 text-center sm:px-6 md:py-12">
-            <h1 className="hero-tagline font-serif text-2xl leading-snug text-[var(--dark)] sm:text-3xl md:text-4xl">{s.heroTitle}</h1>
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-4">
-              <a href="#shop" className="inline-flex items-center gap-4 rounded-full bg-[var(--primary)] px-7 py-3.5 text-xs font-medium text-white transition hover:opacity-90">{s.heroButton}<span aria-hidden="true">↗</span></a>
-              {s.heroSecondaryButton && <a href="#contact" className="border-b border-[var(--line)] py-2 text-xs transition hover:border-[var(--primary)]">{s.heroSecondaryButton}<span aria-hidden="true" className="ml-3">→</span></a>}
+        {/* Full-width hero: copy overlaid on the slider, start-aligned on desktop, bottom-centred on mobile. */}
+        <section className="relative">
+          <HeroSlider
+            images={heroImages}
+            alt={`${s.brandName} beauty`}
+            labels={{ carousel: t("hero.carousel"), prev: t("hero.prev"), next: t("hero.next"), show: t("hero.show") }}
+          >
+            <div className="mx-auto flex h-full max-w-7xl items-end justify-center px-5 pb-14 text-center sm:px-6 md:items-center md:justify-start md:pb-12 md:text-start">
+              <div className="hero-tagline max-w-xl text-[#fdf0eb] md:max-w-2xl">
+                {pick(s.heroEyebrow, s.heroEyebrowAr) && (
+                  <p className="mb-2.5 text-[10px] font-medium uppercase tracking-[0.25em] text-[#dfc1b5] sm:mb-3 sm:text-[11px]">{pick(s.heroEyebrow, s.heroEyebrowAr)}</p>
+                )}
+                <h1 className="line-clamp-2 font-serif text-2xl italic leading-tight drop-shadow-sm sm:text-3xl md:text-4xl lg:text-[2.75rem]">{pick(s.heroTitle, s.heroTitleAr)}</h1>
+                {pick(s.heroSubtitle, s.heroSubtitleAr) && (
+                  <p className="mt-3 hidden max-w-lg text-sm leading-6 text-[#fdf0eb]/85 sm:line-clamp-2 md:mx-0">{pick(s.heroSubtitle, s.heroSubtitleAr)}</p>
+                )}
+                <div className="mt-4 flex flex-nowrap items-center justify-center gap-2.5 sm:mt-5 sm:gap-3 md:justify-start">
+                  <a href="#shop" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[var(--primary)] px-4 py-2.5 text-[11px] font-medium text-white shadow-lg shadow-black/20 transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
+                    {pick(s.heroButton, s.heroButtonAr)}<span aria-hidden="true" className="hidden sm:inline">↗</span>
+                  </a>
+                  {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr) && (
+                    <a href="#contact" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
+                      {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr)}<span aria-hidden="true" className="hidden sm:inline rtl:-scale-x-100">→</span>
+                    </a>
+                  )}
+                </div>
+              </div>
             </div>
+          </HeroSlider>
+        </section>
+
+        {/* Shop by skin concern */}
+        <section aria-labelledby="concerns-title" className="border-b border-[var(--line)]/60 py-10 md:py-12">
+          <div className="mx-auto max-w-6xl px-5 sm:px-6">
+            <div className="mb-6">
+              <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{t("concern.eyebrow")}</p>
+              <h2 id="concerns-title" className="font-serif text-3xl italic leading-tight text-[var(--primary)] sm:text-4xl">{t("concern.title")}</h2>
+            </div>
+            <ul className="no-scrollbar -mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-1 sm:mx-0 sm:px-0 md:grid md:grid-cols-5 md:gap-4 md:overflow-visible">
+              {CONCERNS.map((c) => {
+                const active = concern === c.id;
+                return (
+                  <li key={c.id} className="w-[46%] shrink-0 snap-start sm:w-[31%] md:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => selectConcern(c.id)}
+                      aria-pressed={active}
+                      className={`group relative block aspect-[3/4] w-full overflow-hidden rounded-2xl text-start ring-offset-2 ring-offset-[var(--bg)] transition ${active ? "ring-2 ring-[var(--primary)]" : ""}`}
+                    >
+                      <img src={c.image} alt="" loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-105" />
+                      <span aria-hidden="true" className="absolute inset-0 bg-linear-to-t from-[#2e1520]/85 via-[#2e1520]/25 to-transparent" />
+                      <span className="absolute inset-x-0 bottom-0 p-4">
+                        <span className="block font-serif text-lg leading-snug text-[#fdf0eb] sm:text-xl">{c.label[lang]}</span>
+                        <span className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[#fdf0eb]/80">
+                          {productCountLabel(concernCounts[c.id], lang)}
+                          <span aria-hidden="true" className="transition group-hover:translate-x-0.5 rtl:-scale-x-100">→</span>
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         </section>
 
@@ -317,7 +374,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             {cats.map((c) => <button type="button" key={c} onClick={() => { setCat(c); setShowSaved(false); }} aria-pressed={cat === c && !showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${cat === c && !showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>{c === "All" ? "All products" : c}</button>)}
             <button type="button" onClick={() => setShowSaved(true)} aria-pressed={showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>Saved ({wishlist.length})</button>
           </div>
-          <div className="mb-6 flex items-center justify-between text-[11px] text-[var(--primary)]"><p aria-live="polite">Showing {visibleProducts.length} of {shown.length} {shown.length === 1 ? "product" : "products"}{brandFilter !== "All" ? ` · ${brandFilter}` : ""}{showSaved ? " · Saved" : ""}</p>{hasFilters && <button type="button" onClick={resetFilters} className="underline underline-offset-4">Clear filters</button>}</div>
+          <div className="mb-6 flex items-center justify-between text-[11px] text-[var(--primary)]"><p aria-live="polite">Showing {visibleProducts.length} of {shown.length} {shown.length === 1 ? "product" : "products"}{brandFilter !== "All" ? ` · ${brandFilter}` : ""}{showSaved ? " · Saved" : ""}</p><div className="flex flex-wrap items-center gap-3">{activeConcern && <button type="button" onClick={() => setConcern(null)} aria-label={t("concern.clear")} className="inline-flex items-center gap-2 rounded-full bg-[var(--primary)] px-3 py-1.5 text-[11px] text-white">{t("concern.filter")}: {activeConcern.label[lang]} <span aria-hidden="true">×</span></button>}{hasFilters && <button type="button" onClick={resetFilters} className="underline underline-offset-4">Clear filters</button>}</div></div>
           {shown.length === 0 ? (
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] px-6 py-12 text-center">
               <h3 className="font-serif text-3xl italic">A little more beauty is on its way.</h3>
@@ -400,15 +457,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
                   {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
                 </div>
                 <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-7">
-                  <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">{s.newsletterTitle}</h3>
-                  <p className="mb-5 text-xs font-light leading-6">{s.newsletterText}</p>
-                  <form onSubmit={subscribe} className="flex flex-col gap-2 sm:flex-row">
-                    <label className="flex-1"><span className="sr-only">Email address for newsletter</span><input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required maxLength={254} autoComplete="email" placeholder="Your email address" className="w-full rounded-full border border-[var(--line)] px-5 py-3 text-xs outline-none focus:border-[var(--primary)]" /></label>
-                    <button type="submit" disabled={submittingEmail} className="rounded-full bg-[var(--dark)] px-6 py-3 text-xs text-white disabled:opacity-60">{submittingEmail ? "Subscribing…" : "Subscribe"}</button>
-                  </form>
-                  <p role="status" className="mt-3 text-xs text-[var(--primary)]">{sub}</p>
-                </div>
-                <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-7">
                   <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">Send an enquiry</h3>
                   <p className="mb-5 text-xs font-light leading-6">Ask about availability, wholesale pricing, or a product you cannot find.</p>
                   <form onSubmit={submitEnquiry} className="space-y-3">
@@ -440,11 +488,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         </section>
       </main>
 
-      <footer className="bg-[var(--dark)] px-5 py-10 text-center text-white">
-        <p className="font-serif text-2xl italic">{s.brandName}</p>
-        <div className="my-5 flex flex-wrap justify-center gap-x-6 gap-y-3 text-[11px] text-white/75">{NAV_KEYS.map((key) => <a key={key} href={NAV_TARGETS[key]} className="hover:text-white">{t(key)}</a>)}{s.instagram && <a href={s.instagram} target="_blank" rel="noreferrer" className="hover:text-white">Instagram ↗</a>}</div>
-        <p className="text-[10px] leading-6 text-white/65">{s.footerText}</p>
-      </footer>
+      <SiteFooter s={s} />
 
       {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
 

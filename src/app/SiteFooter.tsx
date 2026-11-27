@@ -1,0 +1,212 @@
+"use client";
+
+import { useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import type { SiteSettings } from "@/lib/settings";
+import type { TKey } from "@/lib/i18n";
+import { useLang } from "./LanguageProvider";
+import Modal from "./Modal";
+import { InstagramIcon, TikTokIcon, WhatsAppIcon } from "./SocialIcons";
+
+type PolicyId = "shipping" | "returns" | "privacy" | "terms";
+
+const QUICK_LINKS: { key: TKey; href: string }[] = [
+  { key: "footer.catalog", href: "/#shop" },
+  { key: "nav.brands", href: "/#brands" },
+  { key: "nav.about", href: "/#about" },
+  { key: "nav.contact", href: "/#contact" },
+];
+
+function ColumnTitle({ children }: { children: ReactNode }) {
+  return <h3 className="mb-5 text-[11px] font-medium uppercase tracking-[0.22em] text-[#dfc1b5]">{children}</h3>;
+}
+
+export default function SiteFooter({ s }: { s: SiteSettings }) {
+  const { t, lang } = useLang();
+  const pick = (en: string, ar: string) => (lang === "ar" && ar.trim() ? ar : en);
+
+  const [policy, setPolicy] = useState<PolicyId | null>(null);
+  const [email, setEmail] = useState("");
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const whatsappDigits = (s.whatsapp || s.contactPhone).replace(/\D/g, "");
+  // Icons appear only for accounts that are configured in /admin, so there are no dead links.
+  type Social = { href: string; label: string; icon: ReactNode };
+  const socials: Social[] = [];
+  if (s.instagram) socials.push({ href: s.instagram, label: "Instagram", icon: <InstagramIcon /> });
+  if (whatsappDigits) socials.push({ href: `https://wa.me/${whatsappDigits}`, label: "WhatsApp", icon: <WhatsAppIcon /> });
+  if (s.tiktok) socials.push({ href: s.tiktok, label: "TikTok", icon: <TikTokIcon /> });
+
+  const policies: Record<PolicyId, { key: TKey; text: string }> = {
+    shipping: { key: "footer.shipping", text: pick(s.shippingPolicy, s.shippingPolicyAr) },
+    returns: { key: "footer.returns", text: pick(s.returnPolicy, s.returnPolicyAr) },
+    privacy: { key: "footer.privacy", text: pick(s.privacyPolicy, s.privacyPolicyAr) },
+    terms: { key: "footer.terms", text: pick(s.termsPolicy, s.termsPolicyAr) },
+  };
+
+  async function subscribe(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const response = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      if (response.ok) {
+        setEmail("");
+        setStatus({ ok: true, text: t("footer.subscribed") });
+      } else {
+        setStatus({ ok: false, text: t("footer.subError") });
+      }
+    } catch {
+      setStatus({ ok: false, text: t("footer.offline") });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const linkClass = "text-sm text-[#fdf0eb]/75 transition hover:text-white";
+
+  return (
+    <footer className="bg-[var(--dark,#2e1520)] text-[#fdf0eb]">
+      <div className="mx-auto grid max-w-7xl gap-12 px-5 py-14 sm:px-6 md:grid-cols-2 md:py-16 lg:grid-cols-[1.3fr_0.9fr_1.1fr_1.4fr] lg:gap-10">
+        {/* 1 · Brand */}
+        <div>
+          <a href="/" aria-label={s.brandName} className="inline-block">
+            {s.logoUrl ? (
+              // The bronze logo is rendered in cream so it stays legible on dark plum.
+              <img src={s.logoUrl} alt={s.brandName} width={150} height={70} className="h-14 w-auto object-contain opacity-95 [filter:brightness(0)_invert(1)]" />
+            ) : (
+              <span className="font-serif text-2xl italic">{s.brandName}</span>
+            )}
+          </a>
+          <p className="mt-5 max-w-xs text-sm leading-7 text-[#fdf0eb]/75">{pick(s.footerTagline, s.footerTaglineAr)}</p>
+          {socials.length > 0 && (
+            <div className="mt-6">
+              <p className="sr-only">{t("footer.follow")}</p>
+              <ul className="flex gap-3">
+                {socials.map((social) => (
+                  <li key={social.label}>
+                    <a
+                      href={social.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`${t("footer.follow")} ${social.label}`}
+                      title={social.label}
+                      className="flex h-10 w-10 items-center justify-center rounded-full border border-[#fdf0eb]/25 text-[#fdf0eb]/85 transition hover:border-[#dfc1b5] hover:bg-[#dfc1b5] hover:text-[#2e1520]"
+                    >
+                      {social.icon}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        {/* 2 · Quick links */}
+        <nav aria-label={t("footer.quick")}>
+          <ColumnTitle>{t("footer.quick")}</ColumnTitle>
+          <ul className="space-y-3">
+            {QUICK_LINKS.map((link) => (
+              <li key={link.key}>
+                <a href={link.href} className={linkClass}>
+                  {t(link.key)}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+
+        {/* 3 · Customer care & policies */}
+        <div>
+          <ColumnTitle>{t("footer.care")}</ColumnTitle>
+          <ul className="space-y-3">
+            {(Object.keys(policies) as PolicyId[]).map((id) => (
+              <li key={id}>
+                <button type="button" onClick={() => setPolicy(id)} className={`${linkClass} text-start`}>
+                  {t(policies[id].key)}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* 4 · Office + newsletter */}
+        <div>
+          <ColumnTitle>{t("footer.office")}</ColumnTitle>
+          <address className="space-y-2.5 text-sm not-italic leading-6 text-[#fdf0eb]/75">
+            {s.contactName && <p className="font-medium text-[#fdf0eb]">{s.contactName}</p>}
+            {s.contactAddress && <p>{pick(s.contactAddress, s.contactAddressAr)}</p>}
+            {s.contactPhone && (
+              <p>
+                <span className="sr-only">{t("footer.phone")}: </span>
+                <a href={`tel:${s.contactPhone.replace(/\s+/g, "")}`} dir="ltr" className="transition hover:text-white">
+                  {s.contactPhone}
+                </a>
+              </p>
+            )}
+            {s.contactEmail && (
+              <p>
+                <span className="sr-only">{t("footer.email")}: </span>
+                <a href={`mailto:${s.contactEmail}`} className="break-all transition hover:text-white">
+                  {s.contactEmail}
+                </a>
+              </p>
+            )}
+          </address>
+
+          <div className="mt-8 border-t border-[#fdf0eb]/15 pt-6">
+            <h3 className="font-serif text-xl italic text-[#fdf0eb]">{pick(s.newsletterTitle, s.newsletterTitleAr)}</h3>
+            <p className="mt-1.5 text-xs leading-6 text-[#fdf0eb]/65">{pick(s.newsletterText, s.newsletterTextAr)}</p>
+            <form onSubmit={subscribe} className="mt-4 flex overflow-hidden rounded-full border border-[#fdf0eb]/25 bg-white/5 focus-within:border-[#dfc1b5]">
+              <label className="min-w-0 flex-1">
+                <span className="sr-only">{t("footer.emailPlaceholder")}</span>
+                <input
+                  type="email"
+                  required
+                  maxLength={254}
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={t("footer.emailPlaceholder")}
+                  className="w-full bg-transparent px-5 py-3 text-sm text-[#fdf0eb] outline-none placeholder:text-[#fdf0eb]/45"
+                />
+              </label>
+              <button type="submit" disabled={busy} className="shrink-0 bg-[#dfc1b5] px-5 text-xs font-medium text-[#2e1520] transition hover:bg-white disabled:opacity-60">
+                {busy ? t("footer.subscribing") : t("footer.subscribe")}
+              </button>
+            </form>
+            <p role="status" className={`mt-2 min-h-5 text-xs ${status?.ok ? "text-[#dfc1b5]" : "text-rose-200"}`}>
+              {status?.text}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="border-t border-[#fdf0eb]/10">
+        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-5 py-5 text-center text-[11px] text-[#fdf0eb]/55 sm:px-6 md:flex-row md:text-start">
+          <p>{s.footerText}</p>
+          <p>{t("footer.trademark")}</p>
+        </div>
+      </div>
+
+      <Modal open={policy !== null} onClose={() => setPolicy(null)} title={policy ? t(policies[policy].key) : ""} closeLabel={t("action.close")}>
+        {policy && (
+          <div className="space-y-4 text-sm leading-7">
+            {policies[policy].text
+              .split(/\n\s*\n/)
+              .filter(Boolean)
+              .map((paragraph, i) => (
+                <p key={i}>{paragraph}</p>
+              ))}
+          </div>
+        )}
+      </Modal>
+    </footer>
+  );
+}

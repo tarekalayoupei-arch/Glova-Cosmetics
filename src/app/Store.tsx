@@ -80,7 +80,7 @@ function BrandLogo({ brand }: { brand: string }) {
   }, [src]);
 
   return (
-    <span className="relative flex h-12 w-full items-center justify-center">
+    <span className="relative flex h-16 w-full max-w-[170px] items-center justify-center sm:h-20">
       {!showLogo && <span className="text-sm font-medium tracking-wide" dir="auto">{brand}</span>}
       {src && failedSrc !== src && (
         <img
@@ -91,7 +91,7 @@ function BrandLogo({ brand }: { brand: string }) {
           decoding="async"
           onLoad={() => setLoadedSrc(src)}
           onError={() => setFailedSrc(src)}
-          className={`absolute inset-0 m-auto h-10 w-auto max-w-full object-contain transition-opacity duration-200 motion-reduce:transition-none sm:h-12 ${showLogo ? "opacity-100" : "opacity-0"}`}
+          className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${showLogo ? "opacity-100" : "opacity-0"}`}
         />
       )}
     </span>
@@ -516,7 +516,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
                   key={brand}
                   onClick={() => selectBrand(brand)}
                   aria-label={lang === "ar" ? `عرض منتجات ${brand}` : `View ${brand} products`}
-                  className="flex h-24 w-full items-center justify-center rounded-xl border border-transparent bg-white px-4 py-3 text-center text-[var(--dark)] transition hover:border-[var(--primary)] hover:text-[var(--primary)]"
+                  className="flex h-24 w-full items-center justify-center rounded-xl border border-transparent bg-white p-3 text-center text-[var(--dark)] transition hover:border-[var(--primary)] hover:text-[var(--primary)] sm:h-28"
                 >
                   <BrandLogo brand={brand} />
                 </button>

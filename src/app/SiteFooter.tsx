@@ -142,14 +142,6 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
           <address className="space-y-2.5 text-sm not-italic leading-6 text-[#fdf0eb]/75">
             {s.contactName && <p className="font-medium text-[#fdf0eb]">{s.contactName}</p>}
             {s.contactAddress && <p>{pick(s.contactAddress, s.contactAddressAr)}</p>}
-            {s.contactPhone && (
-              <p>
-                <span className="sr-only">{t("footer.phone")}: </span>
-                <a href={`tel:${s.contactPhone.replace(/\s+/g, "")}`} dir="ltr" className="transition hover:text-white">
-                  {s.contactPhone}
-                </a>
-              </p>
-            )}
             {s.contactEmail && (
               <p>
                 <span className="sr-only">{t("footer.email")}: </span>

@@ -13,7 +13,90 @@ import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
 type Notice = { text: string; kind: "info" | "success" | "error" };
-const normalizeBrand = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// Match spelling and punctuation variants in the editable brand list and products.
+const normalizeBrand = (value: string) => {
+  const key = value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return key === "bohbioheal" ? "biohealboh" : key;
+};
+
+// Filenames are intentionally explicit: not every brand name maps to its filename by slugging.
+const BRAND_LOGOS: Record<string, string> = {
+  "9wishes": "9wishes.png",
+  abib: "abib.png",
+  anua: "anua.png",
+  aplb: "aplb.png",
+  aprilskin: "aprilskin.png",
+  arencia: "arencia.png",
+  aromatica: "aromatica.png",
+  axisy: "axisy.png",
+  beautyofjoseon: "beautyofjoseon.png",
+  betheskin: "betheskin.png",
+  biodance: "biodance.png",
+  biohealboh: "biohealboh.png",
+  bringgreen: "bringgreen.png",
+  bywishtrend: "bywishtrend.png",
+  celimax: "celimax.png",
+  commonlabs: "commonlabs.png",
+  cosnori: "cosnori.png",
+  cosrx: "cosrx.png",
+  dralthea: "dralthea.png",
+  drceuracle: "drceuracle.png",
+  drmelaxin: "drmelaxin.png",
+  drrejuall: "drrejuall.png",
+  elizavecca: "elizavecca.png",
+  epii: "epii.png",
+  eqqualberry: "eqqualberry.png",
+  heimish: "heimish.png",
+  jumiso: "jumiso.png",
+  ksecret: "ksecret.png",
+  marymay: "marymay.png",
+  medicube: "medicube.png",
+  missha: "missha.png",
+  secretkey: "secretkey.png",
+  skin1004: "skin1004.png",
+  somebymi: "somebymi.png",
+  tirtir: "tirtir.png",
+  tocobo: "tocobo.png",
+  vtcosmetics: "vtcosmetics.png",
+};
+
+function BrandLogo({ brand }: { brand: string }) {
+  const key = normalizeBrand(brand);
+  const filename = Object.prototype.hasOwnProperty.call(BRAND_LOGOS, key) ? BRAND_LOGOS[key] : undefined;
+  const src = filename ? `/images/brands/${filename}` : "";
+  const imageRef = useRef<HTMLImageElement>(null);
+  const [loadedSrc, setLoadedSrc] = useState("");
+  const [failedSrc, setFailedSrc] = useState("");
+  const showLogo = !!src && loadedSrc === src && failedSrc !== src;
+
+  // Handle images that completed (including failures) before React hydrated.
+  useEffect(() => {
+    const image = imageRef.current;
+    if (src && image?.complete && image.currentSrc) {
+      if (image.naturalWidth > 0) setLoadedSrc(src);
+      else setFailedSrc(src);
+    }
+  }, [src]);
+
+  return (
+    <span className="relative flex h-12 w-full items-center justify-center">
+      {!showLogo && <span className="text-sm font-medium tracking-wide" dir="auto">{brand}</span>}
+      {src && failedSrc !== src && (
+        <img
+          ref={imageRef}
+          src={src}
+          alt={`${brand} logo`}
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setLoadedSrc(src)}
+          onError={() => setFailedSrc(src)}
+          className={`absolute inset-0 m-auto h-10 w-auto max-w-full object-contain transition-opacity duration-200 motion-reduce:transition-none sm:h-12 ${showLogo ? "opacity-100" : "opacity-0"}`}
+        />
+      )}
+    </span>
+  );
+}
 
 function SectionHeading({ title, eyebrow, children }: { title: string; eyebrow?: string; children?: ReactNode }) {
   return (
@@ -201,6 +284,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     setCat("All");
     setQuery("");
     setShowSaved(false);
+    setConcern(null);
     document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" });
   }
 
@@ -426,7 +510,17 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <SectionHeading title={s.brandsTitle} eyebrow="The names you know. The quality you trust."><p className="max-w-xs text-xs font-light leading-6 text-[var(--dark)]/70">Discover the Korean beauty names in our collection. Select a brand to explore.</p></SectionHeading>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
-              {carryBrands.map((b) => <button type="button" key={b} onClick={() => selectBrand(b)} className="flex min-h-20 items-center justify-center rounded-xl border border-transparent bg-white px-3 py-5 text-center text-sm font-medium tracking-wide transition hover:border-[var(--primary)] hover:text-[var(--primary)]">{b}</button>)}
+              {carryBrands.map((brand) => (
+                <button
+                  type="button"
+                  key={brand}
+                  onClick={() => selectBrand(brand)}
+                  aria-label={lang === "ar" ? `عرض منتجات ${brand}` : `View ${brand} products`}
+                  className="flex h-24 w-full items-center justify-center rounded-xl border border-transparent bg-white px-4 py-3 text-center text-[var(--dark)] transition hover:border-[var(--primary)] hover:text-[var(--primary)]"
+                >
+                  <BrandLogo brand={brand} />
+                </button>
+              ))}
               <div className="flex min-h-20 items-center justify-center rounded-xl bg-[var(--card)] px-3 py-4 font-serif text-2xl italic text-[var(--primary)]">and more</div>
             </div>
             <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">All brand names are trademarks of their respective owners and identify products we sell.</p>

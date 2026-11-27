@@ -189,9 +189,14 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
       </div>
 
       <div className="border-t border-[#fdf0eb]/10">
-        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-5 py-5 text-center text-[11px] text-[#fdf0eb]/55 sm:px-6 md:flex-row md:text-start">
-          <p>{s.footerText}</p>
-          <p>{t("footer.trademark")}</p>
+        <div className="mx-auto max-w-7xl px-5 py-5 text-center text-[11px] text-[#fdf0eb]/55 sm:px-6">
+          <div className="flex flex-col items-center justify-between gap-2 md:flex-row md:text-start">
+            <p>{s.footerText}</p>
+            <p lang="en" dir="ltr" className="text-[#dfc1b5]/80 text-xs tracking-wide">
+              Designed &amp; Developed by Tarek Alayoupei
+            </p>
+          </div>
+          <p className="mt-2">{t("footer.trademark")}</p>
         </div>
       </div>
 

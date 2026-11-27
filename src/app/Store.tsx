@@ -545,37 +545,31 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         <section id="contact" className="border-t border-[var(--line)]/60 bg-white/30 py-14 md:py-20">
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <SectionHeading title={s.findUsTitle} eyebrow="A little closer to your next ritual" />
-            <div className="grid items-start gap-8 lg:grid-cols-3">
-              <div className="space-y-5 lg:col-span-2">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
-                </div>
-                <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-7">
-                  <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">Send an enquiry</h3>
-                  <p className="mb-5 text-xs font-light leading-6">Ask about availability, wholesale pricing, or a product you cannot find.</p>
-                  <form onSubmit={submitEnquiry} className="space-y-3">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="block text-xs">Full name<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                      <label className="block text-xs">Email<input name="email" type="email" required maxLength={254} autoComplete="email" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="block text-xs">Phone (optional)<input name="phone" maxLength={60} autoComplete="tel" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                      <label className="block text-xs">Enquiry type<select name="type" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm"><option value="general">General</option><option value="wholesale">Wholesale / retail</option></select></label>
-                    </div>
-                    <label className="block text-xs">Subject<input name="subject" required maxLength={180} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                    <label className="block text-xs">Message<textarea name="message" required maxLength={4000} rows={4} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                    <button type="submit" disabled={enquiryBusy} className="rounded-full bg-[var(--dark)] px-6 py-3 text-xs text-white disabled:opacity-60">{enquiryBusy ? "Sending…" : "Send enquiry"}</button>
-                    {enquiryStatus && <p role="status" className="text-xs text-[var(--primary)]">{enquiryStatus}</p>}
-                  </form>
-                </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
+            </div>
+            <div className="mt-8 grid items-start gap-6 lg:grid-cols-3 lg:gap-10">
+              <div className="lg:order-2">
+                <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">{s.partnerTitle}</h3>
+                <p className="max-w-md text-xs font-light leading-6">{s.partnerText}</p>
               </div>
-              <div className="space-y-5">
-                <div><h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">{s.partnerTitle}</h3><p className="text-xs font-light leading-6">{s.partnerText}</p></div>
-                <div className="space-y-5 rounded-2xl bg-[var(--card)] p-6 text-xs">
-                  {s.contactEmail && <div><p className="mb-1 text-[9px] uppercase tracking-[0.22em] text-[var(--primary)]">Email</p><a href={`mailto:${s.contactEmail}`} className="break-words hover:underline">{s.contactEmail}</a></div>}
-                  {(s.contactName || s.contactPhone) && <div><p className="mb-1 text-[9px] uppercase tracking-[0.22em] text-[var(--primary)]">Contact number</p>{s.contactName && <p className="mb-1 font-medium">{s.contactName}</p>}{s.contactPhone && <a href={`tel:${s.contactPhone.replace(/\s+/g, "")}`} className="hover:underline">{s.contactPhone}</a>}</div>}
-                  {s.contactAddress && <div><p className="mb-1 text-[9px] uppercase tracking-[0.22em] text-[var(--primary)]">Address</p><p className="leading-6">{s.contactAddress}</p></div>}
-                </div>
+              <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-7 lg:order-1 lg:col-span-2">
+                <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">Send an enquiry</h3>
+                <p className="mb-5 text-xs font-light leading-6">Ask about availability, wholesale pricing, or a product you cannot find.</p>
+                <form onSubmit={submitEnquiry} className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs">Full name<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
+                    <label className="block text-xs">Email<input name="email" type="email" required maxLength={254} autoComplete="email" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs">Phone (optional)<input name="phone" maxLength={60} autoComplete="tel" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
+                    <label className="block text-xs">Enquiry type<select name="type" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm"><option value="general">General</option><option value="wholesale">Wholesale / retail</option></select></label>
+                  </div>
+                  <label className="block text-xs">Subject<input name="subject" required maxLength={180} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
+                  <label className="block text-xs">Message<textarea name="message" required maxLength={4000} rows={4} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
+                  <button type="submit" disabled={enquiryBusy} className="rounded-full bg-[var(--dark)] px-6 py-3 text-xs text-white disabled:opacity-60">{enquiryBusy ? "Sending…" : "Send enquiry"}</button>
+                  {enquiryStatus && <p role="status" className="text-xs text-[var(--primary)]">{enquiryStatus}</p>}
+                </form>
               </div>
             </div>
           </div>

@@ -8,102 +8,71 @@ import HeroSlider from "./HeroSlider";
 import SiteHeader, { WISHLIST_EVENT } from "./SiteHeader";
 import { useLang } from "./LanguageProvider";
 import SiteFooter from "./SiteFooter";
+import BrandLogo from "./BrandLogo";
+import { normalizeBrandKey as normalizeBrand } from "@/lib/brands";
 import { CONCERNS, matchesConcern, productCountLabel } from "@/lib/concerns";
 import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
 type Notice = { text: string; kind: "info" | "success" | "error" };
 
-// Match spelling and punctuation variants in the editable brand list and products.
-const normalizeBrand = (value: string) => {
-  const key = value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return key === "bohbioheal" ? "biohealboh" : key;
-};
-
-// Filenames are intentionally explicit: not every brand name maps to its filename by slugging.
-const BRAND_LOGOS: Record<string, string> = {
-  "9wishes": "9wishes.png",
-  abib: "abib.png",
-  anua: "anua.png",
-  aplb: "aplb.png",
-  aprilskin: "aprilskin.png",
-  arencia: "arencia.png",
-  aromatica: "aromatica.png",
-  axisy: "axisy.png",
-  beautyofjoseon: "beautyofjoseon.png",
-  betheskin: "betheskin.png",
-  biodance: "biodance.png",
-  biohealboh: "biohealboh.png",
-  bringgreen: "bringgreen.png",
-  bywishtrend: "bywishtrend.png",
-  celimax: "celimax.png",
-  commonlabs: "commonlabs.png",
-  cosnori: "cosnori.png",
-  cosrx: "cosrx.png",
-  dralthea: "dralthea.png",
-  drceuracle: "drceuracle.png",
-  drmelaxin: "drmelaxin.png",
-  drrejuall: "drrejuall.png",
-  elizavecca: "elizavecca.png",
-  epii: "epii.png",
-  eqqualberry: "eqqualberry.png",
-  heimish: "heimish.png",
-  jumiso: "jumiso.png",
-  ksecret: "ksecret.png",
-  marymay: "marymay.png",
-  medicube: "medicube.png",
-  missha: "missha.png",
-  secretkey: "secretkey.png",
-  skin1004: "skin1004.png",
-  somebymi: "somebymi.png",
-  tirtir: "tirtir.png",
-  tocobo: "tocobo.png",
-  vtcosmetics: "vtcosmetics.png",
-};
-
-function BrandLogo({ brand }: { brand: string }) {
-  const key = normalizeBrand(brand);
-  const filename = Object.prototype.hasOwnProperty.call(BRAND_LOGOS, key) ? BRAND_LOGOS[key] : undefined;
-  const src = filename ? `/images/brands/${filename}` : "";
-  const imageRef = useRef<HTMLImageElement>(null);
-  const [loadedSrc, setLoadedSrc] = useState("");
-  const [failedSrc, setFailedSrc] = useState("");
-  const showLogo = !!src && loadedSrc === src && failedSrc !== src;
-
-  // Handle images that completed (including failures) before React hydrated.
-  useEffect(() => {
-    const image = imageRef.current;
-    if (src && image?.complete && image.currentSrc) {
-      if (image.naturalWidth > 0) setLoadedSrc(src);
-      else setFailedSrc(src);
-    }
-  }, [src]);
-
+/** Minimal line arrow drawn with SVG, so it inherits the text colour and never renders as an emoji. */
+function ArrowRight({ className = "" }: { className?: string }) {
   return (
-    <span className="relative flex h-16 w-full max-w-[170px] items-center justify-center sm:h-20">
-      {!showLogo && <span className="text-sm font-medium tracking-wide" dir="auto">{brand}</span>}
-      {src && failedSrc !== src && (
-        <img
-          ref={imageRef}
-          src={src}
-          alt={`${brand} logo`}
-          loading="lazy"
-          decoding="async"
-          onLoad={() => setLoadedSrc(src)}
-          onError={() => setFailedSrc(src)}
-          className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${showLogo ? "opacity-100" : "opacity-0"}`}
-        />
-      )}
-    </span>
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path d="M4 12h15M13 6l6 6-6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 
-function SectionHeading({ title, eyebrow, children }: { title: string; eyebrow?: string; children?: ReactNode }) {
+/** Minimal bronze line icons for the four About highlights. */
+const FEATURE_ICONS = [
+  // Range — stacked layers
+  () => (
+    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
+      <path d="M12 3l9 4.5-9 4.5-9-4.5L12 3Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  // Pricing — price tag
+  () => (
+    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
+      <path d="M20 13.5 13.5 20a2 2 0 0 1-2.8 0L3 12.3V3h9.3l7.7 7.7a2 2 0 0 1 0 2.8Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <circle cx="7.6" cy="7.6" r="1.4" stroke="currentColor" strokeWidth="1.4" />
+    </svg>
+  ),
+  // Proven online — storefront / marketplace
+  () => (
+    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
+      <path d="M4 9h16v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M3 9l1.6-4.4A1 1 0 0 1 5.5 4h13a1 1 0 0 1 .9.6L21 9M9.5 20v-5h5v5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  // Popular brands — star
+  () => (
+    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
+      <path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8L12 3.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+    </svg>
+  ),
+];
+
+function SectionHeading({
+  title,
+  eyebrow,
+  children,
+  titleClassName = "text-4xl sm:text-5xl",
+}: {
+  title: string;
+  eyebrow?: string;
+  children?: ReactNode;
+  /** Extra sizing for long titles that must stay on one line. */
+  titleClassName?: string;
+}) {
   return (
     <div className="mb-8 flex flex-col justify-between gap-5 border-b border-[var(--line)] pb-6 md:flex-row md:items-end">
-      <div>
+      <div className="min-w-0">
         {eyebrow && <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{eyebrow}</p>}
-        <h2 className="font-serif text-4xl italic leading-tight text-[var(--primary)] sm:text-5xl">{title}</h2>
+        <h2 className={`font-serif italic leading-tight text-[var(--primary)] ${titleClassName}`}>{title}</h2>
       </div>
       {children}
     </div>
@@ -284,7 +253,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     setCat("All");
     setQuery("");
     setShowSaved(false);
-    setConcern(null);
     document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" });
   }
 
@@ -389,20 +357,16 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
           >
             <div className="mx-auto flex h-full max-w-7xl items-end justify-center px-5 pb-14 text-center sm:px-6 md:items-center md:justify-start md:pb-12 md:text-start">
               <div className="hero-tagline max-w-xl text-[#fdf0eb] md:max-w-2xl">
-                {pick(s.heroEyebrow, s.heroEyebrowAr) && (
-                  <p className="mb-2.5 text-[10px] font-medium uppercase tracking-[0.25em] text-[#dfc1b5] sm:mb-3 sm:text-[11px]">{pick(s.heroEyebrow, s.heroEyebrowAr)}</p>
-                )}
                 <h1 className="line-clamp-2 font-serif text-2xl italic leading-tight drop-shadow-sm sm:text-3xl md:text-4xl lg:text-[2.75rem]">{pick(s.heroTitle, s.heroTitleAr)}</h1>
-                {pick(s.heroSubtitle, s.heroSubtitleAr) && (
-                  <p className="mt-3 hidden max-w-lg text-sm leading-6 text-[#fdf0eb]/85 sm:line-clamp-2 md:mx-0">{pick(s.heroSubtitle, s.heroSubtitleAr)}</p>
-                )}
                 <div className="mt-4 flex flex-nowrap items-center justify-center gap-2.5 sm:mt-5 sm:gap-3 md:justify-start">
-                  <a href="#shop" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[var(--primary)] px-4 py-2.5 text-[11px] font-medium text-white shadow-lg shadow-black/20 transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
-                    {pick(s.heroButton, s.heroButtonAr)}<span aria-hidden="true" className="hidden sm:inline-block rtl:-scale-x-100">→</span>
+                  <a href="#shop" className="group inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[var(--primary)] px-4 py-2.5 text-[11px] font-medium text-white shadow-lg shadow-black/20 transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
+                    {pick(s.heroButton, s.heroButtonAr)}
+                    <ArrowRight className="hidden h-3.5 w-3.5 shrink-0 transition-transform duration-300 group-hover:translate-x-0.5 sm:block rtl:-scale-x-100" />
                   </a>
                   {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr) && (
-                    <a href="#contact" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
-                      {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr)}<span aria-hidden="true" className="hidden sm:inline rtl:-scale-x-100">→</span>
+                    <a href="#contact" className="group inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
+                      {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr)}
+                      <ArrowRight className="hidden h-3.5 w-3.5 shrink-0 transition-transform duration-300 group-hover:translate-x-0.5 sm:block rtl:-scale-x-100" />
                     </a>
                   )}
                 </div>
@@ -446,8 +410,8 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
           </div>
         </section>
 
-        <section id="shop" className="mx-auto max-w-6xl px-5 py-14 sm:px-6 md:py-20">
-          <SectionHeading title={s.shopTitle} eyebrow="Your everyday beauty rituals">
+        <section id="shop" className="mx-auto w-full max-w-[1400px] px-5 py-14 sm:px-6 md:py-20">
+          <SectionHeading title={s.shopTitle} eyebrow="Your everyday beauty rituals" titleClassName="text-3xl md:whitespace-nowrap md:text-4xl lg:text-[2.6rem]">
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
               <label className="relative"><span className="sr-only">Search products or brands</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the collection..." className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52" /></label>
               <label><span className="sr-only">Filter by brand</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40"><option value="All">All brands</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
@@ -466,11 +430,11 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
               <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">View all products</button><a href="#contact" className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">Contact Glova</a></div>
             </div>
           ) : (<>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-6 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
               {visibleProducts.map((p) => (
                 <article key={p.id} className="group relative flex min-w-0 flex-col">
                   <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={`${wishlist.includes(p.id) ? "Remove" : "Save"} ${p.name}`} className={`absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
-                  <a href={`/products/${p.id}`} className="relative mb-4 flex aspect-[4/5] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)]/45 bg-white p-4 sm:p-6" aria-label={`View ${p.brand} ${p.name}`}>
+                  <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-[4/5] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)]/45 bg-white p-3 sm:p-4" aria-label={`View ${p.brand} ${p.name}`}>
                     {p.badge && <span className="absolute left-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white">{p.badge}</span>}
                     {p.lifestyleImage ? <>
                       <img src={p.lifestyleImage} alt={`Woman using ${p.brand} ${p.name}`} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:opacity-0" />
@@ -478,21 +442,21 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
                     </> : <img src={p.image} alt={`${p.brand} ${p.name}`} loading="lazy" decoding="async" className="h-full w-full object-contain transition duration-500 group-hover:scale-105" />}
                   </a>
                   <p className="text-[9px] font-medium uppercase tracking-[0.2em] text-[var(--primary)]">{p.brand || p.category}</p>
-                  <h3 className="mt-1 text-xs font-medium leading-5 sm:text-sm"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
+                  <h3 className="mt-1 text-xs font-medium leading-5 xl:text-[13px] xl:leading-[1.35]"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
                   {p.size && <p className="mt-1 text-[10px] text-[var(--primary)] sm:text-xs">{p.size}</p>}
                   <p className="mt-2 text-[11px] text-[var(--primary)]" aria-label={`Rated ${p.rating} out of 5`}>{"★".repeat(Math.round(p.rating))}<span className="ml-1 text-[var(--dark)]">{p.rating.toFixed(1)}</span></p>
                   <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? "Out of stock" : p.stock !== null ? `${p.stock} available` : "Available on request"}</p>
                   <p className="mt-2 hidden text-xs font-light leading-5 text-[var(--dark)]/75 sm:line-clamp-2">{p.description}</p>
-                  <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)]/70 pb-4 pt-4">
+                  <div className="mt-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--line)]/70 pb-3 pt-3">
                     {canOrder ? <>
                       <span className="text-xs font-medium sm:text-sm">{fmt(p.price)}</span>
-                      <span className="flex items-center gap-2">
-                        <a href={`/products/${p.id}`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">Details</a>
-                        <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={`Add ${p.name} to bag`} className="rounded-full border border-[var(--primary)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white disabled:opacity-50 sm:px-4 sm:text-[11px]">Add to bag <span aria-hidden="true" className="ml-1">+</span></button>
+                      <span className="flex items-center gap-1.5">
+                        <a href={`/products/${p.id}`} className="rounded-full px-1.5 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4">Details</a>
+                        <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={`Add ${p.name} to bag`} className="rounded-full border border-[var(--primary)] px-2.5 py-2 text-[10px] text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white disabled:opacity-50">Add to bag <span aria-hidden="true" className="ml-0.5">+</span></button>
                       </span>
-                    </> : <span className="flex items-center gap-2">
-                      <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)] sm:px-4 sm:text-[11px]">View details</a>
-                      <a href={`/products/${p.id}#enquiry`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">Enquire</a>
+                    </> : <span className="flex items-center gap-1.5">
+                      <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-2.5 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)]">View details</a>
+                      <a href={`/products/${p.id}#enquiry`} className="rounded-full px-1.5 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4">Enquire</a>
                     </span>}
                   </div>
                 </article>
@@ -509,19 +473,20 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         <section id="brands" className="border-y border-[var(--line)]/60 bg-white/35 py-14 md:py-16">
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <SectionHeading title={s.brandsTitle} eyebrow="The names you know. The quality you trust."><p className="max-w-xs text-xs font-light leading-6 text-[var(--dark)]/70">Discover the Korean beauty names in our collection. Select a brand to explore.</p></SectionHeading>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
-              {carryBrands.map((brand) => (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
+              {carryBrands.map((b) => (
                 <button
                   type="button"
-                  key={brand}
-                  onClick={() => selectBrand(brand)}
-                  aria-label={lang === "ar" ? `عرض منتجات ${brand}` : `View ${brand} products`}
-                  className="flex h-24 w-full items-center justify-center rounded-xl border border-transparent bg-white p-3 text-center text-[var(--dark)] transition hover:border-[var(--primary)] hover:text-[var(--primary)] sm:h-28"
+                  key={b}
+                  onClick={() => selectBrand(b)}
+                  aria-label={`Show ${b} products`}
+                  title={b}
+                  className="group flex min-h-24 items-center justify-center rounded-xl border border-[var(--line)]/70 bg-white p-3 transition hover:border-[var(--primary)] hover:shadow-sm group-hover:text-[var(--primary)]"
                 >
-                  <BrandLogo brand={brand} />
+                  <BrandLogo brand={b} className="group-hover:text-[var(--primary)]" />
                 </button>
               ))}
-              <div className="flex min-h-20 items-center justify-center rounded-xl bg-[var(--card)] px-3 py-4 font-serif text-2xl italic text-[var(--primary)]">and more</div>
+              <div className="flex min-h-24 items-center justify-center rounded-xl bg-[var(--card)] px-3 py-4 font-serif text-2xl italic text-[var(--primary)]">and more</div>
             </div>
             <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">All brand names are trademarks of their respective owners and identify products we sell.</p>
           </div>
@@ -537,7 +502,19 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
               </div>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              {[[s.feature1Icon, s.feature1Title, s.feature1Text], [s.feature2Icon, s.feature2Title, s.feature2Text], [s.feature3Icon, s.feature3Title, s.feature3Text], [s.feature4Icon, s.feature4Title, s.feature4Text]].map(([icon, title, text], i) => <div key={i} className="rounded-2xl bg-[var(--card)] p-6"><div className="mb-3 flex items-center gap-2.5"><span aria-hidden="true" className="text-xl leading-none text-[var(--primary)]">{icon}</span><h3 className="text-sm font-medium">{title}</h3></div><p className="text-xs font-light leading-6">{text}</p></div>)}
+              {FEATURE_ICONS.map((Icon, i) => {
+                const title = [s.feature1Title, s.feature2Title, s.feature3Title, s.feature4Title][i];
+                const text = [s.feature1Text, s.feature2Text, s.feature3Text, s.feature4Text][i];
+                return (
+                  <div key={i} className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-sm transition-shadow hover:shadow-md">
+                    <span aria-hidden="true" className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-[#fdf0eb] text-[#9a5d52]">
+                      <Icon />
+                    </span>
+                    <h3 className="mb-1.5 text-sm font-medium">{title}</h3>
+                    <p className="text-xs font-light leading-6">{text}</p>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>
@@ -545,15 +522,15 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         <section id="contact" className="border-t border-[var(--line)]/60 bg-white/30 py-14 md:py-20">
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <SectionHeading title={s.findUsTitle} eyebrow="A little closer to your next ritual" />
-            <div className="grid gap-4 sm:grid-cols-2">
-              {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
+            <div className="mx-auto max-w-2xl text-center">
+              <h2 className="font-serif text-4xl italic leading-tight text-[var(--primary)] sm:text-5xl">{s.partnerTitle}</h2>
+              <p className="mx-auto mt-4 max-w-2xl text-sm font-light leading-7">{s.partnerText}</p>
             </div>
-            <div className="mt-8 grid items-start gap-6 lg:grid-cols-3 lg:gap-10">
-              <div className="lg:order-2">
-                <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">{s.partnerTitle}</h3>
-                <p className="max-w-md text-xs font-light leading-6">{s.partnerText}</p>
+            <div className="mx-auto mt-10 w-full max-w-4xl space-y-6">
+              <div className="grid gap-4 sm:grid-cols-2">
+                {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
               </div>
-              <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-7 lg:order-1 lg:col-span-2">
+              <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-8">
                 <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">Send an enquiry</h3>
                 <p className="mb-5 text-xs font-light leading-6">Ask about availability, wholesale pricing, or a product you cannot find.</p>
                 <form onSubmit={submitEnquiry} className="space-y-3">

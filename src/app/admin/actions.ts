@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { enquiries, products } from "@/db/schema";
 import { closeAdminSession, isAdmin, openAdminSession } from "@/lib/admin-auth";
-import { defaultSettings, saveSettings, type SiteSettings } from "@/lib/settings";
+import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@/lib/settings";
 
 async function guard() {
   if (!(await isAdmin())) redirect("/admin");
@@ -20,13 +20,39 @@ export async function logout() {
   redirect("/admin");
 }
 
+/** The eight footer policy fields, editable in the dedicated Policies tab. */
+const POLICY_KEYS = [
+  "shippingPolicy",
+  "shippingPolicyAr",
+  "returnPolicy",
+  "returnPolicyAr",
+  "privacyPolicy",
+  "privacyPolicyAr",
+  "termsPolicy",
+  "termsPolicyAr",
+] as const satisfies readonly (keyof SiteSettings)[];
+
 export async function updateSettings(fd: FormData) {
   await guard();
-  const s = { ...defaultSettings } as SiteSettings;
-  for (const k of Object.keys(defaultSettings) as (keyof SiteSettings)[]) s[k] = String(fd.get(k) ?? "");
+  // Start from what is stored and only overwrite fields this form actually sent,
+  // so fields managed by another tab (e.g. policies) are never blanked.
+  const s = await getSettings();
+  for (const k of Object.keys(defaultSettings) as (keyof SiteSettings)[]) {
+    if (fd.has(k)) s[k] = String(fd.get(k) ?? "");
+  }
   await saveSettings(s);
   revalidatePath("/", "layout");
   redirect("/admin?tab=settings&saved=1");
+}
+
+/** Saves only the four footer policies, leaving every other setting untouched. */
+export async function updatePolicies(fd: FormData) {
+  await guard();
+  const s = await getSettings();
+  for (const k of POLICY_KEYS) s[k] = String(fd.get(k) ?? "").trim();
+  await saveSettings(s);
+  revalidatePath("/", "layout");
+  redirect("/admin?tab=policies&saved=1");
 }
 
 function productFromForm(fd: FormData) {

@@ -5,7 +5,7 @@ import { enquiries, orders, subscribers } from "@/db/schema";
 import { getAllProducts } from "@/lib/products";
 import { getSettings, type SiteSettings } from "@/lib/settings";
 import { isAdmin, isAdminConfigured } from "@/lib/admin-auth";
-import { login, logout, updateSettings, saveProduct, deleteProduct, duplicateProduct, updateEnquiryStatus, deleteEnquiry } from "./actions";
+import { login, logout, updateSettings, updatePolicies, saveProduct, deleteProduct, duplicateProduct, updateEnquiryStatus, deleteEnquiry } from "./actions";
 import ImageInput from "./ImageInput";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +13,16 @@ export const metadata: Metadata = { title: "Glova Admin", robots: { index: false
 
 const inp = "w-full border border-[#dfc1b5] rounded-lg px-3 py-2 text-sm bg-white";
 
-const groups: { title: string; fields: [keyof SiteSettings, string, ("color" | "area" | "image")?][] }[] = [
+/** The four footer policies, each with an English and an Arabic version. */
+const POLICY_SECTIONS: { title: string; en: keyof SiteSettings; ar: keyof SiteSettings; hint: string }[] = [
+  { title: "UAE Delivery & Shipping", en: "shippingPolicy", ar: "shippingPolicyAr", hint: "Shown when a visitor clicks “UAE Delivery & Shipping” in the footer." },
+  { title: "Return Policy", en: "returnPolicy", ar: "returnPolicyAr", hint: "Shown when a visitor clicks “Return Policy” in the footer." },
+  { title: "Privacy Policy", en: "privacyPolicy", ar: "privacyPolicyAr", hint: "Shown when a visitor clicks “Privacy Policy” in the footer." },
+  { title: "Terms & Conditions", en: "termsPolicy", ar: "termsPolicyAr", hint: "Shown when a visitor clicks “Terms & Conditions” in the footer." },
+];
+
+type FieldType = "color" | "area" | "areaAr" | "image";
+const groups: { title: string; fields: [keyof SiteSettings, string, FieldType?][] }[] = [
   {
     title: "Brand & Colors",
     fields: [
@@ -39,9 +48,16 @@ const groups: { title: string; fields: [keyof SiteSettings, string, ("color" | "
       ["heroImage6", "Hero image 6 (optional)", "image"],
       ["heroImage7", "Hero image 7 (optional)", "image"],
       ["heroImage8", "Hero image 8 (optional)", "image"],
-      ["heroTitle", "Tagline below the images"],
-      ["heroButton", "Primary button text"],
-      ["heroSecondaryButton", "Secondary button text"],
+      ["heroEyebrow", "Small text above the headline (hidden over the hero — kept for the About section)"],
+      ["heroEyebrowAr", "Small text above the headline (Arabic — also hidden over the hero)"],
+      ["heroTitle", "Headline on the image (English)"],
+      ["heroTitleAr", "Headline on the image (Arabic)"],
+      ["heroSubtitle", "Company description (English) — now shown in the About section, not over the hero", "area"],
+      ["heroSubtitleAr", "Company description (Arabic) — shown in About, not over the hero", "area"],
+      ["heroButton", "Primary button text (English)"],
+      ["heroButtonAr", "Primary button text (Arabic)"],
+      ["heroSecondaryButton", "Secondary button text (English)"],
+      ["heroSecondaryButtonAr", "Secondary button text (Arabic)"],
       ["shopTitle", "Catalog section title"],
     ],
   },
@@ -63,16 +79,16 @@ const groups: { title: string; fields: [keyof SiteSettings, string, ("color" | "
   {
     title: "4 Key Highlights",
     fields: [
-      ["feature1Icon", "Card 1 icon"],
+      ["feature1Icon", "Card 1 icon (no longer shown — site uses fixed bronze line icons)"],
       ["feature1Title", "Card 1 title"],
       ["feature1Text", "Card 1 text"],
-      ["feature2Icon", "Card 2 icon"],
+      ["feature2Icon", "Card 2 icon (no longer shown — site uses fixed bronze line icons)"],
       ["feature2Title", "Card 2 title"],
       ["feature2Text", "Card 2 text"],
-      ["feature3Icon", "Card 3 icon"],
+      ["feature3Icon", "Card 3 icon (no longer shown — site uses fixed bronze line icons)"],
       ["feature3Title", "Card 3 title"],
       ["feature3Text", "Card 3 text"],
-      ["feature4Icon", "Card 4 icon"],
+      ["feature4Icon", "Card 4 icon (no longer shown — site uses fixed bronze line icons)"],
       ["feature4Title", "Card 4 title"],
       ["feature4Text", "Card 4 text"],
     ],
@@ -94,12 +110,24 @@ const groups: { title: string; fields: [keyof SiteSettings, string, ("color" | "
       ["partnerText", "Partner text", "area"],
       ["contactName", "Contact person"],
       ["contactEmail", "Contact email"],
-      ["contactPhone", "Phone / WhatsApp"],
-      ["contactAddress", "Dubai office address"],
-      ["instagram", "Instagram URL"],
-      ["newsletterTitle", "Newsletter title"],
-      ["newsletterText", "Newsletter subtitle", "area"],
-      ["footerText", "Footer text"],
+      ["contactPhone", "Phone (as displayed)"],
+      ["contactAddress", "Dubai office address (English)"],
+      ["contactAddressAr", "Dubai office address (Arabic)"],
+      ["whatsapp", "WhatsApp number — digits only, with country code (e.g. 971569032939)"],
+      ["instagram", "Instagram URL (icon shows in footer when set)"],
+      ["tiktok", "TikTok URL (icon shows in footer when set)"],
+      ["newsletterTitle", "Newsletter title (English)"],
+      ["newsletterTitleAr", "Newsletter title (Arabic)"],
+      ["newsletterText", "Newsletter subtitle (English)", "area"],
+      ["newsletterTextAr", "Newsletter subtitle (Arabic)", "area"],
+    ],
+  },
+  {
+    title: "Footer",
+    fields: [
+      ["footerTagline", "Brand tagline (English)"],
+      ["footerTaglineAr", "Brand tagline (Arabic)"],
+      ["footerText", "Copyright line"],
     ],
   },
 ];
@@ -134,7 +162,7 @@ export default async function Admin({
   }
   const { tab = "settings", saved, edit } = params;
   const s = await getSettings();
-  const tabs = ["settings", "products", "enquiries", "orders", "subscribers"];
+  const tabs = ["settings", "policies", "products", "enquiries", "orders", "subscribers"];
 
   return (
     <div className="min-h-screen bg-[#fdf0eb] text-[#2e1520]">
@@ -175,10 +203,12 @@ export default async function Admin({
                 <h2 className="font-serif italic text-2xl text-[#9a5d52] mb-4">{g.title}</h2>
                 <div className="grid md:grid-cols-3 gap-4">
                   {g.fields.map(([k, label, type]) => (
-                    <label key={k} className={`text-sm space-y-1 ${type === "area" ? "md:col-span-3" : ""}`}>
+                    <label key={k} className={`text-sm space-y-1 ${type === "area" || type === "areaAr" ? "md:col-span-3" : ""}`}>
                       <span className="text-[#4a2535] text-xs uppercase tracking-wider">{label}</span>
                       {type === "area" ? (
-                        <textarea name={k} defaultValue={s[k]} rows={3} className={inp} />
+                        <textarea name={k} defaultValue={s[k]} rows={4} className={inp} />
+                      ) : type === "areaAr" ? (
+                        <textarea name={k} defaultValue={s[k]} rows={4} dir="rtl" lang="ar" className={`${inp} text-end`} />
                       ) : type === "color" ? (
                         <div className="flex gap-2 items-center">
                           <input type="color" name={k} defaultValue={s[k]} className="w-12 h-10 rounded border border-[#dfc1b5]" />
@@ -200,6 +230,7 @@ export default async function Admin({
           </form>
         )}
 
+        {tab === "policies" && <Policies s={s} />}
         {tab === "products" && <Products editId={edit ? Number(edit) : undefined} currency={s.currency} />}
         {tab === "enquiries" && <Enquiries />}
         {tab === "orders" && <Orders currency={s.currency} />}
@@ -368,5 +399,45 @@ async function Enquiries() {
         </article>
       ))}
     </div>
+  );
+}
+
+/**
+ * Dedicated Policies tab. Saves through its own action so editing policies can
+ * never overwrite the other (80+) site settings.
+ */
+async function Policies({ s }: { s: SiteSettings }) {
+  return (
+    <form action={updatePolicies} className="space-y-6">
+      <p className="rounded-xl border border-[#dfc1b5]/60 bg-white p-4 text-sm text-[#4a2535]">
+        Edit the four footer policies below. Each one appears instantly in the footer pop-up for its language —
+        leave the Arabic box empty to show the English text to Arabic visitors.
+      </p>
+
+      {POLICY_SECTIONS.map((section, index) => (
+        <section key={section.title} className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-sm">
+          <div className="mb-4 flex items-start justify-between gap-4 border-b border-[#f4e2db] pb-3">
+            <div>
+              <h2 className="font-serif text-2xl italic text-[#9a5d52]">{index + 1}. {section.title}</h2>
+              <p className="mt-1 text-xs text-[#4a2535]/70">{section.hint}</p>
+            </div>
+          </div>
+          <div className="grid gap-5 lg:grid-cols-2">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium uppercase tracking-wider text-[#2e1520]">English</span>
+              <textarea name={section.en} defaultValue={s[section.en]} rows={4} className={inp} aria-label={`${section.title} — English`} />
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium uppercase tracking-wider text-[#2e1520]">العربية</span>
+              <textarea name={section.ar} defaultValue={s[section.ar]} rows={4} dir="rtl" lang="ar" className={`${inp} text-end`} aria-label={`${section.title} — العربية`} />
+            </label>
+          </div>
+        </section>
+      ))}
+
+      <button className="rounded-full bg-[#2e1520] px-8 py-3 text-sm text-white shadow-lg transition hover:bg-[#4a2535]">
+        Save policies
+      </button>
+    </form>
   );
 }

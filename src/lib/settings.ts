@@ -84,10 +84,16 @@ export const defaultSettings = {
   carrefourUrl: "https://www.carrefouruae.com/mafuae/en/p/8800256119134",
   partnerTitle: "Partner With Us",
   partnerTitleAr: "كن شريكاً لنا",
+  partnerPageTitle: "Partner With Us",
+  partnerPageTitleAr: "كن شريكاً",
   partnerText:
     "As a 100% Emirati-owned company with our own Dubai warehouse, we welcome retailers and distributors who want authentic Korean beauty with local stock.",
   partnerTextAr:
     "بصفتنا شركة إماراتية 100% ولدينا مستودعنا الخاص في دبي، نرحب بتجار التجزئة والموزعين الباحثين عن منتجات جمال كورية أصلية متوفرة محلياً.",
+  contactPageTitle: "Contact Us",
+  contactPageTitleAr: "تواصل معنا",
+  contactPageSubtitle: "We're here to help with product questions, availability, and any other enquiries. Send us a message and our team will get back to you.",
+  contactPageSubtitleAr: "نحن هنا لمساعدتك في استفسارات المنتجات والتوفر وأي أسئلة أخرى. أرسل لنا رسالة وسيتواصل معك فريقنا.",
 
   newsletterTitle: "Join the Glova Club",
   newsletterTitleAr: "انضمّ إلى نادي Glova",

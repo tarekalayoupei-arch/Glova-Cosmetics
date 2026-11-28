@@ -68,9 +68,10 @@ const en = {
   "contact.carrefour": "View on Carrefour",
   "contact.enquiryTitle": "Send an enquiry",
   "contact.enquiryIntro": "Ask about availability, wholesale pricing, or a product you cannot find.",
+  "contact.generalIntro": "Tell us how we can help and our team will reply by email.",
   "contact.type": "Enquiry type",
   "contact.general": "General",
-  "contact.wholesale": "Wholesale / retail",
+  "contact.wholesale": "Wholesale / Partnership",
   "contact.subject": "Subject",
 
   // Product page
@@ -216,9 +217,10 @@ const ar: Record<TKey, string> = {
   "contact.carrefour": "عرض على كارفور",
   "contact.enquiryTitle": "أرسل استفساراً",
   "contact.enquiryIntro": "اسأل عن التوفر أو أسعار الجملة أو أي منتج تبحث عنه.",
+  "contact.generalIntro": "أخبرنا كيف يمكننا مساعدتك، وسيرد فريقنا عبر البريد الإلكتروني.",
   "contact.type": "نوع الاستفسار",
   "contact.general": "عام",
-  "contact.wholesale": "الجملة / التجزئة",
+  "contact.wholesale": "الجملة / الشراكة",
   "contact.subject": "الموضوع",
 
   "product.home": "الرئيسية",
@@ -304,8 +306,8 @@ export const NAV_TARGETS = {
   "nav.shop": "/#catalog",
   "nav.brands": "/#brands",
   "nav.about": "/about",
-  "nav.partner": "/partner",
-  "nav.contact": "/partner",
+  "nav.partner": "/partner?type=wholesale",
+  "nav.contact": "/partner?type=general",
   "action.search": "/?view=search#catalog",
   "action.saved": "/?view=saved#catalog",
 } as const;

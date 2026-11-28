@@ -5,11 +5,11 @@ import type { FormEvent, ReactNode } from "react";
 import type { SiteSettings } from "@/lib/settings";
 import { NAV_TARGETS } from "@/lib/i18n";
 import type { TKey } from "@/lib/i18n";
+import { resolvePolicyText } from "@/lib/policy-defaults";
+import type { PolicyId } from "@/lib/policy-defaults";
 import { useLang } from "./LanguageProvider";
 import Modal from "./Modal";
 import { InstagramIcon, TikTokIcon, WhatsAppIcon } from "./SocialIcons";
-
-type PolicyId = "shipping" | "returns" | "privacy" | "terms";
 
 const QUICK_LINKS: { key: TKey; href: string }[] = [
   { key: "footer.catalog", href: NAV_TARGETS["nav.shop"] },
@@ -39,12 +39,13 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
   if (whatsappDigits) socials.push({ href: `https://wa.me/${whatsappDigits}`, label: "WhatsApp", icon: <WhatsAppIcon /> });
   if (s.tiktok) socials.push({ href: s.tiktok, label: "TikTok", icon: <TikTokIcon /> });
 
-  const policies: Record<PolicyId, { key: TKey; text: string }> = {
-    shipping: { key: "footer.shipping", text: pick(s.shippingPolicy, s.shippingPolicyAr) },
-    returns: { key: "footer.returns", text: pick(s.returnPolicy, s.returnPolicyAr) },
-    privacy: { key: "footer.privacy", text: pick(s.privacyPolicy, s.privacyPolicyAr) },
-    terms: { key: "footer.terms", text: pick(s.termsPolicy, s.termsPolicyAr) },
+  const policies: Record<PolicyId, { key: TKey; en: string; ar: string }> = {
+    shipping: { key: "footer.shipping", en: s.shippingPolicy, ar: s.shippingPolicyAr },
+    returns: { key: "footer.returns", en: s.returnPolicy, ar: s.returnPolicyAr },
+    privacy: { key: "footer.privacy", en: s.privacyPolicy, ar: s.privacyPolicyAr },
+    terms: { key: "footer.terms", en: s.termsPolicy, ar: s.termsPolicyAr },
   };
+  const policyContent = policy ? resolvePolicyText(policies[policy][lang], policy, lang) : null;
 
   async function subscribe(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -194,14 +195,18 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
       </div>
 
       <Modal open={policy !== null} onClose={() => setPolicy(null)} title={policy ? t(policies[policy].key) : ""} closeLabel={t("action.close")}>
-        {policy && (
-          <div className="space-y-4 text-sm leading-7">
-            {policies[policy].text
-              .split(/\n\s*\n/)
-              .filter(Boolean)
-              .map((paragraph, i) => (
-                <p key={i}>{paragraph}</p>
-              ))}
+        {policyContent && (
+          <div className="space-y-5 text-sm leading-7">
+            {policyContent.kind === "default"
+              ? policyContent.sections.map(({ heading, body }, index) => (
+                  <section key={index}>
+                    <h3 className="mb-1 text-sm font-medium text-[var(--dark,#2e1520)]">{heading}</h3>
+                    <p className="whitespace-pre-line text-[var(--dark,#2e1520)]/80">{body}</p>
+                  </section>
+                ))
+              : policyContent.paragraphs.map((paragraph, index) => (
+                  <p key={index} className="whitespace-pre-line">{paragraph}</p>
+                ))}
           </div>
         )}
       </Modal>

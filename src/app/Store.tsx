@@ -8,68 +8,112 @@ import HeroSlider from "./HeroSlider";
 import SiteHeader, { WISHLIST_EVENT } from "./SiteHeader";
 import { useLang } from "./LanguageProvider";
 import SiteFooter from "./SiteFooter";
-import BrandLogo from "./BrandLogo";
-import { normalizeBrandKey as normalizeBrand } from "@/lib/brands";
 import { CONCERNS, matchesConcern, productCountLabel } from "@/lib/concerns";
 import type { ConcernId } from "@/lib/concerns";
+import { categoryLabel } from "@/lib/product-details";
 
 type Cart = Record<number, number>;
-type Notice = { text: string; kind: "info" | "success" | "error" };
+type Notice = { text: string; kind: "info" | "success" | "error"; showBag?: boolean };
 
-/** Minimal line arrow drawn with SVG, so it inherits the text colour and never renders as an emoji. */
-function ArrowRight({ className = "" }: { className?: string }) {
+// Match spelling and punctuation variants in the editable brand list and products.
+const normalizeBrand = (value: string) => {
+  const key = value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return key === "bohbioheal" ? "biohealboh" : key;
+};
+
+// Filenames are intentionally explicit: not every brand name maps to its filename by slugging.
+const BRAND_LOGOS: Record<string, string> = {
+  "9wishes": "9wishes.png",
+  abib: "abib.png",
+  anua: "anua.png",
+  aplb: "aplb.png",
+  aprilskin: "aprilskin.png",
+  arencia: "arencia.png",
+  aromatica: "aromatica.png",
+  axisy: "axisy.png",
+  beautyofjoseon: "beautyofjoseon.png",
+  betheskin: "betheskin.png",
+  biodance: "biodance.png",
+  biohealboh: "biohealboh.png",
+  bringgreen: "bringgreen.png",
+  bywishtrend: "bywishtrend.png",
+  celimax: "celimax.png",
+  commonlabs: "commonlabs.png",
+  cosnori: "cosnori.png",
+  cosrx: "cosrx.png",
+  dralthea: "dralthea.png",
+  drceuracle: "drceuracle.png",
+  drmelaxin: "drmelaxin.png",
+  drrejuall: "drrejuall.png",
+  elizavecca: "elizavecca.png",
+  epii: "epii.png",
+  eqqualberry: "eqqualberry.png",
+  heimish: "heimish.png",
+  jumiso: "jumiso.png",
+  ksecret: "ksecret.png",
+  marymay: "marymay.png",
+  medicube: "medicube.png",
+  missha: "missha.png",
+  secretkey: "secretkey.png",
+  skin1004: "skin1004.png",
+  somebymi: "somebymi.png",
+  tirtir: "tirtir.png",
+  tocobo: "tocobo.png",
+  vtcosmetics: "vtcosmetics.png",
+};
+
+function BrandLogo({ brand }: { brand: string }) {
+  const key = normalizeBrand(brand);
+  const filename = Object.prototype.hasOwnProperty.call(BRAND_LOGOS, key) ? BRAND_LOGOS[key] : undefined;
+  const src = filename ? `/images/brands/${filename}` : "";
+  const imageRef = useRef<HTMLImageElement>(null);
+  const [loadedSrc, setLoadedSrc] = useState("");
+  const [failedSrc, setFailedSrc] = useState("");
+  const showLogo = !!src && loadedSrc === src && failedSrc !== src;
+
+  // Handle images that completed (including failures) before React hydrated.
+  useEffect(() => {
+    const image = imageRef.current;
+    if (src && image?.complete && image.currentSrc) {
+      if (image.naturalWidth > 0) setLoadedSrc(src);
+      else setFailedSrc(src);
+    }
+  }, [src]);
+
   return (
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <path d="M4 12h15M13 6l6 6-6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <span className="relative flex h-16 w-full max-w-[170px] items-center justify-center sm:h-20">
+      {!showLogo && <span className="text-sm font-medium tracking-wide" dir="auto">{brand}</span>}
+      {src && failedSrc !== src && (
+        <img
+          ref={imageRef}
+          src={src}
+          alt={`${brand} logo`}
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setLoadedSrc(src)}
+          onError={() => setFailedSrc(src)}
+          className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${showLogo ? "opacity-100" : "opacity-0"}`}
+        />
+      )}
+    </span>
   );
 }
-
-/** Minimal bronze line icons for the four About highlights. */
-const FEATURE_ICONS = [
-  // Range — stacked layers
-  () => (
-    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
-      <path d="M12 3l9 4.5-9 4.5-9-4.5L12 3Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      <path d="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
-  // Pricing — price tag
-  () => (
-    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
-      <path d="M20 13.5 13.5 20a2 2 0 0 1-2.8 0L3 12.3V3h9.3l7.7 7.7a2 2 0 0 1 0 2.8Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      <circle cx="7.6" cy="7.6" r="1.4" stroke="currentColor" strokeWidth="1.4" />
-    </svg>
-  ),
-  // Proven online — storefront / marketplace
-  () => (
-    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
-      <path d="M4 9h16v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      <path d="M3 9l1.6-4.4A1 1 0 0 1 5.5 4h13a1 1 0 0 1 .9.6L21 9M9.5 20v-5h5v5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
-  // Popular brands — star
-  () => (
-    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
-      <path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8L12 3.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-    </svg>
-  ),
-];
 
 function SectionHeading({
   title,
   eyebrow,
   children,
+  layoutClassName = "md:flex-row md:items-end",
   titleClassName = "text-4xl sm:text-5xl",
 }: {
   title: string;
   eyebrow?: string;
   children?: ReactNode;
-  /** Extra sizing for long titles that must stay on one line. */
+  layoutClassName?: string;
   titleClassName?: string;
 }) {
   return (
-    <div className="mb-8 flex flex-col justify-between gap-5 border-b border-[var(--line)] pb-6 md:flex-row md:items-end">
+    <div className={`mb-8 flex flex-col justify-between gap-5 border-b border-[var(--line)] pb-6 ${layoutClassName}`}>
       <div className="min-w-0">
         {eyebrow && <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{eyebrow}</p>}
         <h2 className={`font-serif italic leading-tight text-[var(--primary)] ${titleClassName}`}>{title}</h2>
@@ -89,6 +133,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [sort, setSort] = useState("featured");
   const [visibleCount, setVisibleCount] = useState(12);
   const [wishlist, setWishlist] = useState<number[]>([]);
+  const [wishlistReady, setWishlistReady] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
   const [concern, setConcern] = useState<ConcernId | null>(null);
   const [cart, setCart] = useState<Cart>({});
@@ -98,12 +143,20 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [enquiryStatus, setEnquiryStatus] = useState("");
-  const [enquiryBusy, setEnquiryBusy] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const fmt = (amount: number) => `${s.currency}${(amount / 100).toFixed(2)}`;
+
+  // Restore the requested header action when arriving from another page.
+  useEffect(() => {
+    const view = new URLSearchParams(window.location.search).get("view");
+    if (view === "saved") setShowSaved(true);
+    if (view === "search") {
+      const timer = window.setTimeout(() => searchRef.current?.focus({ preventScroll: true }), 300);
+      return () => window.clearTimeout(timer);
+    }
+  }, []);
 
   useEffect(() => {
     if (!canOrder) return;
@@ -135,11 +188,16 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       const saved: unknown = JSON.parse(localStorage.getItem("glova_wishlist") || "[]");
       if (Array.isArray(saved)) setWishlist(saved.filter((id): id is number => typeof id === "number" && products.some((p) => p.id === id)));
     } catch { /* Storage may be unavailable. */ }
+    setWishlistReady(true);
   }, [products]);
 
   useEffect(() => {
-    try { localStorage.setItem("glova_wishlist", JSON.stringify(wishlist)); } catch { /* Storage may be unavailable. */ }
-  }, [wishlist]);
+    if (!wishlistReady) return;
+    try {
+      localStorage.setItem("glova_wishlist", JSON.stringify(wishlist));
+      window.dispatchEvent(new Event(WISHLIST_EVENT));
+    } catch { /* Storage may be unavailable. */ }
+  }, [wishlist, wishlistReady]);
 
   useEffect(() => { setVisibleCount(12); }, [cat, brandFilter, query, sort, showSaved, concern]);
 
@@ -238,31 +296,31 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   }
   function addToBag(product: Product) {
     if (product.stock === 0) {
-      setNotice({ kind: "error", text: `${product.name} is out of stock. Please send an enquiry for availability.` });
+      setNotice({ kind: "error", text: `${product.name} · ${t("avail.out")}` });
       return;
     }
     if ((cart[product.id] || 0) >= 99) {
-      setNotice({ kind: "error", text: "For quantities above 99, please contact Glova for a wholesale enquiry." });
+      setNotice({ kind: "error", text: t("product.maxQty") });
       return;
     }
     setQty(product.id, (cart[product.id] || 0) + 1);
-    setNotice({ kind: "info", text: `${product.name} added to your bag.` });
+    setNotice({ kind: "info", text: `${product.name} · ${t("product.added")}`, showBag: true });
   }
   function selectBrand(brand: string) {
     setBrandFilter(brandOptions.find((b) => normalizeBrand(b) === normalizeBrand(brand)) || brand);
     setCat("All");
     setQuery("");
     setShowSaved(false);
+    setConcern(null);
     document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" });
   }
 
   function toggleWishlist(product: Product) {
     setWishlist((current) => {
       const next = current.includes(product.id) ? current.filter((id) => id !== product.id) : [...current, product.id];
-      setNotice({ kind: "info", text: current.includes(product.id) ? `${product.name} removed from saved products.` : `${product.name} saved for later.` });
+      setNotice({ kind: "info", text: `${product.name} · ${t(current.includes(product.id) ? "product.removedNotice" : "product.savedNotice")}` });
       return next;
     });
-    window.dispatchEvent(new Event(WISHLIST_EVENT));
   }
 
   /** Header search icon: open the catalogue and focus its field. */
@@ -295,40 +353,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     } finally { setPlacingOrder(false); }
   }
 
-  async function submitEnquiry(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (enquiryBusy) return;
-    const formEl = event.currentTarget;
-    const form = new FormData(formEl);
-    setEnquiryBusy(true);
-    setEnquiryStatus("");
-    try {
-      const response = await fetch("/api/enquiries", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: form.get("name"),
-          email: form.get("email"),
-          phone: form.get("phone") || "",
-          type: form.get("type") || "general",
-          subject: form.get("subject"),
-          message: form.get("message"),
-        }),
-      });
-      const data = await response.json();
-      if (response.ok) {
-        formEl.reset();
-        setEnquiryStatus("Thank you. Your enquiry has been sent to Glova.");
-      } else {
-        setEnquiryStatus(data.error || "Your enquiry could not be sent. Please try again.");
-      }
-    } catch {
-      setEnquiryStatus("We couldn't connect. Please try again shortly.");
-    } finally {
-      setEnquiryBusy(false);
-    }
-  }
-
   const vars = { "--primary": s.primaryColor, "--dark": s.darkColor, "--bg": s.bgColor, "--card": s.cardColor, "--line": s.borderColor } as CSSProperties;
 
   return (
@@ -343,7 +367,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         bagCount={count}
         onOpenBag={() => setOpen(true)}
         savedActive={showSaved}
-        onSaved={() => { setShowSaved(true); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }}
+        onSaved={() => { setCat("All"); setBrandFilter("All"); setQuery(""); setConcern(null); setShowSaved(true); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }}
         onSearch={focusSearch}
       />
 
@@ -359,14 +383,12 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
               <div className="hero-tagline max-w-xl text-[#fdf0eb] md:max-w-2xl">
                 <h1 className="line-clamp-2 font-serif text-2xl italic leading-tight drop-shadow-sm sm:text-3xl md:text-4xl lg:text-[2.75rem]">{pick(s.heroTitle, s.heroTitleAr)}</h1>
                 <div className="mt-4 flex flex-nowrap items-center justify-center gap-2.5 sm:mt-5 sm:gap-3 md:justify-start">
-                  <a href="#shop" className="group inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[var(--primary)] px-4 py-2.5 text-[11px] font-medium text-white shadow-lg shadow-black/20 transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
-                    {pick(s.heroButton, s.heroButtonAr)}
-                    <ArrowRight className="hidden h-3.5 w-3.5 shrink-0 transition-transform duration-300 group-hover:translate-x-0.5 sm:block rtl:-scale-x-100" />
+                  <a href="/#catalog" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[var(--primary)] px-4 py-2.5 text-[11px] font-medium text-white shadow-lg shadow-black/20 transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
+                    {pick(s.heroButton, s.heroButtonAr)}<span aria-hidden="true" className="hidden sm:inline-block rtl:-scale-x-100">→</span>
                   </a>
                   {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr) && (
-                    <a href="#contact" className="group inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
-                      {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr)}
-                      <ArrowRight className="hidden h-3.5 w-3.5 shrink-0 transition-transform duration-300 group-hover:translate-x-0.5 sm:block rtl:-scale-x-100" />
+                    <a href="/partner" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
+                      {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr)}<span aria-hidden="true" className="hidden sm:inline rtl:-scale-x-100">→</span>
                     </a>
                   )}
                 </div>
@@ -410,53 +432,62 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
           </div>
         </section>
 
-        <section id="shop" className="mx-auto w-full max-w-[1400px] px-5 py-14 sm:px-6 md:py-20">
-          <SectionHeading title={s.shopTitle} eyebrow="Your everyday beauty rituals" titleClassName="text-3xl md:whitespace-nowrap md:text-4xl lg:text-[2.6rem]">
+        <section id="shop" className="mx-auto max-w-[1400px] px-5 py-14 sm:px-6 md:py-20">
+          <span id="catalog" className="block scroll-mt-28" aria-hidden="true" />
+          <SectionHeading
+            title={pick(s.shopTitle, s.shopTitleAr)}
+            eyebrow={t("catalog.eyebrow")}
+            layoutClassName="xl:flex-row xl:items-end"
+            titleClassName="text-3xl sm:text-4xl xl:text-5xl md:whitespace-nowrap"
+          >
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-              <label className="relative"><span className="sr-only">Search products or brands</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the collection..." className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52" /></label>
-              <label><span className="sr-only">Filter by brand</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40"><option value="All">All brands</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
-              <label><span className="sr-only">Sort products</span><select value={sort} onChange={(e) => setSort(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-44"><option value="featured">Featured</option><option value="name">Name A–Z</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Top rated</option></select></label>
+              <label className="relative"><span className="sr-only">{t("catalog.searchLabel")}</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("catalog.searchPlaceholder")} className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52" /></label>
+              <label><span className="sr-only">{t("catalog.filterBrand")}</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40"><option value="All">{t("catalog.allBrands")}</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
+              <label><span className="sr-only">{t("catalog.sort")}</span><select value={sort} onChange={(e) => setSort(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-44"><option value="featured">{t("catalog.featured")}</option><option value="name">{t("catalog.name")}</option><option value="price-low">{t("catalog.priceLow")}</option><option value="price-high">{t("catalog.priceHigh")}</option><option value="rating">{t("catalog.rating")}</option></select></label>
             </div>
           </SectionHeading>
-          <div className="mb-6 flex flex-wrap gap-2" aria-label="Product categories">
-            {cats.map((c) => <button type="button" key={c} onClick={() => { setCat(c); setShowSaved(false); }} aria-pressed={cat === c && !showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${cat === c && !showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>{c === "All" ? "All products" : c}</button>)}
-            <button type="button" onClick={() => setShowSaved(true)} aria-pressed={showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>Saved ({wishlist.length})</button>
+          <div className="mb-6 flex flex-wrap gap-2" aria-label={t("catalog.categories")}>
+            {cats.map((c) => <button type="button" key={c} onClick={() => { setCat(c); setShowSaved(false); }} aria-pressed={cat === c && !showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${cat === c && !showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>{c === "All" ? t("catalog.allProducts") : categoryLabel(c)[lang]}</button>)}
+            <button type="button" onClick={() => setShowSaved(true)} aria-pressed={showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>{t("action.saved")} ({wishlist.length})</button>
           </div>
-          <div className="mb-6 flex items-center justify-between text-[11px] text-[var(--primary)]"><p aria-live="polite">Showing {visibleProducts.length} of {shown.length} {shown.length === 1 ? "product" : "products"}{brandFilter !== "All" ? ` · ${brandFilter}` : ""}{showSaved ? " · Saved" : ""}</p><div className="flex flex-wrap items-center gap-3">{activeConcern && <button type="button" onClick={() => setConcern(null)} aria-label={t("concern.clear")} className="inline-flex items-center gap-2 rounded-full bg-[var(--primary)] px-3 py-1.5 text-[11px] text-white">{t("concern.filter")}: {activeConcern.label[lang]} <span aria-hidden="true">×</span></button>}{hasFilters && <button type="button" onClick={resetFilters} className="underline underline-offset-4">Clear filters</button>}</div></div>
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[var(--primary)]">
+            <p aria-live="polite">{shown.length === 0 ? productCountLabel(0, lang) : t("catalog.showing").replace("{visible}", String(visibleProducts.length)).replace("{total}", productCountLabel(shown.length, lang))}{brandFilter !== "All" ? ` · ${brandFilter}` : ""}{showSaved ? ` · ${t("action.saved")}` : ""}</p>
+            <div className="flex flex-wrap items-center gap-3">{activeConcern && <button type="button" onClick={() => setConcern(null)} aria-label={t("concern.clear")} className="inline-flex items-center gap-2 rounded-full bg-[var(--primary)] px-3 py-1.5 text-[11px] text-white">{t("concern.filter")}: {activeConcern.label[lang]} <span aria-hidden="true">×</span></button>}{hasFilters && <button type="button" onClick={resetFilters} className="underline underline-offset-4">{t("catalog.clear")}</button>}</div>
+          </div>
           {shown.length === 0 ? (
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] px-6 py-12 text-center">
-              <h3 className="font-serif text-3xl italic">A little more beauty is on its way.</h3>
-              <p className="mx-auto mb-5 mt-3 max-w-md text-sm font-light leading-6">{showSaved ? "You have not saved any products yet. Tap the heart on a product to save it here." : "No products match this selection. Browse the full collection or contact us for availability and wholesale enquiries."}</p>
-              <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">View all products</button><a href="#contact" className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">Contact Glova</a></div>
+              <h3 className="font-serif text-3xl italic">{t("catalog.emptyTitle")}</h3>
+              <p className="mx-auto mb-5 mt-3 max-w-md text-sm font-light leading-6">{showSaved ? t("catalog.emptySaved") : t("catalog.emptyFilter")}</p>
+              <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">{t("catalog.viewAll")}</button><a href="/partner" className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">{t("catalog.contact")}</a></div>
             </div>
           ) : (<>
             <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
               {visibleProducts.map((p) => (
                 <article key={p.id} className="group relative flex min-w-0 flex-col">
-                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={`${wishlist.includes(p.id) ? "Remove" : "Save"} ${p.name}`} className={`absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
-                  <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-[4/5] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)]/45 bg-white p-3 sm:p-4" aria-label={`View ${p.brand} ${p.name}`}>
-                    {p.badge && <span className="absolute left-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white">{p.badge}</span>}
+                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={t(wishlist.includes(p.id) ? "catalog.removeSavedProduct" : "catalog.saveProduct").replace("{name}", p.name)} className={`absolute end-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
+                  <a href={`/products/${p.id}`} className="relative mb-4 flex aspect-[4/5] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)]/45 bg-white p-3 sm:p-4" aria-label={t("catalog.viewProduct").replace("{name}", `${p.brand} ${p.name}`)}>
+                    {p.badge && <span className="absolute start-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white">{p.badge}</span>}
                     {p.lifestyleImage ? <>
                       <img src={p.lifestyleImage} alt={`Woman using ${p.brand} ${p.name}`} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:opacity-0" />
                       <img src={p.image} alt="" aria-hidden="true" loading="lazy" decoding="async" className="relative h-full w-full object-contain opacity-0 transition duration-700 group-hover:opacity-100" />
                     </> : <img src={p.image} alt={`${p.brand} ${p.name}`} loading="lazy" decoding="async" className="h-full w-full object-contain transition duration-500 group-hover:scale-105" />}
                   </a>
-                  <p className="text-[9px] font-medium uppercase tracking-[0.2em] text-[var(--primary)]">{p.brand || p.category}</p>
-                  <h3 className="mt-1 text-xs font-medium leading-5 xl:text-[13px] xl:leading-[1.35]"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
-                  {p.size && <p className="mt-1 text-[10px] text-[var(--primary)] sm:text-xs">{p.size}</p>}
-                  <p className="mt-2 text-[11px] text-[var(--primary)]" aria-label={`Rated ${p.rating} out of 5`}>{"★".repeat(Math.round(p.rating))}<span className="ml-1 text-[var(--dark)]">{p.rating.toFixed(1)}</span></p>
-                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? "Out of stock" : p.stock !== null ? `${p.stock} available` : "Available on request"}</p>
-                  <p className="mt-2 hidden text-xs font-light leading-5 text-[var(--dark)]/75 sm:line-clamp-2">{p.description}</p>
-                  <div className="mt-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--line)]/70 pb-3 pt-3">
+                  <p className="text-[9px] font-medium uppercase tracking-[0.2em] text-[var(--primary)]" dir="auto">{p.brand || categoryLabel(p.category)[lang]}</p>
+                  <h3 className="mt-1 break-words text-xs font-medium leading-5 sm:text-sm" dir="auto"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
+                  {p.size && <p className="mt-1 text-[10px] text-[var(--primary)] sm:text-xs" dir="auto">{p.size}</p>}
+                  <p className="mt-2 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>{"★".repeat(Math.round(p.rating))}<span className="ms-1 text-[var(--dark)]">{p.rating.toFixed(1)}</span></p>
+                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? t("avail.out") : p.stock !== null ? t("avail.in").replace("{n}", String(p.stock)) : t("avail.request")}</p>
+                  <p className="mt-2 hidden text-xs font-light leading-5 text-[var(--dark)]/75 sm:line-clamp-2" dir="auto">{p.description}</p>
+                  <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)]/70 pb-4 pt-4">
                     {canOrder ? <>
                       <span className="text-xs font-medium sm:text-sm">{fmt(p.price)}</span>
-                      <span className="flex items-center gap-1.5">
-                        <a href={`/products/${p.id}`} className="rounded-full px-1.5 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4">Details</a>
-                        <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={`Add ${p.name} to bag`} className="rounded-full border border-[var(--primary)] px-2.5 py-2 text-[10px] text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white disabled:opacity-50">Add to bag <span aria-hidden="true" className="ml-0.5">+</span></button>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <a href={`/products/${p.id}`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">{t("catalog.details")}</a>
+                        <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={t("catalog.addToBag").replace("{name}", p.name)} className="rounded-full border border-[var(--primary)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white disabled:opacity-50 sm:px-4 sm:text-[11px]">{t("product.addBag")} <span aria-hidden="true" className="ms-1">+</span></button>
                       </span>
-                    </> : <span className="flex items-center gap-1.5">
-                      <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-2.5 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)]">View details</a>
-                      <a href={`/products/${p.id}#enquiry`} className="rounded-full px-1.5 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4">Enquire</a>
+                    </> : <span className="flex flex-wrap items-center gap-2">
+                      <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)] sm:px-4 sm:text-[11px]">{t("catalog.viewDetails")}</a>
+                      <a href={`/products/${p.id}#enquiry`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">{t("catalog.enquire")}</a>
                     </span>}
                   </div>
                 </article>
@@ -464,7 +495,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             </div>
             {visibleCount < shown.length && (
               <div className="mt-10 text-center">
-                <button type="button" onClick={() => setVisibleCount((count) => count + 12)} className="rounded-full border border-[var(--primary)] px-7 py-3 text-xs text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white">Load more products</button>
+                <button type="button" onClick={() => setVisibleCount((count) => count + 12)} className="rounded-full border border-[var(--primary)] px-7 py-3 text-xs text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white">{t("catalog.loadMore")}</button>
               </div>
             )}
           </>)}
@@ -473,89 +504,29 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         <section id="brands" className="border-y border-[var(--line)]/60 bg-white/35 py-14 md:py-16">
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <SectionHeading title={s.brandsTitle} eyebrow="The names you know. The quality you trust."><p className="max-w-xs text-xs font-light leading-6 text-[var(--dark)]/70">Discover the Korean beauty names in our collection. Select a brand to explore.</p></SectionHeading>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
-              {carryBrands.map((b) => (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
+              {carryBrands.map((brand) => (
                 <button
                   type="button"
-                  key={b}
-                  onClick={() => selectBrand(b)}
-                  aria-label={`Show ${b} products`}
-                  title={b}
-                  className="group flex min-h-24 items-center justify-center rounded-xl border border-[var(--line)]/70 bg-white p-3 transition hover:border-[var(--primary)] hover:shadow-sm group-hover:text-[var(--primary)]"
+                  key={brand}
+                  onClick={() => selectBrand(brand)}
+                  aria-label={lang === "ar" ? `عرض منتجات ${brand}` : `View ${brand} products`}
+                  className="flex h-24 w-full items-center justify-center rounded-xl border border-transparent bg-white p-3 text-center text-[var(--dark)] transition hover:border-[var(--primary)] hover:text-[var(--primary)] sm:h-28"
                 >
-                  <BrandLogo brand={b} className="group-hover:text-[var(--primary)]" />
+                  <BrandLogo brand={brand} />
                 </button>
               ))}
-              <div className="flex min-h-24 items-center justify-center rounded-xl bg-[var(--card)] px-3 py-4 font-serif text-2xl italic text-[var(--primary)]">and more</div>
+              <div className="flex min-h-20 items-center justify-center rounded-xl bg-[var(--card)] px-3 py-4 font-serif text-2xl italic text-[var(--primary)]">and more</div>
             </div>
             <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">All brand names are trademarks of their respective owners and identify products we sell.</p>
           </div>
         </section>
 
-        <section id="about" className="mx-auto max-w-6xl px-5 py-14 sm:px-6 md:py-20">
-          <SectionHeading title={s.aboutTitle} eyebrow="Local roots. Korean beauty." />
-          <div className="grid items-start gap-10 lg:grid-cols-2 lg:gap-14">
-            <div>
-              <p className="mb-9 text-sm font-light leading-7">{s.aboutText}</p>
-              <div className="grid grid-cols-2 gap-y-6 border-y border-[var(--line)] py-6 sm:grid-cols-4">
-                {[[s.stat1Num, s.stat1Label], [s.stat2Num, s.stat2Label], [s.stat3Num, s.stat3Label], [s.stat4Num, s.stat4Label]].map(([num, label], i) => <div key={i} className={`text-center ${i > 0 ? "sm:border-l sm:border-[var(--line)]" : ""}`}><p className="font-serif text-4xl italic text-[var(--primary)]">{num}</p><p className="mt-1 text-[10px]">{label}</p></div>)}
-              </div>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              {FEATURE_ICONS.map((Icon, i) => {
-                const title = [s.feature1Title, s.feature2Title, s.feature3Title, s.feature4Title][i];
-                const text = [s.feature1Text, s.feature2Text, s.feature3Text, s.feature4Text][i];
-                return (
-                  <div key={i} className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-sm transition-shadow hover:shadow-md">
-                    <span aria-hidden="true" className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-[#fdf0eb] text-[#9a5d52]">
-                      <Icon />
-                    </span>
-                    <h3 className="mb-1.5 text-sm font-medium">{title}</h3>
-                    <p className="text-xs font-light leading-6">{text}</p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        <section id="contact" className="border-t border-[var(--line)]/60 bg-white/30 py-14 md:py-20">
-          <div className="mx-auto max-w-6xl px-5 sm:px-6">
-            <SectionHeading title={s.findUsTitle} eyebrow="A little closer to your next ritual" />
-            <div className="mx-auto max-w-2xl text-center">
-              <h2 className="font-serif text-4xl italic leading-tight text-[var(--primary)] sm:text-5xl">{s.partnerTitle}</h2>
-              <p className="mx-auto mt-4 max-w-2xl text-sm font-light leading-7">{s.partnerText}</p>
-            </div>
-            <div className="mx-auto mt-10 w-full max-w-4xl space-y-6">
-              <div className="grid gap-4 sm:grid-cols-2">
-                {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
-              </div>
-              <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-8">
-                <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">Send an enquiry</h3>
-                <p className="mb-5 text-xs font-light leading-6">Ask about availability, wholesale pricing, or a product you cannot find.</p>
-                <form onSubmit={submitEnquiry} className="space-y-3">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block text-xs">Full name<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                    <label className="block text-xs">Email<input name="email" type="email" required maxLength={254} autoComplete="email" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block text-xs">Phone (optional)<input name="phone" maxLength={60} autoComplete="tel" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                    <label className="block text-xs">Enquiry type<select name="type" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm"><option value="general">General</option><option value="wholesale">Wholesale / retail</option></select></label>
-                  </div>
-                  <label className="block text-xs">Subject<input name="subject" required maxLength={180} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                  <label className="block text-xs">Message<textarea name="message" required maxLength={4000} rows={4} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                  <button type="submit" disabled={enquiryBusy} className="rounded-full bg-[var(--dark)] px-6 py-3 text-xs text-white disabled:opacity-60">{enquiryBusy ? "Sending…" : "Send enquiry"}</button>
-                  {enquiryStatus && <p role="status" className="text-xs text-[var(--primary)]">{enquiryStatus}</p>}
-                </form>
-              </div>
-            </div>
-          </div>
-        </section>
       </main>
 
       <SiteFooter s={s} />
 
-      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
+      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.showBag && canOrder && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">{t("action.bag")} →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label={t("action.close")} className="px-2 text-lg">×</button></div>}
 
       {canOrder && open && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={() => setOpen(false)}>

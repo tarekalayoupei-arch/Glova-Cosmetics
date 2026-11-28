@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { SiteSettings } from "@/lib/settings";
+import { NAV_TARGETS } from "@/lib/i18n";
 import type { TKey } from "@/lib/i18n";
 import { useLang } from "./LanguageProvider";
 import Modal from "./Modal";
@@ -11,10 +12,10 @@ import { InstagramIcon, TikTokIcon, WhatsAppIcon } from "./SocialIcons";
 type PolicyId = "shipping" | "returns" | "privacy" | "terms";
 
 const QUICK_LINKS: { key: TKey; href: string }[] = [
-  { key: "footer.catalog", href: "/#shop" },
-  { key: "nav.brands", href: "/#brands" },
-  { key: "nav.about", href: "/#about" },
-  { key: "nav.contact", href: "/#contact" },
+  { key: "footer.catalog", href: NAV_TARGETS["nav.shop"] },
+  { key: "nav.brands", href: NAV_TARGETS["nav.brands"] },
+  { key: "nav.about", href: NAV_TARGETS["nav.about"] },
+  { key: "nav.contact", href: NAV_TARGETS["nav.contact"] },
 ];
 
 function ColumnTitle({ children }: { children: ReactNode }) {

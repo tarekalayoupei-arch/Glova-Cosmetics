@@ -137,10 +137,19 @@ export default function SiteHeader({
     };
   }, [drawerOpen]);
 
-  // Close the drawer if the visitor switches language or resizes to desktop.
+  // Close the drawer when the language changes or the desktop navigation appears.
   useEffect(() => {
     setDrawerOpen(false);
   }, [lang]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 768px)");
+    const closeOnDesktop = (event: MediaQueryListEvent) => {
+      if (event.matches) setDrawerOpen(false);
+    };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
 
   const goSaved = () => {
     setDrawerOpen(false);
@@ -174,7 +183,7 @@ export default function SiteHeader({
       )}
 
       <header className="sticky top-0 z-50 border-b border-[#dfc1b5] bg-[var(--bg)]/80 backdrop-blur-md">
-        <div className="mx-auto grid max-w-7xl grid-cols-[1fr_auto_1fr] items-center gap-3 px-5 py-3 sm:px-6 lg:gap-6">
+        <div className="mx-auto grid max-w-7xl grid-cols-[1fr_auto] items-center gap-3 px-5 py-3 sm:px-6 md:grid-cols-[1fr_auto_1fr] lg:gap-6">
           {/* Start: logo */}
           <a
             href="/"
@@ -191,12 +200,12 @@ export default function SiteHeader({
           {/* Center: main navigation */}
           {!compact && (
             <nav aria-label="Main" className="hidden justify-center md:flex">
-              <ul className="flex items-center gap-7 text-[13px] lg:gap-10">
+              <ul className="flex items-center gap-3 text-xs lg:gap-6 lg:text-[13px] xl:gap-8">
                 {NAV_KEYS.map((key) => (
                   <li key={key}>
                     <a
                       href={NAV_TARGETS[key]}
-                      className="relative py-2 text-[var(--dark)] transition hover:text-[var(--primary)] after:absolute after:inset-x-0 after:-bottom-0.5 after:h-px after:origin-center after:scale-x-0 after:bg-[var(--primary)] after:transition-transform hover:after:scale-x-100"
+                      className="relative whitespace-nowrap py-2 text-[var(--dark)] transition hover:text-[var(--primary)] after:absolute after:inset-x-0 after:-bottom-0.5 after:h-px after:origin-center after:scale-x-0 after:bg-[var(--primary)] after:transition-transform hover:after:scale-x-100"
                     >
                       {t(key as TKey)}
                     </a>
@@ -205,10 +214,10 @@ export default function SiteHeader({
               </ul>
             </nav>
           )}
-          {compact && <span aria-hidden="true" />}
+          {compact && <span aria-hidden="true" className="hidden md:block" />}
 
           {/* End: search, saved, bag, language, menu */}
-          <div className="flex items-center justify-end gap-1 sm:gap-1.5">
+          <div className="flex items-center justify-end gap-1 sm:gap-1.5 md:gap-1 lg:gap-1.5">
             <button type="button" onClick={goSearch} aria-label={t("action.search")} title={t("action.search")} className={`${iconButtonClass} hidden sm:flex`}>
               <SearchIcon />
             </button>
@@ -244,7 +253,7 @@ export default function SiteHeader({
               type="button"
               onClick={toggle}
               aria-label={t("lang.aria")}
-              className="ms-1 rounded-full border border-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white sm:px-4"
+              className="ms-1 rounded-full border border-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white sm:px-4 md:ms-0 md:px-3 lg:ms-1 lg:px-4"
               lang={lang === "en" ? "ar" : "en"}
             >
               {t("lang.switch")}

@@ -245,3 +245,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       if (brand) all.set(normalizeBrand(brand), brand);
     }
     return Array.from(all.values()).sort((a, b) => a.localeCompare(b));
+  }, [carryBrands, products]);
+
+  const shown = useMemo(() => {

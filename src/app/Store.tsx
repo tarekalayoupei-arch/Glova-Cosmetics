@@ -62,6 +62,17 @@ const BRAND_LOGOS: Record<string, string> = {
   vtcosmetics: "vtcosmetics.png",
 };
 
+/** Card meta line shows only the size part of "Serum · 30 ml" → "30 ml". */
+function cardSize(size: string) {
+  return size.split("·").pop()?.trim() ?? "";
+}
+
+/** Optional strikethrough price. Renders only when a product carries a higher compare-at price. */
+function compareAtPrice(product: Product) {
+  const value = (product as Product & { compareAtPrice?: number | null }).compareAtPrice;
+  return typeof value === "number" && value > product.price ? value : null;
+}
+
 function BrandLogo({ brand }: { brand: string }) {
   const key = normalizeBrand(brand);
   const filename = Object.prototype.hasOwnProperty.call(BRAND_LOGOS, key) ? BRAND_LOGOS[key] : undefined;
@@ -143,9 +154,11 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
+  // Product card whose "Add to Bag" button is briefly showing the "✓ Added" state.
+  const [addedId, setAddedId] = useState<number | null>(null);
+  const addedTimer = useRef<number | undefined>(undefined);
   const panelRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-
   const fmt = (amount: number) => `${s.currency}${(amount / 100).toFixed(2)}`;
 
   // Restore the requested header action when arriving from another page.
@@ -207,6 +220,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  // Never leave the "✓ Added" timer running after the store unmounts.
+  useEffect(() => () => window.clearTimeout(addedTimer.current), []);
+
   useEffect(() => {
     if (!open) return;
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -264,7 +280,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     return sorted;
   }, [products, cat, brandFilter, query, sort, showSaved, wishlist, concern]);
   const visibleProducts = shown.slice(0, visibleCount);
-
   const lines = useMemo(() => products.filter((p) => cart[p.id] > 0).map((p) => ({ p, qty: cart[p.id] })), [cart, products]);
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
   const total = lines.reduce((sum, line) => sum + line.qty * line.p.price, 0);
@@ -280,11 +295,13 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     setShowSaved(false);
     document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" });
   }
+
   const concernCounts = useMemo(
     () => Object.fromEntries(CONCERNS.map((c) => [c.id, products.filter((p) => matchesConcern(p, c.id)).length])) as Record<ConcernId, number>,
     [products]
   );
   const activeConcern = CONCERNS.find((c) => c.id === concern);
+
   function setQty(id: number, value: number) {
     setCart((current) => {
       const next = { ...current };
@@ -294,6 +311,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     });
     setOrderError("");
   }
+
   function addToBag(product: Product) {
     if (product.stock === 0) {
       setNotice({ kind: "error", text: `${product.name} · ${t("avail.out")}` });
@@ -305,7 +323,12 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     }
     setQty(product.id, (cart[product.id] || 0) + 1);
     setNotice({ kind: "info", text: `${product.name} · ${t("product.added")}`, showBag: true });
+    // Briefly flip this card's button to "✓ Added".
+    window.clearTimeout(addedTimer.current);
+    setAddedId(product.id);
+    addedTimer.current = window.setTimeout(() => setAddedId(null), 1800);
   }
+
   function selectBrand(brand: string) {
     setBrandFilter(brandOptions.find((b) => normalizeBrand(b) === normalizeBrand(brand)) || brand);
     setCat("All");
@@ -358,7 +381,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--dark)]" style={vars}>
       <a href="#main-content" className="skip-link">{t("skip.link")}</a>
-
       <SiteHeader
         brandName={s.brandName}
         logoUrl={s.logoUrl}
@@ -370,7 +392,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         onSaved={() => { setCat("All"); setBrandFilter("All"); setQuery(""); setConcern(null); setShowSaved(true); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }}
         onSearch={focusSearch}
       />
-
       <main id="main-content">
         {/* Full-width hero: copy overlaid on the slider, start-aligned on desktop, bottom-centred on mobile. */}
         <section className="relative">
@@ -461,37 +482,73 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
               <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">{t("catalog.viewAll")}</button><a href="/partner" className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">{t("catalog.contact")}</a></div>
             </div>
           ) : (<>
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
-              {visibleProducts.map((p) => (
-                <article key={p.id} className="group relative flex min-w-0 flex-col">
-                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={t(wishlist.includes(p.id) ? "catalog.removeSavedProduct" : "catalog.saveProduct").replace("{name}", p.name)} className={`absolute end-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
-                  <a href={`/products/${p.id}`} className="relative mb-4 flex aspect-[4/5] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)]/45 bg-white p-3 sm:p-4" aria-label={t("catalog.viewProduct").replace("{name}", `${p.brand} ${p.name}`)}>
-                    {p.badge && <span className="absolute start-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white">{p.badge}</span>}
-                    {p.lifestyleImage ? <>
-                      <img src={p.lifestyleImage} alt={`Woman using ${p.brand} ${p.name}`} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:opacity-0" />
-                      <img src={p.image} alt="" aria-hidden="true" loading="lazy" decoding="async" className="relative h-full w-full object-contain opacity-0 transition duration-700 group-hover:opacity-100" />
-                    </> : <img src={p.image} alt={`${p.brand} ${p.name}`} loading="lazy" decoding="async" className="h-full w-full object-contain transition duration-500 group-hover:scale-105" />}
-                  </a>
-                  <p className="text-[9px] font-medium uppercase tracking-[0.2em] text-[var(--primary)]" dir="auto">{p.brand || categoryLabel(p.category)[lang]}</p>
-                  <h3 className="mt-1 break-words text-xs font-medium leading-5 sm:text-sm" dir="auto"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
-                  {p.size && <p className="mt-1 text-[10px] text-[var(--primary)] sm:text-xs" dir="auto">{p.size}</p>}
-                  <p className="mt-2 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>{"★".repeat(Math.round(p.rating))}<span className="ms-1 text-[var(--dark)]">{p.rating.toFixed(1)}</span></p>
-                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? t("avail.out") : p.stock !== null ? t("avail.in").replace("{n}", String(p.stock)) : t("avail.request")}</p>
-                  <p className="mt-2 hidden text-xs font-light leading-5 text-[var(--dark)]/75 sm:line-clamp-2" dir="auto">{p.description}</p>
-                  <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)]/70 pb-4 pt-4">
-                    {canOrder ? <>
-                      <span className="text-xs font-medium sm:text-sm">{fmt(p.price)}</span>
-                      <span className="flex flex-wrap items-center gap-2">
-                        <a href={`/products/${p.id}`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">{t("catalog.details")}</a>
-                        <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={t("catalog.addToBag").replace("{name}", p.name)} className="rounded-full border border-[var(--primary)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white disabled:opacity-50 sm:px-4 sm:text-[11px]">{t("product.addBag")} <span aria-hidden="true" className="ms-1">+</span></button>
-                      </span>
-                    </> : <span className="flex flex-wrap items-center gap-2">
-                      <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)] sm:px-4 sm:text-[11px]">{t("catalog.viewDetails")}</a>
-                      <a href={`/products/${p.id}#enquiry`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">{t("catalog.enquire")}</a>
-                    </span>}
-                  </div>
-                </article>
-              ))}
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-5">
+              {visibleProducts.map((p) => {
+                const wasAdded = addedId === p.id;
+                const outOfStock = p.stock === 0;
+                const compareAt = compareAtPrice(p);
+                const sizeLabel = cardSize(p.size);
+                return (
+                  <article
+                    key={p.id}
+                    className="group relative flex h-full min-w-0 flex-col rounded-2xl border border-[var(--line)]/60 bg-white p-2.5 transition duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-[var(--dark)]/10 motion-reduce:transition-none motion-reduce:hover:translate-y-0 sm:p-3"
+                  >
+                    {/* Image frame: square, soft zoom on hover, badge top-start, wishlist top-end */}
+                    <div className="relative aspect-square overflow-hidden rounded-xl bg-[#fbf6f4]">
+                      <a href={`/products/${p.id}`} className="block h-full w-full" aria-label={t("catalog.viewProduct").replace("{name}", `${p.brand} ${p.name}`)}>
+                        <span className="relative block h-full w-full transition-transform duration-300 group-hover:scale-105 motion-reduce:transition-none motion-reduce:group-hover:scale-100">
+                          {p.lifestyleImage ? <>
+                            <img src={p.lifestyleImage} alt={`Woman using ${p.brand} ${p.name}`} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300 group-hover:opacity-0" />
+                            <img src={p.image} alt="" aria-hidden="true" loading="lazy" decoding="async" className="relative h-full w-full object-contain p-3 opacity-0 transition-opacity duration-300 group-hover:opacity-100 sm:p-4" />
+                          </> : <img src={p.image} alt={`${p.brand} ${p.name}`} loading="lazy" decoding="async" className="h-full w-full object-contain p-3 sm:p-4" />}
+                        </span>
+                      </a>
+                      {p.badge && <span className="pointer-events-none absolute start-2 top-2 z-10 max-w-[70%] truncate rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wider text-white">{p.badge}</span>}
+                      <button
+                        type="button"
+                        onClick={() => toggleWishlist(p)}
+                        aria-pressed={wishlist.includes(p.id)}
+                        aria-label={t(wishlist.includes(p.id) ? "catalog.removeSavedProduct" : "catalog.saveProduct").replace("{name}", p.name)}
+                        className={`absolute end-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full border text-sm shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}
+                      >♥</button>
+                    </div>
+
+                    {/* Text block: fixed rhythm so every card in a row lines up */}
+                    <div className="flex flex-1 flex-col pt-3">
+                      <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-[var(--primary)]" dir="auto">{p.brand || categoryLabel(p.category)[lang]}</p>
+                      <h3 className="mt-1 line-clamp-2 min-h-[2.5rem] break-words text-sm font-medium leading-5 text-[var(--dark)]" dir="auto">
+                        <a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a>
+                      </h3>
+                      <p className="mt-1.5 flex items-center gap-1 text-[11px] text-[var(--dark)]/65" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>
+                        {sizeLabel && <><span dir="auto" className="truncate">{sizeLabel}</span><span aria-hidden="true">·</span></>}
+                        <span dir="ltr" className="shrink-0 whitespace-nowrap"><span aria-hidden="true" className="text-[var(--primary)]">★</span> {p.rating.toFixed(1)}</span>
+                      </p>
+
+                      {/* Price + action pinned to the bottom */}
+                      <div className="mt-auto pt-3">
+                        {canOrder ? <>
+                          <p className="flex flex-wrap items-baseline gap-x-2 text-base font-bold text-[var(--dark)]">
+                            <span dir="ltr">{fmt(p.price)}</span>
+                            {compareAt !== null && <s dir="ltr" className="text-xs font-normal text-[var(--dark)]/45">{fmt(compareAt)}</s>}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => addToBag(p)}
+                            disabled={!cartReady || outOfStock}
+                            aria-label={t("catalog.addToBag").replace("{name}", p.name)}
+                            className={`mt-2.5 w-full rounded-full px-4 py-2.5 text-xs font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none ${wasAdded ? "bg-[var(--dark)]" : "bg-[var(--primary)] hover:bg-[var(--dark)]"}`}
+                          >
+                            {outOfStock ? t("avail.out") : wasAdded ? t("card.added") : t("card.add")}
+                          </button>
+                        </> : <div className="flex flex-col gap-2">
+                          <a href={`/products/${p.id}`} className="block rounded-full bg-[var(--primary)] px-4 py-2.5 text-center text-xs font-medium text-white transition hover:bg-[var(--dark)]">{t("catalog.viewDetails")}</a>
+                          <a href={`/products/${p.id}#enquiry`} className="text-center text-[11px] text-[var(--primary)] underline underline-offset-4">{t("catalog.enquire")}</a>
+                        </div>}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
             {visibleCount < shown.length && (
               <div className="mt-10 text-center">
@@ -521,13 +578,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">All brand names are trademarks of their respective owners and identify products we sell.</p>
           </div>
         </section>
-
       </main>
-
       <SiteFooter s={s} />
-
       {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.showBag && canOrder && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">{t("action.bag")} →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label={t("action.close")} className="px-2 text-lg">×</button></div>}
-
       {canOrder && open && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={() => setOpen(false)}>
           <aside ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="bag-title" className="flex h-dvh w-full max-w-md flex-col bg-[var(--bg)] p-5 shadow-2xl sm:p-6" onClick={(e) => e.stopPropagation()}>

@@ -15,11 +15,13 @@ import { categoryLabel } from "@/lib/product-details";
 type Cart = Record<number, number>;
 type Notice = { text: string; kind: "info" | "success" | "error"; showBag?: boolean };
 
+// Match spelling and punctuation variants in the editable brand list and products.
 const normalizeBrand = (value: string) => {
   const key = value.toLowerCase().replace(/[^a-z0-9]/g, "");
   return key === "bohbioheal" ? "biohealboh" : key;
 };
 
+// Filenames are intentionally explicit: not every brand name maps to its filename by slugging.
 const BRAND_LOGOS: Record<string, string> = {
   "9wishes": "9wishes.png",
   abib: "abib.png",
@@ -69,6 +71,7 @@ function BrandLogo({ brand }: { brand: string }) {
   const [failedSrc, setFailedSrc] = useState("");
   const showLogo = !!src && loadedSrc === src && failedSrc !== src;
 
+  // Handle images that completed (including failures) before React hydrated.
   useEffect(() => {
     const image = imageRef.current;
     if (src && image?.complete && image.currentSrc) {
@@ -122,6 +125,7 @@ function SectionHeading({
 
 export default function Store({ products, s, canOrder }: { products: Product[]; s: SiteSettings; canOrder: boolean }) {
   const { t, lang } = useLang();
+  /** Picks the Arabic setting when Arabic is active and the field is filled in. */
   const pick = (en: string, ar?: string) => (lang === "ar" && ar && ar.trim() ? ar : en);
   const orderingActive = canOrder || s.enableOrdering === "true";
 
@@ -147,6 +151,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
 
   const fmt = (amount: number) => `${s.currency}${(amount / 100).toFixed(2)}`;
 
+  // Restore the requested header action when arriving from another page.
   useEffect(() => {
     const view = new URLSearchParams(window.location.search).get("view");
     if (view === "saved") setShowSaved(true);
@@ -171,29 +176,21 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       }
       setCart(restored);
     } catch {
-      // Ignore storage errors
+      // A blocked or outdated browser storage entry must not break the store.
     }
     setCartReady(true);
   }, [orderingActive, products]);
 
   useEffect(() => {
     if (!orderingActive || !cartReady) return;
-    try {
-      localStorage.setItem("glova_cart", JSON.stringify(cart));
-    } catch {
-      // Ignore storage errors
-    }
+    try { localStorage.setItem("glova_cart", JSON.stringify(cart)); } catch { /* Storage can be unavailable in private browsing. */ }
   }, [orderingActive, cart, cartReady]);
 
   useEffect(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem("glova_wishlist") || "[]");
-      if (Array.isArray(saved)) {
-        setWishlist(saved.filter((id): id is number => typeof id === "number" && products.some((p) => p.id === id)));
-      }
-    } catch {
-      // Ignore storage errors
-    }
+      if (Array.isArray(saved)) setWishlist(saved.filter((id): id is number => typeof id === "number" && products.some((p) => p.id === id)));
+    } catch { /* Storage may be unavailable. */ }
     setWishlistReady(true);
   }, [products]);
 
@@ -202,14 +199,10 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     try {
       localStorage.setItem("glova_wishlist", JSON.stringify(wishlist));
       window.dispatchEvent(new Event(WISHLIST_EVENT));
-    } catch {
-      // Ignore storage errors
-    }
+    } catch { /* Storage may be unavailable. */ }
   }, [wishlist, wishlistReady]);
 
-  useEffect(() => {
-    setVisibleCount(12);
-  }, [cat, brandFilter, query, sort, showSaved, concern]);
+  useEffect(() => { setVisibleCount(12); }, [cat, brandFilter, query, sort, showSaved, concern]);
 
   useEffect(() => {
     if (!notice || notice.kind === "error") return;
@@ -232,13 +225,8 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       if (!focusable?.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => {
@@ -257,12 +245,3 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       if (brand) all.set(normalizeBrand(brand), brand);
     }
     return Array.from(all.values()).sort((a, b) => a.localeCompare(b));
-  }, [carryBrands, products]);
-
-  const shown = useMemo(() => {
-    const filtered = products.filter((p) => {
-      if (showSaved && !wishlist.includes(p.id)) return false;
-      if (concern && !matchesConcern(p, concern)) return false;
-      if (cat !== "All" && p.category !== cat) return false;
-      if (brandFilter !== "All" && normalizeBrand(p.brand) !== normalizeBrand(brandFilter)) return false;
-      const q = query.trim().toLowerCase();

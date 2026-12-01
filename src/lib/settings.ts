@@ -7,6 +7,7 @@ export const defaultSettings = {
   brandName: "Glova Cosmetics L.L.C",
   logoUrl: "/images/glova-logo.png",
   announcement: "PROUDLY EMIRATI · LOCAL COMPANY · AUTHENTIC KOREAN BEAUTY",
+  enableOrdering: "true",
   // Hero overlay. Each *Ar field is the Arabic version; leave it empty to fall back to English.
   heroEyebrow: "Proudly Emirati · Authentic Korean Beauty",
   heroEyebrowAr: "إماراتية بفخر · جمال كوري أصلي",
@@ -81,8 +82,8 @@ export const defaultSettings = {
 
   findUsTitle: "Where to Find Us",
   findUsTitleAr: "أين تجدنا",
-  amazonUrl: "https://www.amazon.ae/s?me=A1RV1PZPX1Y9SG&marketplaceID=A2VIGQ35RCS4UG",
-  carrefourUrl: "https://www.carrefouruae.com/mafuae/en/p/8800256119134",
+  amazonUrl: "https://amazon.ae",
+  carrefourUrl: "https://carrefouruae.com",
   partnerTitle: "Partner With Us",
   partnerTitleAr: "كن شريكاً لنا",
   partnerPageTitle: "Partner With Us",

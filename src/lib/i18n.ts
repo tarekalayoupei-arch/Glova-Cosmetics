@@ -60,6 +60,9 @@ const en = {
   "catalog.removeSavedProduct": "Remove {name} from saved products",
   "catalog.viewProduct": "View {name}",
   "catalog.addToBag": "Add {name} to bag",
+  // Product card button
+  "card.add": "Add to Bag",
+  "card.added": "✓ Added",
   "about.eyebrow": "Local roots. Korean beauty.",
   "about.exploreProducts": "Explore Products",
   "contact.eyebrow": "A little closer to your next ritual",
@@ -209,6 +212,8 @@ const ar: Record<TKey, string> = {
   "catalog.removeSavedProduct": "إزالة {name} من المفضلة",
   "catalog.viewProduct": "عرض {name}",
   "catalog.addToBag": "إضافة {name} إلى السلة",
+  "card.add": "أضف إلى السلة",
+  "card.added": "✓ تمت الإضافة",
   "about.eyebrow": "جذور محلية، وجمال كوري.",
   "about.exploreProducts": "تصفّح المنتجات",
   "contact.eyebrow": "أقرب إلى طقوس جمالك",

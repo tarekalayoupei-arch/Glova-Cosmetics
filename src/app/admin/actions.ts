@@ -38,7 +38,11 @@ export async function updateSettings(fd: FormData) {
   // so fields managed by another tab (e.g. policies) are never blanked.
   const s = await getSettings();
   for (const k of Object.keys(defaultSettings) as (keyof SiteSettings)[]) {
+    if (k === "enableOrdering") continue;
     if (fd.has(k)) s[k] = String(fd.get(k) ?? "");
+  }
+  if (fd.has("enableOrderingPresent")) {
+    s.enableOrdering = fd.get("enableOrdering") === "on" ? "true" : "false";
   }
   await saveSettings(s);
   revalidatePath("/", "layout");

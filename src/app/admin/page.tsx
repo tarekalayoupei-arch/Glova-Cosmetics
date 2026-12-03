@@ -21,7 +21,7 @@ const POLICY_SECTIONS: { title: string; en: keyof SiteSettings; ar: keyof SiteSe
   { title: "Terms & Conditions", en: "termsPolicy", ar: "termsPolicyAr", hint: "Shown when a visitor clicks “Terms & Conditions” in the footer." },
 ];
 
-type FieldType = "color" | "area" | "areaAr" | "image" | "toggle";
+type FieldType = "color" | "area" | "areaAr" | "image";
 const groups: { title: string; fields: [keyof SiteSettings, string, FieldType?][] }[] = [
   {
     title: "Brand & Colors",
@@ -29,7 +29,6 @@ const groups: { title: string; fields: [keyof SiteSettings, string, FieldType?][
       ["brandName", "Company name"],
       ["logoUrl", "Logo image", "image"],
       ["currency", "Currency prefix (e.g. AED )"],
-      ["enableOrdering", "Enable Prices, Shopping Bag & Online Orders", "toggle"],
       ["primaryColor", "Primary rose-bronze color", "color"],
       ["darkColor", "Dark plum/espresso color", "color"],
       ["bgColor", "Page background color", "color"],
@@ -199,9 +198,11 @@ export default async function Admin({
 
         {tab === "settings" && (
           <form action={updateSettings} className="space-y-6">
-            <input type="hidden" name="enableOrderingPresent" value="1" />
             {groups.map((g) => (
               <section key={g.title} className="bg-white rounded-2xl p-6 border border-[#dfc1b5]/60 shadow-sm">
                 <h2 className="font-serif italic text-2xl text-[#9a5d52] mb-4">{g.title}</h2>
                 <div className="grid md:grid-cols-3 gap-4">
                   {g.fields.map(([k, label, type]) => (
+                    <label key={k} className={`text-sm space-y-1 ${type === "area" || type === "areaAr" ? "md:col-span-3" : ""}`}>
+                      <span className="text-[#4a2535] text-xs uppercase tracking-wider">{label}</span>
+                      {type === "area" ? (

@@ -12,7 +12,14 @@ import { CONCERNS, matchesConcern, productCountLabel } from "@/lib/concerns";
 import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
-type Notice = { text: string; kind: "info" | "success" | "error" };
+type Notice = {
+  text: string;
+  kind: "info" | "success" | "error";
+  /** Sticky notices (payment results) stay until the customer closes them. */
+  sticky?: boolean;
+  /** Set when the customer returns from Stripe: the text follows the site language. */
+  code?: "paid" | "canceled";
+};
 
 // Match spelling and punctuation variants in the editable brand list and products.
 const normalizeBrand = (value: string) => {
@@ -98,6 +105,20 @@ function BrandLogo({ brand }: { brand: string }) {
   );
 }
 
+/** Visa, Mastercard and Apple Pay marks shown next to the card payment option. */
+function CardBadges() {
+  const badge = "flex h-6 min-w-[34px] items-center justify-center rounded border border-[var(--line)] bg-white px-1 text-[8px] font-bold leading-none";
+  return (
+    <>
+      <span className={badge} style={{ color: "#1a1f71", fontStyle: "italic" }}>VISA</span>
+      <span className={badge}>
+        <svg width="22" height="14" viewBox="0 0 22 14" aria-hidden="true"><circle cx="8" cy="7" r="6" fill="#eb001b" /><circle cx="14" cy="7" r="6" fill="#f79e1b" fillOpacity="0.9" /></svg>
+      </span>
+      <span className={badge} style={{ color: "#111111", letterSpacing: "-0.02em" }}>Apple Pay</span>
+    </>
+  );
+}
+
 function SectionHeading({ title, eyebrow, children }: { title: string; eyebrow?: string; children?: ReactNode }) {
   return (
     <div className="mb-8 flex flex-col justify-between gap-5 border-b border-[var(--line)] pb-6 md:flex-row md:items-end">
@@ -128,6 +149,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [checkout, setCheckout] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState("");
+  /** Cash on Delivery is the safe default: it works before the Stripe key is added. */
+  const [payment, setPayment] = useState<"card" | "cod">("cod");
+  const [cardNotice, setCardNotice] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [enquiryStatus, setEnquiryStatus] = useState("");
   const [enquiryBusy, setEnquiryBusy] = useState(false);
@@ -141,6 +165,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const searchRef = useRef<HTMLInputElement>(null);
 
   const fmt = (amount: number) => `${s.currency}${(amount / 100).toFixed(2)}`;
+  /** The card option is shown unless it was switched off in the dashboard. */
+  const cardVisible = s.enableCardPayment !== "false";
+  const payByCard = cardVisible && payment === "card";
 
   useEffect(() => {
     if (!orderingActive) return;
@@ -181,7 +208,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   useEffect(() => { setVisibleCount(12); }, [cat, brandFilter, query, sort, showSaved, concern]);
 
   useEffect(() => {
-    if (!notice || notice.kind === "error") return;
+    if (!notice || notice.kind === "error" || notice.sticky) return;
     const timer = window.setTimeout(() => setNotice(null), 6500);
     return () => window.clearTimeout(timer);
   }, [notice]);
@@ -212,6 +239,25 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       previousFocus?.focus();
     };
   }, [open]);
+
+  // Customers come back from Stripe to /?paid=1 or /?canceled=1; product pages link to the bag with /#bag.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const paid = params.get("paid") === "1";
+    const canceled = params.get("canceled") === "1";
+    if (paid) {
+      try { localStorage.removeItem("glova_cart"); } catch { /* Storage may be unavailable. */ }
+      setCart({});
+      setNotice({ kind: "success", sticky: true, code: "paid", text: "" });
+    } else if (canceled) {
+      setNotice({ kind: "info", sticky: true, code: "canceled", text: "" });
+    }
+    if (paid || canceled) window.history.replaceState(null, "", window.location.pathname);
+    if (window.location.hash === "#bag") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      setOpen(true);
+    }
+  }, []);
 
   const cats = ["All", ...new Set(products.map((p) => p.category))];
   const carryBrands = useMemo(() => s.brandsList.split(",").map((b) => b.trim()).filter(Boolean), [s.brandsList]);
@@ -317,20 +363,37 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     event.preventDefault();
     if (!orderingActive || placingOrder || !lines.length) return;
     const form = new FormData(event.currentTarget);
+    const payload = { name: form.get("name"), email: form.get("email"), address: form.get("address"), items: lines.map(({ p, qty }) => ({ id: p.id, qty })) };
     setPlacingOrder(true);
     setOrderError("");
+    setCardNotice(false);
     try {
-      const response = await fetch("/api/orders", {
+      // Card payments go to Stripe Checkout; Cash on Delivery goes straight to the orders table.
+      const response = await fetch(payByCard ? "/api/checkout/stripe" : "/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: form.get("name"), email: form.get("email"), address: form.get("address"), items: lines.map(({ p, qty }) => ({ id: p.id, qty })) }),
+        body: JSON.stringify(payload),
       });
       const data = await response.json();
-      if (!response.ok) { setOrderError(data.error || "We couldn't save your order. Please try again."); return; }
+      if (!response.ok) {
+        // The Stripe key is not set yet: invite the customer to finish with Cash on Delivery instead.
+        if (payByCard && data.code === "STRIPE_NOT_CONFIGURED") setCardNotice(true);
+        else setOrderError(data.error || "We couldn't save your order. Please try again.");
+        return;
+      }
+      if (payByCard) {
+        // The bag is cleared once the customer returns from Stripe with ?paid=1.
+        if (typeof data.url === "string" && /^https:\/\//.test(data.url)) {
+          window.location.href = data.url;
+          return;
+        }
+        setOrderError("We couldn't open the secure card payment. Please choose Cash on Delivery or try again.");
+        return;
+      }
       setCart({});
       setCheckout(false);
       setOpen(false);
-      setNotice({ kind: "success", text: `Thank you! Order #${data.id} received. Total: ${fmt(data.total)}. No online payment has been taken.` });
+      setNotice({ kind: "success", text: `Thank you! Order #${data.id} received. Total: ${fmt(data.total)}. ${pick("Payment: Cash on Delivery.", "الدفع: عند الاستلام.")}` });
     } catch {
       setOrderError("Connection interrupted. Please try again before leaving this page.");
     } finally { setPlacingOrder(false); }
@@ -590,7 +653,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
 
       <SiteFooter s={s} />
 
-      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
+      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.code === "paid" ? pick("Thank you! Your card payment was successful and your order is confirmed. We will contact you shortly to arrange delivery.", "شكراً لك! تمت عملية الدفع بالبطاقة بنجاح وتأكيد طلبك. سنتواصل معك قريباً لترتيب التوصيل.") : notice.code === "canceled" ? pick("No payment was taken. Your bag is saved, so you can choose Cash on Delivery or try your card again.", "لم يُخصم أي مبلغ. سلتك محفوظة، يمكنك اختيار الدفع عند الاستلام أو المحاولة بالبطاقة مجدداً.") : notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
 
       {orderingActive && open && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={() => setOpen(false)}>
@@ -598,9 +661,39 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             <div className="mb-4 flex items-center justify-between border-b border-[var(--line)] pb-4"><h2 id="bag-title" className="font-serif text-3xl italic text-[var(--primary)]">{checkout && lines.length ? "Your order" : "Your bag"} <span className="font-sans text-xs not-italic">({count})</span></h2><button type="button" onClick={() => setOpen(false)} aria-label="Close bag" className="h-10 w-10 rounded-full border border-[var(--line)] text-xl">×</button></div>
             <div className="min-h-0 flex-1 overflow-y-auto pb-3">
               {!lines.length ? <div className="py-12 text-center"><p className="font-serif text-3xl italic">Your next ritual awaits.</p><p className="mb-6 mt-3 text-xs text-[var(--primary)]">Your shopping bag is currently empty.</p><button type="button" onClick={() => { setOpen(false); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }} className="rounded-full bg-[var(--primary)] px-6 py-3 text-xs text-white">Explore the collection</button></div> : <div className="space-y-3">{lines.map(({ p, qty }) => <div key={p.id} className="flex gap-3 rounded-xl bg-[var(--card)]/60 p-3"><img src={p.image} alt={p.name} className="h-20 w-16 rounded-lg bg-white p-1 object-contain" /><div className="min-w-0 flex-1"><p className="text-[9px] uppercase tracking-widest text-[var(--primary)]">{p.brand}</p><p className="mt-0.5 text-xs font-medium leading-5">{p.name}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><span className="text-xs">{fmt(p.price * qty)}</span><div className="flex items-center gap-2 text-xs"><button type="button" disabled={placingOrder} onClick={() => setQty(p.id, qty - 1)} aria-label={`Decrease quantity of ${p.name}`} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white">−</button><span aria-label={`Quantity ${qty}`}>{qty}</span><button type="button" disabled={placingOrder || qty >= 99} onClick={() => setQty(p.id, qty + 1)} aria-label={`Increase quantity of ${p.name}`} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white disabled:opacity-40">+</button></div></div><button type="button" disabled={placingOrder} onClick={() => setQty(p.id, 0)} aria-label={`Remove ${p.name} from bag`} className="mt-2 text-[10px] text-[var(--primary)] underline">Remove</button></div></div>)}</div>}
-              {checkout && !!lines.length && <form id="order-form" onSubmit={placeOrder} className="mt-5 space-y-3 border-t border-[var(--line)] pt-5"><button type="button" onClick={() => setCheckout(false)} className="mb-2 text-xs text-[var(--primary)]">← Back to bag</button><label className="block text-xs">Full name<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label><label className="block text-xs">Email address<input name="email" type="email" required maxLength={254} autoComplete="email" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label><label className="block text-xs">Delivery address<textarea name="address" required maxLength={1500} rows={3} autoComplete="street-address" placeholder="Building, street, city / emirate" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label><p className="text-[11px] leading-5 text-[var(--dark)]/70">This sends an order request to Glova. No online payment is taken.</p>{orderError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{orderError}</p>}</form>}
+              {checkout && !!lines.length && (
+                <form id="order-form" onSubmit={placeOrder} className="mt-5 space-y-3 border-t border-[var(--line)] pt-5">
+                  <button type="button" onClick={() => setCheckout(false)} className="mb-2 text-xs text-[var(--primary)]">{pick("← Back to bag", "→ العودة إلى السلة")}</button>
+                  {cardVisible && (
+                    <fieldset className="space-y-2">
+                      <legend className="mb-2 text-xs font-medium">{pick("Payment method", "طريقة الدفع")}</legend>
+                      <label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "card" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
+                        <input type="radio" name="payment" value="card" checked={payment === "card"} onChange={() => { setPayment("card"); setCardNotice(false); }} className="h-4 w-4 accent-[#9a5d52]" />
+                        <span className="flex-1 font-medium">{pick("Pay by Card / Apple Pay", "الدفع بالبطاقة / Apple Pay")}</span>
+                        <CardBadges />
+                      </label>
+                      <label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "cod" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
+                        <input type="radio" name="payment" value="cod" checked={payment === "cod"} onChange={() => { setPayment("cod"); setCardNotice(false); }} className="h-4 w-4 accent-[#9a5d52]" />
+                        <span className="flex-1 font-medium">{pick("Cash on Delivery", "الدفع عند الاستلام")}</span>
+                      </label>
+                    </fieldset>
+                  )}
+                  {cardNotice && (
+                    <div role="alert" className="space-y-2 rounded-xl border border-[var(--line)] bg-[var(--card)]/60 p-3 text-xs leading-5">
+                      <p className="font-medium text-[var(--dark)]">{pick("Online card payment is being activated shortly. Please choose Cash on Delivery to complete your order right now.", "الدفع بالبطاقة قيد التفعيل قريباً. يرجى اختيار «الدفع عند الاستلام» لإتمام طلبك الآن.")}</p>
+                      <p className="text-[var(--dark)]/70" dir={lang === "ar" ? "ltr" : "rtl"}>{lang === "ar" ? "Online card payment is being activated shortly. Please choose Cash on Delivery to complete your order right now." : "الدفع بالبطاقة قيد التفعيل قريباً. يرجى اختيار «الدفع عند الاستلام» لإتمام طلبك الآن."}</p>
+                      <button type="button" onClick={() => { setPayment("cod"); setCardNotice(false); }} className="rounded-full bg-[var(--dark)] px-4 py-2 text-xs font-medium text-white transition hover:opacity-90">{pick("Switch to Cash on Delivery", "التبديل إلى الدفع عند الاستلام")}</button>
+                    </div>
+                  )}
+                  <label className="block text-xs">{pick("Full name", "الاسم الكامل")}<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
+                  <label className="block text-xs">{pick("Email address", "البريد الإلكتروني")}<input name="email" type="email" required maxLength={254} autoComplete="email" dir="ltr" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
+                  <label className="block text-xs">{pick("Delivery address", "عنوان التوصيل")}<textarea name="address" required maxLength={1500} rows={3} autoComplete="street-address" placeholder={pick("Building, street, city / emirate", "المبنى، الشارع، المدينة / الإمارة")} className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
+                  <p className="text-[11px] leading-5 text-[var(--dark)]/70">{payByCard ? pick("You will be redirected to Stripe's secure checkout to pay by card or Apple Pay.", "سيتم تحويلك إلى صفحة Stripe الآمنة للدفع بالبطاقة أو Apple Pay.") : pick("Pay in cash when your order is delivered. No online payment is taken.", "ادفع نقداً عند استلام طلبك. لا يُحصَّل أي مبلغ إلكترونياً.")}</p>
+                  {orderError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{orderError}</p>}
+                </form>
+              )}
             </div>
-            {!!lines.length && <div className="border-t border-[var(--line)] pt-4"><div className="mb-4 flex justify-between text-sm font-medium"><span>Items total</span><span>{fmt(total)}</span></div>{checkout ? <button type="submit" form="order-form" disabled={placingOrder} className="w-full rounded-full bg-[var(--dark)] py-3.5 text-sm text-white disabled:opacity-60">{placingOrder ? "Submitting order…" : "Submit order request"}</button> : <button type="button" onClick={() => setCheckout(true)} className="w-full rounded-full bg-[var(--primary)] py-3.5 text-sm text-white">Continue to order →</button>}</div>}
+            {!!lines.length && <div className="border-t border-[var(--line)] pt-4"><div className="mb-4 flex justify-between text-sm font-medium"><span>Items total</span><span>{fmt(total)}</span></div>{checkout ? <button type="submit" form="order-form" disabled={placingOrder} className="w-full rounded-full bg-[var(--dark)] py-3.5 text-sm text-white disabled:opacity-60">{placingOrder ? pick("Please wait…", "يرجى الانتظار…") : payByCard ? `${pick("Pay", "ادفع")} ${fmt(total)} ${pick("by Card", "بالبطاقة")}` : pick("Place Order · Cash on Delivery", "تأكيد الطلب · الدفع عند الاستلام")}</button> : <button type="button" onClick={() => setCheckout(true)} className="w-full rounded-full bg-[var(--primary)] py-3.5 text-sm text-white">Continue to order →</button>}</div>}
           </aside>
         </div>
       )}

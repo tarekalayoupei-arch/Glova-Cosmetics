@@ -131,13 +131,19 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [enquiryStatus, setEnquiryStatus] = useState("");
   const [enquiryBusy, setEnquiryBusy] = useState(false);
+  /** Prices, Add to Bag and the shopping bag are on when the env flag or the dashboard setting is on. */
+  const orderingActive = canOrder || s.enableOrdering === "true";
+  /** Product just added to the bag: its card button shows "✓ Added" for a moment. */
+  const [addedId, setAddedId] = useState<number | null>(null);
+  const addedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(addedTimer.current), []);
   const panelRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const fmt = (amount: number) => `${s.currency}${(amount / 100).toFixed(2)}`;
 
   useEffect(() => {
-    if (!canOrder) return;
+    if (!orderingActive) return;
     try {
       const saved: unknown = JSON.parse(localStorage.getItem("glova_cart") || "{}");
       const restored: Cart = {};
@@ -154,12 +160,12 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       // A blocked or outdated browser storage entry must not break the store.
     }
     setCartReady(true);
-  }, [canOrder, products]);
+  }, [orderingActive, products]);
 
   useEffect(() => {
-    if (!canOrder || !cartReady) return;
+    if (!orderingActive || !cartReady) return;
     try { localStorage.setItem("glova_cart", JSON.stringify(cart)); } catch { /* Storage can be unavailable in private browsing. */ }
-  }, [canOrder, cart, cartReady]);
+  }, [orderingActive, cart, cartReady]);
 
   useEffect(() => {
     try {
@@ -277,6 +283,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       return;
     }
     setQty(product.id, (cart[product.id] || 0) + 1);
+    window.clearTimeout(addedTimer.current);
+    setAddedId(product.id);
+    addedTimer.current = window.setTimeout(() => setAddedId(null), 1600);
     setNotice({ kind: "info", text: `${product.name} added to your bag.` });
   }
   function selectBrand(brand: string) {
@@ -306,7 +315,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
 
   async function placeOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canOrder || placingOrder || !lines.length) return;
+    if (!orderingActive || placingOrder || !lines.length) return;
     const form = new FormData(event.currentTarget);
     setPlacingOrder(true);
     setOrderError("");
@@ -371,7 +380,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         brandName={s.brandName}
         logoUrl={s.logoUrl}
         announcement={s.announcement}
-        canOrder={canOrder}
+        canOrder={orderingActive}
         bagCount={count}
         onOpenBag={() => setOpen(true)}
         savedActive={showSaved}
@@ -468,28 +477,31 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
           ) : (<>
             <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-6 lg:grid-cols-4">
               {visibleProducts.map((p) => (
-                <article key={p.id} className="group relative flex min-w-0 flex-col">
-                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={`${wishlist.includes(p.id) ? "Remove" : "Save"} ${p.name}`} className={`absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
-                  <a href={`/products/${p.id}`} className="relative mb-4 flex aspect-[4/5] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)]/45 bg-white p-4 sm:p-6" aria-label={`View ${p.brand} ${p.name}`}>
+                <article key={p.id} className="group relative flex h-full min-w-0 flex-col rounded-2xl border border-[#dfc1b5]/60 bg-white p-3.5 shadow-xs transition hover:shadow-md">
+                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={`${wishlist.includes(p.id) ? "Remove" : "Save"} ${p.name}`} className={`absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
+                  <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-[#fbf6f4] p-3 sm:p-4" aria-label={`View ${p.brand} ${p.name}`}>
                     {p.badge && <span className="absolute left-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white">{p.badge}</span>}
                     {p.lifestyleImage ? <>
-                      <img src={p.lifestyleImage} alt={`Woman using ${p.brand} ${p.name}`} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:opacity-0" />
-                      <img src={p.image} alt="" aria-hidden="true" loading="lazy" decoding="async" className="relative h-full w-full object-contain opacity-0 transition duration-700 group-hover:opacity-100" />
+                      <img src={p.lifestyleImage} alt={`Woman using ${p.brand} ${p.name}`} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-105 group-hover:opacity-0" />
+                      <img src={p.image} alt="" aria-hidden="true" loading="lazy" decoding="async" className="relative h-full w-full scale-95 object-contain opacity-0 transition duration-700 group-hover:scale-100 group-hover:opacity-100" />
                     </> : <img src={p.image} alt={`${p.brand} ${p.name}`} loading="lazy" decoding="async" className="h-full w-full object-contain transition duration-500 group-hover:scale-105" />}
                   </a>
-                  <p className="text-[9px] font-medium uppercase tracking-[0.2em] text-[var(--primary)]">{p.brand || p.category}</p>
-                  <h3 className="mt-1 text-xs font-medium leading-5 sm:text-sm"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
-                  {p.size && <p className="mt-1 text-[10px] text-[var(--primary)] sm:text-xs">{p.size}</p>}
-                  <p className="mt-2 text-[11px] text-[var(--primary)]" aria-label={`Rated ${p.rating} out of 5`}>{"★".repeat(Math.round(p.rating))}<span className="ml-1 text-[var(--dark)]">{p.rating.toFixed(1)}</span></p>
+                  <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-[var(--primary)]">{p.brand || p.category}</p>
+                  <h3 className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm font-medium leading-5"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
+                  <p className="mt-1.5 line-clamp-2 min-h-[2rem] text-xs font-light leading-4 text-[#2e1520]/70">{p.description}</p>
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={`Rated ${p.rating} out of 5`}>
+                    {p.size && <span dir="auto">{p.size}</span>}
+                    {p.size && <span aria-hidden="true">·</span>}
+                    <span aria-hidden="true">★</span>
+                    <span className="text-[var(--dark)]">{p.rating.toFixed(1)}</span>
+                  </p>
                   <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? "Out of stock" : p.stock !== null ? `${p.stock} available` : "Available on request"}</p>
-                  <p className="mt-2 hidden text-xs font-light leading-5 text-[var(--dark)]/75 sm:line-clamp-2">{p.description}</p>
-                  <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)]/70 pb-4 pt-4">
-                    {canOrder ? <>
-                      <span className="text-xs font-medium sm:text-sm">{fmt(p.price)}</span>
-                      <span className="flex items-center gap-2">
-                        <a href={`/products/${p.id}`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">Details</a>
-                        <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={`Add ${p.name} to bag`} className="rounded-full border border-[var(--primary)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white disabled:opacity-50 sm:px-4 sm:text-[11px]">Add to bag <span aria-hidden="true" className="ml-1">+</span></button>
-                      </span>
+                  <div className="mt-auto pt-3">
+                    {orderingActive ? <>
+                      <span className="block text-sm font-semibold tabular-nums">{fmt(p.price)}</span>
+                      <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={`Add ${p.name} to bag`} className={`mt-2 w-full rounded-full px-4 py-2.5 text-xs font-medium text-white transition disabled:opacity-50 ${addedId === p.id ? "bg-[#2e1520]" : "bg-[#9a5d52] hover:bg-[#2e1520]"}`}>
+                        {addedId === p.id ? pick("✓ Added", "✓ تمت الإضافة") : pick("Add to Bag", "أضف إلى السلة")}
+                      </button>
                     </> : <span className="flex items-center gap-2">
                       <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)] sm:px-4 sm:text-[11px]">View details</a>
                       <a href={`/products/${p.id}#enquiry`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">Enquire</a>
@@ -580,7 +592,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
 
       {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
 
-      {canOrder && open && (
+      {orderingActive && open && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={() => setOpen(false)}>
           <aside ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="bag-title" className="flex h-dvh w-full max-w-md flex-col bg-[var(--bg)] p-5 shadow-2xl sm:p-6" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between border-b border-[var(--line)] pb-4"><h2 id="bag-title" className="font-serif text-3xl italic text-[var(--primary)]">{checkout && lines.length ? "Your order" : "Your bag"} <span className="font-sans text-xs not-italic">({count})</span></h2><button type="button" onClick={() => setOpen(false)} aria-label="Close bag" className="h-10 w-10 rounded-full border border-[var(--line)] text-xl">×</button></div>

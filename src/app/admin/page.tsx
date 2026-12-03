@@ -199,15 +199,26 @@ export default async function Admin({
         {tab === "settings" && (
           <form action={updateSettings} className="space-y-6">
             <input type="hidden" name="enableOrderingPresent" value="1" />
+            <input type="hidden" name="enableCardPaymentPresent" value="1" />
             <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-sm">
-              <label className="flex items-center gap-3 text-sm">
-                <input type="checkbox" name="enableOrdering" defaultChecked={s.enableOrdering === "true"} className="h-4 w-4 accent-[#2e1520]" />
-                <span dir="ltr">
-                  <span className="font-medium">Enable Ordering, Prices &amp; Shopping Bag</span>
-                  <span className="block text-xs text-[#9a5d52]" dir="rtl" lang="ar">تفعيل الأسعار وسلة المشتريات والطلبات</span>
-                </span>
-              </label>
-              <p className="mt-2 text-xs text-[#4a2535]/70">Shows prices and Add to Bag in the catalogue and opens the shopping bag. Turn off to show catalogue links only.</p>
+              <h2 className="mb-4 font-serif text-2xl italic text-[#9a5d52]">Store switches</h2>
+              <div className="space-y-4">
+                <label className="flex items-center gap-3 text-sm">
+                  <input type="checkbox" name="enableOrdering" defaultChecked={s.enableOrdering === "true"} className="h-4 w-4 shrink-0 accent-[#2e1520]" />
+                  <span dir="ltr">
+                    <span className="font-medium">Enable Ordering, Prices &amp; Shopping Bag</span>
+                    <span className="block text-xs text-[#9a5d52]" dir="rtl" lang="ar">تفعيل الأسعار وسلة المشتريات والطلبات</span>
+                  </span>
+                </label>
+                <label className="flex items-center gap-3 text-sm">
+                  <input type="checkbox" name="enableCardPayment" defaultChecked={s.enableCardPayment !== "false"} className="h-4 w-4 shrink-0 accent-[#2e1520]" />
+                  <span dir="ltr">
+                    <span className="font-medium">Show Card Payment Option (Stripe / Apple Pay)</span>
+                    <span className="block text-xs text-[#9a5d52]" dir="rtl" lang="ar">إظهار خيار الدفع بالبطاقة (Stripe / Apple Pay)</span>
+                  </span>
+                </label>
+                <p className="text-xs text-[#4a2535]/70">Shows Card / Apple Pay in checkout. Add STRIPE_SECRET_KEY in Vercel Environment Variables when ready to accept live card payments.</p>
+              </div>
             </section>
             {groups.map((g) => (
               <section key={g.title} className="bg-white rounded-2xl p-6 border border-[#dfc1b5]/60 shadow-sm">

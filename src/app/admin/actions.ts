@@ -38,11 +38,15 @@ export async function updateSettings(fd: FormData) {
   // so fields managed by another tab (e.g. policies) are never blanked.
   const s = await getSettings();
   for (const k of Object.keys(defaultSettings) as (keyof SiteSettings)[]) {
-    if (k === "enableOrdering") continue;
+    // Both switches are checkboxes: an unchecked box sends nothing, so they are saved below.
+    if (k === "enableOrdering" || k === "enableCardPayment") continue;
     if (fd.has(k)) s[k] = String(fd.get(k) ?? "");
   }
   if (fd.has("enableOrderingPresent")) {
     s.enableOrdering = fd.get("enableOrdering") === "on" ? "true" : "false";
+  }
+  if (fd.has("enableCardPaymentPresent")) {
+    s.enableCardPayment = fd.get("enableCardPayment") === "on" ? "true" : "false";
   }
   await saveSettings(s);
   revalidatePath("/", "layout");

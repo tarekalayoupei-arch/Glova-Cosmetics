@@ -197,7 +197,17 @@ export default async function Admin({
         <Summary />
 
         {tab === "settings" && (
-          <form action={updateSettings} className="space-y-6">
+                    <form action={updateSettings} className="space-y-6">
+            <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-sm">
+              <input type="hidden" name="enableOrderingPresent" value="1" />
+              <div className="flex items-start gap-3">
+                <input id="enableOrdering" name="enableOrdering" type="checkbox" defaultChecked={s.enableOrdering === "true"} className="mt-1 h-5 w-5 shrink-0 accent-[#9a5d52]" />
+                <label htmlFor="enableOrdering" className="cursor-pointer text-sm">
+                  <span className="block font-medium">Enable Ordering, Prices &amp; Shopping Bag / تفعيل الأسعار وسلة المشتريات والطلبات</span>
+                  <span className="mt-1 block text-xs leading-5 text-[#4a2535]/70">Controls prices, Add to Bag buttons, the shopping bag icon and the checkout drawer on the storefront.</span>
+                </label>
+              </div>
+            </section>
             {groups.map((g) => (
               <section key={g.title} className="bg-white rounded-2xl p-6 border border-[#dfc1b5]/60 shadow-sm">
                 <h2 className="font-serif italic text-2xl text-[#9a5d52] mb-4">{g.title}</h2>

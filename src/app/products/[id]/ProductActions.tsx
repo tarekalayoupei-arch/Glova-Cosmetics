@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Product } from "@/lib/products";
 import { productRef } from "@/lib/product-details";
 import { useLang } from "@/app/LanguageProvider";
 import Modal from "@/app/Modal";
 import { WhatsAppIcon } from "@/app/SocialIcons";
 import EnquiryForm from "./EnquiryForm";
+import { BAG_EVENT } from "./ProductHeader";
 
 type Cart = Record<number, number>;
 type EnquiryType = "product" | "wholesale";
+type BiText = Record<"en" | "ar", string>;
 
 function readCart(): Cart {
   try {
@@ -28,6 +30,15 @@ function readCart(): Cart {
   return {};
 }
 
+const QTY_LABEL: BiText = { en: "Quantity", ar: "الكمية" };
+const QTY_DOWN: BiText = { en: "Decrease quantity", ar: "تقليل الكمية" };
+const QTY_UP: BiText = { en: "Increase quantity", ar: "زيادة الكمية" };
+const STOCK_LIMIT: BiText = {
+  en: "You already have all the available stock of this product in your bag.",
+  ar: "لديك بالفعل كل الكمية المتوفرة من هذا المنتج في السلة.",
+};
+const STEP_BUTTON = "h-12 w-11 rounded-full text-lg leading-none text-[var(--dark)] transition hover:text-[var(--primary)] disabled:opacity-40";
+
 export default function ProductActions({
   product,
   canOrder,
@@ -45,11 +56,20 @@ export default function ProductActions({
   carrefourUrl: string;
 }) {
   const { t, lang } = useLang();
+  /** Text for the newer parts of the page, which live outside the dictionary. */
+  const tx = (text: BiText) => text[lang];
   const [saved, setSaved] = useState(false);
   const [notice, setNotice] = useState("");
   const [modal, setModal] = useState<EnquiryType | null>(null);
   const [pageUrl, setPageUrl] = useState("");
+  const [qty, setQty] = useState(1);
+  const [added, setAdded] = useState(false);
+  const addedTimer = useRef<number | undefined>(undefined);
   const outOfStock = product.stock === 0;
+  /** The bag never holds more than 99 of a product, or more than the recorded stock. */
+  const maxQty = Math.max(1, Math.min(99, product.stock ?? 99));
+
+  useEffect(() => () => window.clearTimeout(addedTimer.current), []);
 
   useEffect(() => {
     setPageUrl(`${window.location.origin}/products/${product.id}`);
@@ -63,13 +83,23 @@ export default function ProductActions({
     }
   }, [product.id]);
 
+  // Keep the stepper inside the allowed range when the product changes.
+  useEffect(() => {
+    setQty((current) => Math.min(Math.max(1, current), maxQty));
+  }, [maxQty]);
+
   const digits = whatsapp.replace(/\D/g, "");
   const name = `${product.brand} ${product.name}${product.size ? ` (${product.size})` : ""}`;
   const ref = productRef(product.id);
+  const total = `${currency}${((product.price * qty) / 100).toFixed(2)}`;
   const message = (
     lang === "ar"
-      ? ["مرحباً Glova،", "أرغب في الاستفسار عن هذا المنتج:", name, `رمز المنتج: ${ref}`, pageUrl, "هل يمكنكم تزويدي بالسعر ومدى التوفر؟ شكراً لكم."]
-      : ["Hello Glova,", "I'd like to ask about this product:", name, `Product ref: ${ref}`, pageUrl, "Could you please share the price and availability? Thank you."]
+      ? canOrder
+        ? ["مرحباً Glova،", "أرغب في طلب هذا المنتج:", name, `الكمية: ${qty}`, `الإجمالي: ${total}`, `رمز المنتج: ${ref}`, pageUrl, "يرجى تأكيد التوفر وتفاصيل التوصيل. شكراً لكم."]
+        : ["مرحباً Glova،", "أرغب في الاستفسار عن هذا المنتج:", name, `رمز المنتج: ${ref}`, pageUrl, "هل يمكنكم تزويدي بالسعر ومدى التوفر؟ شكراً لكم."]
+      : canOrder
+        ? ["Hello Glova,", "I'd like to order this product:", name, `Quantity: ${qty}`, `Total: ${total}`, `Product ref: ${ref}`, pageUrl, "Please confirm availability and delivery details. Thank you."]
+        : ["Hello Glova,", "I'd like to ask about this product:", name, `Product ref: ${ref}`, pageUrl, "Could you please share the price and availability? Thank you."]
   )
     .filter(Boolean)
     .join("\n");
@@ -93,49 +123,100 @@ export default function ProductActions({
     }
   }
 
+  /** Adds the chosen quantity to the bag shared with the homepage ("glova_cart"). */
   function addToBag() {
     if (outOfStock) return;
     const cart = readCart();
-    const qty = cart[product.id] || 0;
-    if (qty >= 99) {
-      setNotice(t("product.maxQty"));
+    const inBag = cart[product.id] || 0;
+    const limit = product.stock === null ? 99 : Math.min(99, product.stock);
+    const next = Math.min(limit, inBag + qty);
+    if (next === inBag) {
+      setNotice(tx(STOCK_LIMIT));
       return;
     }
-    cart[product.id] = qty + 1;
+    cart[product.id] = next;
     try {
       localStorage.setItem("glova_cart", JSON.stringify(cart));
     } catch {
-      /* Storage may be unavailable. */
+      setNotice(t("product.saveUnavailable"));
+      return;
     }
+    window.dispatchEvent(new Event(BAG_EVENT));
+    window.clearTimeout(addedTimer.current);
+    setAdded(true);
+    addedTimer.current = window.setTimeout(() => setAdded(false), 1600);
     setNotice(t("product.added"));
   }
 
   const smallButton = "rounded-full border border-[var(--line)] px-4 py-2 text-xs transition hover:border-[var(--primary)] hover:text-[var(--primary)]";
+  const whatsappOutline = "flex items-center justify-center gap-2.5 rounded-full border border-[var(--primary)] px-6 py-3.5 text-sm font-medium text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white";
 
   return (
     <div id="enquiry" className="scroll-mt-28 space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        {whatsappHref && (
-          <a
-            href={whatsappHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2.5 rounded-full bg-[var(--primary)] px-6 py-3.5 text-sm font-medium text-white shadow-sm transition hover:bg-[var(--dark)]"
+      {canOrder ? (
+        <>
+          <div className="flex items-stretch gap-3">
+            <div className="flex shrink-0 items-center rounded-full border border-[var(--line)] bg-white" role="group" aria-label={tx(QTY_LABEL)}>
+              <button type="button" onClick={() => setQty((value) => Math.max(1, value - 1))} disabled={outOfStock || qty <= 1} aria-label={tx(QTY_DOWN)} className={STEP_BUTTON}>
+                −
+              </button>
+              <span className="w-7 text-center text-sm font-medium tabular-nums" aria-live="polite">
+                {qty}
+              </span>
+              <button type="button" onClick={() => setQty((value) => Math.min(maxQty, value + 1))} disabled={outOfStock || qty >= maxQty} aria-label={tx(QTY_UP)} className={STEP_BUTTON}>
+                +
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={addToBag}
+              disabled={outOfStock}
+              className={`flex flex-1 items-center justify-center gap-2 rounded-full px-6 py-3.5 text-sm font-medium text-white shadow-sm transition disabled:opacity-50 ${added ? "bg-[#2e1520]" : "bg-[#9a5d52] hover:bg-[#2e1520]"}`}
+            >
+              {added ? t("card.added") : t("card.add")}
+            </button>
+          </div>
+          {whatsappHref && (
+            <a href={whatsappHref} target="_blank" rel="noopener noreferrer" className={whatsappOutline}>
+              <WhatsAppIcon className="h-5 w-5" />
+              {t("product.whatsapp")}
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setModal("wholesale")}
+            aria-haspopup="dialog"
+            className="block w-full text-center text-xs text-[var(--dark)]/70 underline underline-offset-4 transition hover:text-[var(--primary)]"
           >
-            <WhatsAppIcon className="h-5 w-5" />
-            {t("product.whatsapp")}
-          </a>
-        )}
-        <button
-          type="button"
-          onClick={() => setModal("wholesale")}
-          aria-haspopup="dialog"
-          className={`flex items-center justify-center rounded-full border border-[var(--dark)] px-6 py-3.5 text-sm font-medium text-[var(--dark)] transition hover:bg-[var(--dark)] hover:text-white ${whatsappHref ? "" : "sm:col-span-2"}`}
-        >
-          {t("product.wholesale")}
-        </button>
-      </div>
-      {whatsappHref && <p className="text-[11px] text-[var(--dark)]/60">{t("product.waHint")}</p>}
+            {t("product.wholesale")}
+          </button>
+        </>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {whatsappHref && (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2.5 rounded-full bg-[var(--primary)] px-6 py-3.5 text-sm font-medium text-white shadow-sm transition hover:bg-[var(--dark)]"
+              >
+                <WhatsAppIcon className="h-5 w-5" />
+                {t("product.whatsapp")}
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setModal("wholesale")}
+              aria-haspopup="dialog"
+              className={`flex items-center justify-center rounded-full border border-[var(--dark)] px-6 py-3.5 text-sm font-medium text-[var(--dark)] transition hover:bg-[var(--dark)] hover:text-white ${whatsappHref ? "" : "sm:col-span-2"}`}
+            >
+              {t("product.wholesale")}
+            </button>
+          </div>
+          {whatsappHref && <p className="text-[11px] text-[var(--dark)]/60">{t("product.waHint")}</p>}
+        </>
+      )}
       {marketplaces.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--dark)]/70">
           <span>{t("product.alsoAvailable")}</span>
@@ -149,11 +230,6 @@ export default function ProductActions({
       )}
 
       <div className="flex flex-wrap gap-2">
-        {canOrder && (
-          <button type="button" onClick={addToBag} disabled={outOfStock} className={`${smallButton} disabled:opacity-50`}>
-            {t("product.addBag")}
-          </button>
-        )}
         <button type="button" onClick={toggleWishlist} aria-pressed={saved} className={`${smallButton} ${saved ? "border-[var(--primary)] text-[var(--primary)]" : ""}`}>
           {saved ? t("product.saved") : t("product.save")}
         </button>
@@ -168,12 +244,6 @@ export default function ProductActions({
           {t("product.copy")}
         </button>
       </div>
-      {canOrder && (
-        <p className="text-xs text-[var(--dark)]/70">
-          {t("product.price")}: {currency}
-          {(product.price / 100).toFixed(2)}
-        </p>
-      )}
       {notice && (
         <p role="status" className="rounded-xl bg-[var(--card)] px-4 py-3 text-xs">
           {notice}

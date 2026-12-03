@@ -197,16 +197,17 @@ export default async function Admin({
         <Summary />
 
         {tab === "settings" && (
-                    <form action={updateSettings} className="space-y-6">
+          <form action={updateSettings} className="space-y-6">
+            <input type="hidden" name="enableOrderingPresent" value="1" />
             <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-sm">
-              <input type="hidden" name="enableOrderingPresent" value="1" />
-              <div className="flex items-start gap-3">
-                <input id="enableOrdering" name="enableOrdering" type="checkbox" defaultChecked={s.enableOrdering === "true"} className="mt-1 h-5 w-5 shrink-0 accent-[#9a5d52]" />
-                <label htmlFor="enableOrdering" className="cursor-pointer text-sm">
-                  <span className="block font-medium">Enable Ordering, Prices &amp; Shopping Bag / تفعيل الأسعار وسلة المشتريات والطلبات</span>
-                  <span className="mt-1 block text-xs leading-5 text-[#4a2535]/70">Controls prices, Add to Bag buttons, the shopping bag icon and the checkout drawer on the storefront.</span>
-                </label>
-              </div>
+              <label className="flex items-center gap-3 text-sm">
+                <input type="checkbox" name="enableOrdering" defaultChecked={s.enableOrdering === "true"} className="h-4 w-4 accent-[#2e1520]" />
+                <span dir="ltr">
+                  <span className="font-medium">Enable Ordering, Prices &amp; Shopping Bag</span>
+                  <span className="block text-xs text-[#9a5d52]" dir="rtl" lang="ar">تفعيل الأسعار وسلة المشتريات والطلبات</span>
+                </span>
+              </label>
+              <p className="mt-2 text-xs text-[#4a2535]/70">Shows prices and Add to Bag in the catalogue and opens the shopping bag. Turn off to show catalogue links only.</p>
             </section>
             {groups.map((g) => (
               <section key={g.title} className="bg-white rounded-2xl p-6 border border-[#dfc1b5]/60 shadow-sm">

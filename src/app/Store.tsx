@@ -52,7 +52,7 @@ const BRAND_LOGOS: Record<string, string> = {
   marymay: "marymay.png",
   medicube: "medicube.png",
   missha: "missha.png",
-  secretkey: "secretkey.png",
+  secretkey: "secretkey.png?v=2",
   skin1004: "skin1004.png",
   somebymi: "somebymi.png",
   tirtir: "tirtir.png",

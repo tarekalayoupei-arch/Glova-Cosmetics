@@ -1,14 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { Product } from "@/lib/products";
 import type { SiteSettings } from "@/lib/settings";
 import type { Lang } from "@/lib/i18n";
 import { availabilityText, categoryLabel, howToUse, keyIngredients, productRef, skinTypes } from "@/lib/product-details";
 import { useLang } from "@/app/LanguageProvider";
-import ProductActions from "./ProductActions";
+import Modal from "@/app/Modal";
+import EnquiryForm from "./EnquiryForm";
+import ProductActions, { ProductLinks } from "./ProductActions";
 import RelatedProducts from "./RelatedProducts";
 
 type BiText = Record<Lang, string>;
@@ -16,7 +18,19 @@ type BiText = Record<Lang, string>;
 const STUDIO_LABEL: BiText = { en: "Studio image", ar: "صورة المنتج" };
 const LIFESTYLE_LABEL: BiText = { en: "Lifestyle image", ar: "صورة الاستخدام" };
 
-function Gallery({ product, lang }: { product: Product; lang: Lang }) {
+function Gallery({
+  product,
+  lang,
+  saved,
+  onToggleWishlist,
+  wishlistLabel,
+}: {
+  product: Product;
+  lang: Lang;
+  saved: boolean;
+  onToggleWishlist: () => void;
+  wishlistLabel: string;
+}) {
   const images = [
     { src: product.image, fit: "contain" as const, label: STUDIO_LABEL[lang] },
     ...(product.lifestyleImage ? [{ src: product.lifestyleImage, fit: "cover" as const, label: LIFESTYLE_LABEL[lang] }] : []),
@@ -27,17 +41,29 @@ function Gallery({ product, lang }: { product: Product; lang: Lang }) {
   return (
     // self-start + sticky: the frame keeps its own height instead of stretching to the text column.
     <div className="self-start md:sticky md:top-28">
-      {/* Square studio frame; the picture zooms slowly while the visitor hovers. */}
-      <div className="group relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-3xl border border-[var(--line)]/70 bg-[#fbf6f4]">
+      {/* White studio frame: the photo fills it and the wishlist button sits in the top-end corner. */}
+      <div className="group relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-xs">
         {product.badge && (
           <span className="absolute start-4 top-4 z-10 rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] uppercase tracking-wider text-white">{product.badge}</span>
         )}
+        <button
+          type="button"
+          onClick={onToggleWishlist}
+          aria-pressed={saved}
+          aria-label={wishlistLabel}
+          title={wishlistLabel}
+          className={`absolute end-4 top-4 z-10 flex h-10 w-10 items-center justify-center rounded-full border shadow-sm transition hover:scale-105 ${saved ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[#dfc1b5]/60 bg-white/90 text-[var(--primary)]"}`}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill={saved ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 20.3l-1.2-1.1C6.1 15 3 12.2 3 8.8 3 6.6 4.7 5 6.9 5c1.2 0 2.4.6 3.1 1.5L12 8.6l2-2.1C14.7 5.6 15.9 5 17.1 5 19.3 5 21 6.6 21 8.8c0 3.4-3.1 6.2-7.8 10.4L12 20.3z" />
+          </svg>
+        </button>
         <img
           key={current.src}
           src={current.src}
           alt={`${product.brand} ${product.name}`}
           fetchPriority="high"
-          className={`${current.fit === "contain" ? "h-full w-full object-contain p-8 sm:p-10" : "h-full w-full object-cover"} transition duration-700 ease-out group-hover:scale-105`}
+          className={`${current.fit === "contain" ? "h-full w-full object-contain" : "h-full w-full object-cover"} transition duration-700 ease-out group-hover:scale-105`}
         />
       </div>
       {images.length > 1 && (
@@ -108,6 +134,20 @@ function TrustStrip({ lang }: { lang: Lang }) {
   );
 }
 
+function AccordionItem({ title, children, defaultOpen = false }: { title: string; children: ReactNode; defaultOpen?: boolean }) {
+  return (
+    <details className="group border-b border-[var(--line)]" open={defaultOpen}>
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-sm font-medium [&::-webkit-details-marker]:hidden">
+        {title}
+        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--line)] text-base leading-none text-[var(--primary)] transition group-open:rotate-45">
+          +
+        </span>
+      </summary>
+      <div className="pb-5 text-sm font-light leading-7">{children}</div>
+    </details>
+  );
+}
+
 export default function ProductView({
   product,
   related,
@@ -127,6 +167,62 @@ export default function ProductView({
   const ingredients = keyIngredients(product);
   const inStock = product.stock !== 0;
 
+  const [saved, setSaved] = useState(false);
+  const [modal, setModal] = useState<"product" | "wholesale" | null>(null);
+  const [pageUrl, setPageUrl] = useState("");
+  /** The bag never holds more than 99 of a product, or more than the recorded stock. */
+  const maxQty = Math.max(1, Math.min(99, product.stock ?? 99));
+  const [qty, setQty] = useState(1);
+  const wishlistLabel = saved ? t("product.saved") : t("product.save");
+
+  useEffect(() => {
+    setPageUrl(`${window.location.origin}/products/${product.id}`);
+    // Catalogue "Enquire" links point to #enquiry: open the product enquiry directly.
+    if (window.location.hash === "#enquiry") setModal("product");
+    try {
+      const savedIds: unknown = JSON.parse(localStorage.getItem("glova_wishlist") || "[]");
+      setSaved(Array.isArray(savedIds) && savedIds.includes(product.id));
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }, [product.id]);
+
+  // Keep the stepper inside the allowed range when the product changes.
+  useEffect(() => {
+    setQty((current) => Math.min(Math.max(1, current), maxQty));
+  }, [maxQty]);
+
+  /** The wishlist lives in the browser storage and is shared with the header. */
+  function toggleWishlist() {
+    try {
+      const savedIds: unknown = JSON.parse(localStorage.getItem("glova_wishlist") || "[]");
+      const ids = Array.isArray(savedIds) ? savedIds.filter((id): id is number => typeof id === "number") : [];
+      const next = saved ? ids.filter((id) => id !== product.id) : [...new Set([...ids, product.id])];
+      localStorage.setItem("glova_wishlist", JSON.stringify(next));
+      window.dispatchEvent(new Event("glova:wishlist"));
+      setSaved(!saved);
+    } catch {
+      /* Storage may be unavailable: the button then simply does nothing. */
+    }
+  }
+
+  const name = `${product.brand} ${product.name}${product.size ? ` (${product.size})` : ""}`;
+  const ref = productRef(product.id);
+  const total = `${settings.currency}${((product.price * qty) / 100).toFixed(2)}`;
+  const message = (
+    lang === "ar"
+      ? orderingActive
+        ? ["مرحباً Glova،", "أرغب في طلب هذا المنتج:", name, `الكمية: ${qty}`, `الإجمالي: ${total}`, `رمز المنتج: ${ref}`, pageUrl, "يرجى تأكيد التوفر وتفاصيل التوصيل. شكراً لكم."]
+        : ["مرحباً Glova،", "أرغب في الاستفسار عن هذا المنتج:", name, `رمز المنتج: ${ref}`, pageUrl, "هل يمكنكم تزويدي بالسعر ومدى التوفر؟ شكراً لكم."]
+      : orderingActive
+        ? ["Hello Glova,", "I'd like to order this product:", name, `Quantity: ${qty}`, `Total: ${total}`, `Product ref: ${ref}`, pageUrl, "Please confirm availability and delivery details. Thank you."]
+        : ["Hello Glova,", "I'd like to ask about this product:", name, `Product ref: ${ref}`, pageUrl, "Could you please share the price and availability? Thank you."]
+  )
+    .filter(Boolean)
+    .join("\n");
+  const digits = settings.whatsapp.replace(/\D/g, "");
+  const whatsappHref = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(message)}` : "";
+
   return (
     <main className="mx-auto max-w-6xl px-5 py-8 sm:px-6 md:py-12">
       <nav aria-label="Breadcrumb" className="mb-8 flex flex-wrap gap-2 text-[11px] text-[var(--primary)]">
@@ -140,7 +236,7 @@ export default function ProductView({
       </nav>
 
       <section className="grid items-start gap-8 md:grid-cols-2 lg:gap-14">
-        <Gallery product={product} lang={lang} />
+        <Gallery product={product} lang={lang} saved={saved} onToggleWishlist={toggleWishlist} wishlistLabel={wishlistLabel} />
 
         <div>
           <p className="text-[11px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{product.brand}</p>
@@ -183,20 +279,32 @@ export default function ProductView({
 
           <p className="mt-5 text-sm font-light leading-7" dir="auto">{product.description}</p>
 
+          {/* Above the fold: delivery nudge, quantity, Add to Bag and Proceed to Order. */}
           <div className="mt-6">
             <ProductActions
               product={product}
               canOrder={orderingActive}
-              currency={settings.currency}
-              whatsapp={settings.whatsapp || settings.contactPhone}
-              amazonUrl={settings.amazonUrl}
-              carrefourUrl={settings.carrefourUrl}
+              qty={qty}
+              maxQty={maxQty}
+              onQtyChange={setQty}
+              whatsappHref={whatsappHref}
+              onWholesale={() => setModal("wholesale")}
             />
           </div>
 
-          <TrustStrip lang={lang} />
+          {orderingActive && <TrustStrip lang={lang} />}
 
-          <div>
+          {/* Secondary actions stay below the trust strip so the buy box stays uncluttered. */}
+          <ProductLinks
+            canOrder={orderingActive}
+            whatsappHref={whatsappHref}
+            onWholesale={() => setModal("wholesale")}
+            pageUrl={pageUrl}
+            amazonUrl={settings.amazonUrl}
+            carrefourUrl={settings.carrefourUrl}
+          />
+
+          <div className="mt-6 border-t border-[var(--line)]">
             <AccordionItem title={t("acc.howTo")} defaultOpen>
               <p>{howToUse(product)[lang]}</p>
             </AccordionItem>
@@ -221,20 +329,15 @@ export default function ProductView({
       </section>
 
       <RelatedProducts items={related} currency={settings.currency} canOrder={orderingActive} />
-    </main>
-  );
-}
 
-function AccordionItem({ title, children, defaultOpen = false }: { title: string; children: ReactNode; defaultOpen?: boolean }) {
-  return (
-    <details className="group border-b border-[var(--line)]" open={defaultOpen}>
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-sm font-medium [&::-webkit-details-marker]:hidden">
-        {title}
-        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--line)] text-base leading-none text-[var(--primary)] transition group-open:rotate-45">
-          +
-        </span>
-      </summary>
-      <div className="pb-5 text-sm font-light leading-7">{children}</div>
-    </details>
+      <Modal
+        open={modal !== null}
+        onClose={() => setModal(null)}
+        title={modal === "wholesale" ? t("enquiry.titleWholesale") : t("enquiry.titleProduct")}
+        closeLabel={t("action.close")}
+      >
+        {modal && <EnquiryForm product={product} type={modal} />}
+      </Modal>
+    </main>
   );
 }

@@ -1,0 +1,142 @@
+import { NextResponse } from "next/server";
+import { eq, inArray } from "drizzle-orm";
+import { db } from "@/db";
+import { orders, products } from "@/db/schema";
+import { orderRequestsEnabled } from "@/lib/order-requests";
+import { getSettings } from "@/lib/settings";
+import { siteUrl } from "@/lib/site-url";
+
+const STRIPE_SESSIONS_URL = "https://api.stripe.com/v1/checkout/sessions";
+/** Stored in front of the delivery address until the payment is confirmed in Stripe. */
+const PENDING_MARKER = "[Card Payment - Pending]";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Public address the customer is sent back to after Stripe Checkout. */
+function returnUrlOrigin(req: Request): string {
+  try {
+    const origin = new URL(req.url).origin;
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+    return local ? siteUrl() : origin;
+  } catch {
+    return siteUrl();
+  }
+}
+
+/**
+ * Card / Apple Pay checkout. Creates a Stripe Checkout Session with plain fetch
+ * (no Stripe package) and returns { url } for the browser to redirect to.
+ */
+export async function POST(req: Request) {
+  // 1) Checked before anything is written, so no pending order exists without a working Stripe connection.
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!secretKey) {
+    return NextResponse.json(
+      {
+        code: "STRIPE_NOT_CONFIGURED",
+        error: "Online card payment is being activated shortly. Please choose Cash on Delivery or WhatsApp to complete your order right now.",
+      },
+      { status: 503 },
+    );
+  }
+  if (!(orderRequestsEnabled() || (await getSettings()).enableOrdering === "true")) {
+    return NextResponse.json({ error: "Please contact Glova for pricing and availability." }, { status: 403 });
+  }
+
+  // 2) Read and validate the order (same rules as /api/orders).
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Please send a valid order." }, { status: 400 });
+  }
+  if (!isRecord(body)) return NextResponse.json({ error: "Please send a valid order." }, { status: 400 });
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const address = typeof body.address === "string" ? body.address.trim() : "";
+  if (!name || name.length > 120 || !/^\S+@\S+\.\S+$/.test(email) || email.length > 254 || !address || address.length > 1500) {
+    return NextResponse.json({ error: "Please provide your name, a valid email, and delivery address." }, { status: 400 });
+  }
+  if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) {
+    return NextResponse.json({ error: "Please add between 1 and 50 different products to your bag." }, { status: 400 });
+  }
+  const quantities = new Map<number, number>();
+  for (const item of body.items) {
+    if (!isRecord(item) || typeof item.id !== "number" || !Number.isSafeInteger(item.id) || item.id <= 0 || typeof item.qty !== "number" || !Number.isInteger(item.qty) || item.qty < 1 || item.qty > 99) {
+      return NextResponse.json({ error: "Each product must have a quantity between 1 and 99." }, { status: 400 });
+    }
+    const qty = (quantities.get(item.id) || 0) + item.qty;
+    if (qty > 99) return NextResponse.json({ error: "For quantities above 99, please contact Glova for a wholesale enquiry." }, { status: 400 });
+    quantities.set(item.id, qty);
+  }
+
+  try {
+    // 3) Prices and availability come from the database, never from the browser.
+    const rows = await db.select().from(products).where(inArray(products.id, [...quantities.keys()]));
+    if (rows.length !== quantities.size || rows.some((p) => !p.visible || p.price < 0 || (p.stock !== null && quantities.get(p.id)! > p.stock))) {
+      return NextResponse.json({ error: "A product in your bag is no longer available. Refresh the collection and try again." }, { status: 409 });
+    }
+    const items = rows.map((p) => ({ id: p.id, qty: quantities.get(p.id)!, name: p.name, brand: p.brand, size: p.size, price: p.price }));
+    const total = items.reduce((sum, item) => sum + item.price * item.qty, 0);
+    if (!Number.isSafeInteger(total) || total > 2147483647) {
+      return NextResponse.json({ error: "Please contact Glova directly for an order of this size." }, { status: 400 });
+    }
+
+    // 4) Save the order first, marked as pending, so its number travels with the Stripe session.
+    const [order] = await db
+      .insert(orders)
+      .values({ name, email, address: `${PENDING_MARKER} ${address}`, items: JSON.stringify(items), total })
+      .returning({ id: orders.id });
+
+    // 5) Create the Checkout Session. Database prices are integer fils, which is Stripe's unit for AED.
+    const origin = returnUrlOrigin(req);
+    const form = new URLSearchParams();
+    form.set("mode", "payment");
+    form.set("customer_email", email);
+    form.set("billing_address_collection", "auto");
+    form.append("payment_method_types[]", "card");
+    items.forEach((item, index) => {
+      form.set(`line_items[${index}][quantity]`, String(item.qty));
+      form.set(`line_items[${index}][price_data][currency]`, "aed");
+      form.set(`line_items[${index}][price_data][unit_amount]`, String(item.price));
+      form.set(`line_items[${index}][price_data][product_data][name]`, `${item.brand} ${item.name}${item.size ? ` (${item.size})` : ""}`.slice(0, 200));
+    });
+    form.set("metadata[order_id]", String(order.id));
+    form.set("payment_intent_data[description]", `Glova Cosmetics order #${order.id}`);
+    form.set("payment_intent_data[metadata][order_id]", String(order.id));
+    form.set("success_url", `${origin}/?paid=1&order=${order.id}&session_id={CHECKOUT_SESSION_ID}`);
+    form.set("cancel_url", `${origin}/?canceled=1&order=${order.id}`);
+
+    let status = 0;
+    let url = "";
+    try {
+      const response = await fetch(STRIPE_SESSIONS_URL, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${secretKey}`, "Content-Type": "application/x-www-form-urlencoded" },
+        body: form.toString(),
+        cache: "no-store",
+      });
+      status = response.status;
+      const session: unknown = await response.json();
+      url = isRecord(session) && typeof session.url === "string" ? session.url : "";
+    } catch {
+      /* Handled below: the pending order is removed. */
+    }
+    if (status < 200 || status > 299 || !/^https:\/\//.test(url)) {
+      // Undo the pending order so the dashboard is not left with an order that can never be paid.
+      try {
+        await db.delete(orders).where(eq(orders.id, order.id));
+      } catch {
+        /* The order simply stays marked as pending. */
+      }
+      console.error("Stripe Checkout session was not created (HTTP " + status + ")");
+      return NextResponse.json({ error: "Your card payment could not be started. Please choose Cash on Delivery or try again shortly." }, { status: 502 });
+    }
+    return NextResponse.json({ url, orderId: order.id, total }, { status: 201 });
+  } catch {
+    console.error("Unable to start the card order in the database");
+    return NextResponse.json({ error: "Your order could not be saved. Please try again shortly." }, { status: 500 });
+  }
+}

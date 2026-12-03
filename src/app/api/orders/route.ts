@@ -3,13 +3,16 @@ import { inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, products } from "@/db/schema";
 import { orderRequestsEnabled } from "@/lib/order-requests";
+import { getSettings } from "@/lib/settings";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 export async function POST(req: Request) {
-  if (!orderRequestsEnabled()) {
+  // Ordering is on when the env flag or the dashboard setting is on.
+  const orderingActive = orderRequestsEnabled() || (await getSettings()).enableOrdering === "true";
+  if (!orderingActive) {
     return NextResponse.json({ error: "Please contact Glova for pricing and availability." }, { status: 403 });
   }
   let body: unknown;

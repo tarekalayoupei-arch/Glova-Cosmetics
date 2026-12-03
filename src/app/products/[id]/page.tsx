@@ -5,7 +5,7 @@ import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getProductById, getRelatedProducts } from "@/lib/products";
 import { productRef } from "@/lib/product-details";
 import { getSettings } from "@/lib/settings";
-import SiteHeader from "@/app/SiteHeader";
+import ProductHeader from "./ProductHeader";
 import SiteFooter from "@/app/SiteFooter";
 import ProductView from "./ProductView";
 
@@ -42,6 +42,8 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     "--card": settings.cardColor,
     "--line": settings.borderColor,
   } as CSSProperties;
+  /** Same rule as the homepage: the env flag or the dashboard switch turns ordering on. */
+  const orderingActive = orderRequestsEnabled() || settings.enableOrdering === "true";
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -56,8 +58,8 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--dark)]" style={vars}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
-      <SiteHeader brandName={settings.brandName} logoUrl={settings.logoUrl} announcement={settings.announcement} />
-      <ProductView product={product} related={related} settings={settings} canOrder={orderRequestsEnabled()} />
+      <ProductHeader brandName={settings.brandName} logoUrl={settings.logoUrl} announcement={settings.announcement} orderingActive={orderingActive} />
+      <ProductView product={product} related={related} settings={settings} canOrder={orderingActive} />
       <SiteFooter s={settings} />
     </div>
   );

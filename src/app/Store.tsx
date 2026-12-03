@@ -9,6 +9,7 @@ import SiteHeader, { WISHLIST_EVENT } from "./SiteHeader";
 import { useLang } from "./LanguageProvider";
 import SiteFooter from "./SiteFooter";
 import { CONCERNS, matchesConcern, productCountLabel } from "@/lib/concerns";
+import { NAV_TARGETS } from "@/lib/i18n";
 import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
@@ -105,32 +106,6 @@ function BrandLogo({ brand }: { brand: string }) {
   );
 }
 
-/** Thin bronze line icons for the four "About Glova" highlight cards, in order. */
-const FEATURE_ICONS: ReactNode[] = [
-  <>
-    <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
-    <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
-    <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
-    <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
-  </>,
-  <>
-    <path d="M20 12.5 12.5 20a2 2 0 0 1-2.8 0L4 14.3V4h10.3L20 9.7a2 2 0 0 1 0 2.8Z" />
-    <circle cx="8" cy="8" r="1.2" />
-  </>,
-  <>
-    <rect x="3" y="4" width="18" height="13" rx="2" />
-    <path d="M8 21h8M12 17v4M8.5 10.5l2.2 2.2 4.8-4.8" />
-  </>,
-  <path d="m12 3 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8L12 3Z" />,
-];
-
-/** What retailers and distributors get, shown beside the enquiry form. */
-const PARTNER_POINTS: { en: string; ar: string }[] = [
-  { en: "Skincare, hair care and sun care from one supplier.", ar: "العناية بالبشرة والشعر وواقي الشمس من مورد واحد." },
-  { en: "Stocked in our own Dubai warehouse, so orders ship fast.", ar: "مخزون في مستودعنا بدبي، فتُشحن الطلبات بسرعة." },
-  { en: "Strong value for retailers and distributors.", ar: "قيمة ممتازة لتجار التجزئة والموزعين." },
-];
-
 /** Visa, Mastercard and Apple Pay marks shown next to the card payment option. */
 function CardBadges() {
   const badge = "flex h-6 min-w-[34px] items-center justify-center rounded border border-[var(--line)] bg-white px-1 text-[8px] font-bold leading-none";
@@ -193,8 +168,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [payment, setPayment] = useState<"card" | "cod">("cod");
   const [cardNotice, setCardNotice] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [enquiryStatus, setEnquiryStatus] = useState("");
-  const [enquiryBusy, setEnquiryBusy] = useState(false);
   /** Prices, Add to Bag and the shopping bag are on when the env flag or the dashboard setting is on. */
   const orderingActive = canOrder || s.enableOrdering === "true";
   /** Product just added to the bag: its card button shows "✓ Added" for a moment. */
@@ -445,40 +418,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     } finally { setPlacingOrder(false); }
   }
 
-  async function submitEnquiry(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (enquiryBusy) return;
-    const formEl = event.currentTarget;
-    const form = new FormData(formEl);
-    setEnquiryBusy(true);
-    setEnquiryStatus("");
-    try {
-      const response = await fetch("/api/enquiries", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: form.get("name"),
-          email: form.get("email"),
-          phone: form.get("phone") || "",
-          type: form.get("type") || "general",
-          subject: form.get("subject"),
-          message: form.get("message"),
-        }),
-      });
-      const data = await response.json();
-      if (response.ok) {
-        formEl.reset();
-        setEnquiryStatus("Thank you. Your enquiry has been sent to Glova.");
-      } else {
-        setEnquiryStatus(data.error || "Your enquiry could not be sent. Please try again.");
-      }
-    } catch {
-      setEnquiryStatus("We couldn't connect. Please try again shortly.");
-    } finally {
-      setEnquiryBusy(false);
-    }
-  }
-
   const vars = { "--primary": s.primaryColor, "--dark": s.darkColor, "--bg": s.bgColor, "--card": s.cardColor, "--line": s.borderColor } as CSSProperties;
 
   return (
@@ -519,7 +458,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
                     {pick(s.heroButton, s.heroButtonAr)}<span aria-hidden="true" className="hidden sm:inline-block rtl:-scale-x-100">→</span>
                   </a>
                   {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr) && (
-                    <a href="#contact" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
+                    <a href={NAV_TARGETS["nav.partner"]} className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
                       {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr)}<span aria-hidden="true" className="hidden sm:inline rtl:-scale-x-100">→</span>
                     </a>
                   )}
@@ -581,7 +520,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] px-6 py-12 text-center">
               <h3 className="font-serif text-3xl italic">A little more beauty is on its way.</h3>
               <p className="mx-auto mb-5 mt-3 max-w-md text-sm font-light leading-6">{showSaved ? "You have not saved any products yet. Tap the heart on a product to save it here." : "No products match this selection. Browse the full collection or contact us for availability and wholesale enquiries."}</p>
-              <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">View all products</button><a href="#contact" className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">Contact Glova</a></div>
+              <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">View all products</button><a href={NAV_TARGETS["nav.contact"]} className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">Contact Glova</a></div>
             </div>
           ) : (<>
             <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
@@ -645,80 +584,6 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
               <div className="flex min-h-20 items-center justify-center rounded-xl bg-[var(--card)] px-3 py-4 font-serif text-2xl italic text-[var(--primary)]">and more</div>
             </div>
             <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">All brand names are trademarks of their respective owners and identify products we sell.</p>
-          </div>
-        </section>
-
-        <section id="about" className="mx-auto max-w-6xl px-5 py-14 sm:px-6 md:py-20">
-          <SectionHeading title={s.aboutTitle} eyebrow="Local roots. Korean beauty." />
-          <div className="grid items-start gap-10 lg:grid-cols-2 lg:gap-14">
-            <div>
-              <p className="mb-9 text-sm font-light leading-7">{s.aboutText}</p>
-              <div className="grid grid-cols-2 gap-y-6 border-y border-[var(--line)] py-6 sm:grid-cols-4">
-                {[[s.stat1Num, s.stat1Label], [s.stat2Num, s.stat2Label], [s.stat3Num, s.stat3Label], [s.stat4Num, s.stat4Label]].map(([num, label], i) => <div key={i} className={`text-center ${i > 0 ? "sm:border-l sm:border-[var(--line)]" : ""}`}><p className="font-serif text-4xl italic text-[var(--primary)]">{num}</p><p className="mt-1 text-[10px]">{label}</p></div>)}
-              </div>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              {[
-                [pick(s.feature1Title, s.feature1TitleAr), pick(s.feature1Text, s.feature1TextAr)],
-                [pick(s.feature2Title, s.feature2TitleAr), pick(s.feature2Text, s.feature2TextAr)],
-                [pick(s.feature3Title, s.feature3TitleAr), pick(s.feature3Text, s.feature3TextAr)],
-                [pick(s.feature4Title, s.feature4TitleAr), pick(s.feature4Text, s.feature4TextAr)],
-              ].map(([title, text], i) => (
-                <div key={i} className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-xs">
-                  <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#f4e2db] text-[#9a5d52]" aria-hidden="true">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                      {FEATURE_ICONS[i]}
-                    </svg>
-                  </span>
-                  <h3 className="text-sm font-medium text-[#2e1520]">{title}</h3>
-                  <p className="mt-2 text-xs font-light leading-6 text-[#2e1520]/75">{text}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section id="contact" className="border-t border-[var(--line)]/60 bg-white/30 py-14 md:py-20">
-          <div className="mx-auto max-w-6xl px-5 sm:px-6">
-            <SectionHeading title={s.findUsTitle} eyebrow="A little closer to your next ritual" />
-            <div className="grid gap-4 sm:grid-cols-2">
-              {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
-            </div>
-            <div className="mt-8 grid gap-6 lg:grid-cols-3 lg:gap-8">
-              <div className="flex h-full flex-col rounded-2xl border border-[#dfc1b5]/60 bg-[#f4e2db] p-6 shadow-xs sm:p-8 lg:order-2">
-                <p className="mb-3 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)] rtl:tracking-normal">{pick("For retailers & distributors", "للتجار والموزعين")}</p>
-                <h3 className="font-serif text-3xl italic leading-tight text-[var(--primary)]">{pick(s.partnerTitle, s.partnerTitleAr)}</h3>
-                <p className="mt-3 text-sm font-light leading-7 text-[var(--dark)]">{pick(s.partnerText, s.partnerTextAr)}</p>
-                <ul className="mt-6 space-y-3 border-t border-[#dfc1b5]/60 pt-5 text-xs leading-5">
-                  {PARTNER_POINTS.map((point) => (
-                    <li key={point.en} className="flex items-start gap-3">
-                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--primary)] text-white" aria-hidden="true">
-                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
-                      </span>
-                      <span>{point[lang]}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <div className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-xs sm:p-8 lg:order-1 lg:col-span-2">
-                <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">Send an enquiry</h3>
-                <p className="mb-5 text-xs font-light leading-6">Ask about availability, wholesale pricing, or a product you cannot find.</p>
-                <form onSubmit={submitEnquiry} className="space-y-3">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block text-xs">Full name<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                    <label className="block text-xs">Email<input name="email" type="email" required maxLength={254} autoComplete="email" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block text-xs">Phone (optional)<input name="phone" maxLength={60} autoComplete="tel" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                    <label className="block text-xs">Enquiry type<select name="type" className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm"><option value="general">General</option><option value="wholesale">Wholesale / retail</option></select></label>
-                  </div>
-                  <label className="block text-xs">Subject<input name="subject" required maxLength={180} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                  <label className="block text-xs">Message<textarea name="message" required maxLength={4000} rows={4} className="mt-1 w-full rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm" /></label>
-                  <button type="submit" disabled={enquiryBusy} className="rounded-full bg-[var(--dark)] px-6 py-3 text-xs text-white disabled:opacity-60">{enquiryBusy ? "Sending…" : "Send enquiry"}</button>
-                  {enquiryStatus && <p role="status" className="text-xs text-[var(--primary)]">{enquiryStatus}</p>}
-                </form>
-              </div>
-            </div>
           </div>
         </section>
       </main>

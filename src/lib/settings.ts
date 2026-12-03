@@ -8,6 +8,8 @@ export const defaultSettings = {
   logoUrl: "/images/glova-logo.png",
   announcement: "PROUDLY EMIRATI · LOCAL COMPANY · AUTHENTIC KOREAN BEAUTY",
   enableOrdering: "true",
+  // Shows "Pay by Card / Apple Pay" in the bag. Older saved settings fall back to this value.
+  enableCardPayment: "true",
   // Hero overlay. Each *Ar field is the Arabic version; leave it empty to fall back to English.
   heroEyebrow: "Proudly Emirati · Authentic Korean Beauty",
   heroEyebrowAr: "إماراتية بفخر · جمال كوري أصلي",

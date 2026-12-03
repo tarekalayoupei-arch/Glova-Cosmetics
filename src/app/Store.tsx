@@ -105,6 +105,32 @@ function BrandLogo({ brand }: { brand: string }) {
   );
 }
 
+/** Thin bronze line icons for the four "About Glova" highlight cards, in order. */
+const FEATURE_ICONS: ReactNode[] = [
+  <>
+    <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+  </>,
+  <>
+    <path d="M20 12.5 12.5 20a2 2 0 0 1-2.8 0L4 14.3V4h10.3L20 9.7a2 2 0 0 1 0 2.8Z" />
+    <circle cx="8" cy="8" r="1.2" />
+  </>,
+  <>
+    <rect x="3" y="4" width="18" height="13" rx="2" />
+    <path d="M8 21h8M12 17v4M8.5 10.5l2.2 2.2 4.8-4.8" />
+  </>,
+  <path d="m12 3 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8L12 3Z" />,
+];
+
+/** What retailers and distributors get, shown beside the enquiry form. */
+const PARTNER_POINTS: { en: string; ar: string }[] = [
+  { en: "Skincare, hair care and sun care from one supplier.", ar: "العناية بالبشرة والشعر وواقي الشمس من مورد واحد." },
+  { en: "Stocked in our own Dubai warehouse, so orders ship fast.", ar: "مخزون في مستودعنا بدبي، فتُشحن الطلبات بسرعة." },
+  { en: "Strong value for retailers and distributors.", ar: "قيمة ممتازة لتجار التجزئة والموزعين." },
+];
+
 /** Visa, Mastercard and Apple Pay marks shown next to the card payment option. */
 function CardBadges() {
   const badge = "flex h-6 min-w-[34px] items-center justify-center rounded border border-[var(--line)] bg-white px-1 text-[8px] font-bold leading-none";
@@ -119,12 +145,26 @@ function CardBadges() {
   );
 }
 
-function SectionHeading({ title, eyebrow, children }: { title: string; eyebrow?: string; children?: ReactNode }) {
+function SectionHeading({
+  title,
+  eyebrow,
+  children,
+  titleClass,
+  stackUntilXl = false,
+}: {
+  title: string;
+  eyebrow?: string;
+  children?: ReactNode;
+  /** Replaces the default title size, e.g. to keep one title on a single line. */
+  titleClass?: string;
+  /** Keeps the controls under the title until there is room for both side by side. */
+  stackUntilXl?: boolean;
+}) {
   return (
-    <div className="mb-8 flex flex-col justify-between gap-5 border-b border-[var(--line)] pb-6 md:flex-row md:items-end">
+    <div className={`mb-8 flex flex-col justify-between gap-5 border-b border-[var(--line)] pb-6 ${stackUntilXl ? "xl:flex-row xl:items-end xl:gap-4" : "md:flex-row md:items-end"}`}>
       <div>
         {eyebrow && <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{eyebrow}</p>}
-        <h2 className="font-serif text-4xl italic leading-tight text-[var(--primary)] sm:text-5xl">{title}</h2>
+        <h2 className={`font-serif italic leading-tight text-[var(--primary)] ${titleClass ?? "text-4xl sm:text-5xl"}`}>{title}</h2>
       </div>
       {children}
     </div>
@@ -245,6 +285,12 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     const params = new URLSearchParams(window.location.search);
     const paid = params.get("paid") === "1";
     const canceled = params.get("canceled") === "1";
+    // "Proceed to Order" on a product page sends the customer straight to the payment step.
+    const checkoutNow = params.get("checkout") === "1";
+    if (checkoutNow) {
+      setOpen(true);
+      setCheckout(true);
+    }
     if (paid) {
       try { localStorage.removeItem("glova_cart"); } catch { /* Storage may be unavailable. */ }
       setCart({});
@@ -252,7 +298,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     } else if (canceled) {
       setNotice({ kind: "info", sticky: true, code: "canceled", text: "" });
     }
-    if (paid || canceled) window.history.replaceState(null, "", window.location.pathname);
+    if (paid || canceled || checkoutNow) window.history.replaceState(null, "", window.location.pathname);
     if (window.location.hash === "#bag") {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
       setOpen(true);
@@ -519,11 +565,11 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         </section>
 
         <section id="shop" className="mx-auto max-w-6xl px-5 py-14 sm:px-6 md:py-20">
-          <SectionHeading title={s.shopTitle} eyebrow="Your everyday beauty rituals">
+          <SectionHeading title={s.shopTitle} eyebrow="Your everyday beauty rituals" titleClass="text-3xl sm:text-4xl md:whitespace-nowrap lg:text-[2.6rem]" stackUntilXl>
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-              <label className="relative"><span className="sr-only">Search products or brands</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the collection..." className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52" /></label>
-              <label><span className="sr-only">Filter by brand</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40"><option value="All">All brands</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
-              <label><span className="sr-only">Sort products</span><select value={sort} onChange={(e) => setSort(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-44"><option value="featured">Featured</option><option value="name">Name A–Z</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Top rated</option></select></label>
+              <label className="relative"><span className="sr-only">Search products or brands</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the collection..." className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52 xl:w-44" /></label>
+              <label><span className="sr-only">Filter by brand</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40 xl:w-32"><option value="All">All brands</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
+              <label><span className="sr-only">Sort products</span><select value={sort} onChange={(e) => setSort(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-44 xl:w-36"><option value="featured">Featured</option><option value="name">Name A–Z</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Top rated</option></select></label>
             </div>
           </SectionHeading>
           <div className="mb-6 flex flex-wrap gap-2" aria-label="Product categories">
@@ -538,7 +584,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
               <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">View all products</button><a href="#contact" className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">Contact Glova</a></div>
             </div>
           ) : (<>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-6 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
               {visibleProducts.map((p) => (
                 <article key={p.id} className="group relative flex h-full min-w-0 flex-col rounded-2xl border border-[#dfc1b5]/60 bg-white p-3.5 shadow-xs transition hover:shadow-md">
                   <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={`${wishlist.includes(p.id) ? "Remove" : "Save"} ${p.name}`} className={`absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
@@ -561,7 +607,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
                   <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? "Out of stock" : p.stock !== null ? `${p.stock} available` : "Available on request"}</p>
                   <div className="mt-auto pt-3">
                     {orderingActive ? <>
-                      <span className="block text-sm font-semibold tabular-nums">{fmt(p.price)}</span>
+                      <span className="block text-sm font-semibold tabular-nums sm:text-base" dir="ltr">{fmt(p.price)}</span>
                       <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={`Add ${p.name} to bag`} className={`mt-2 w-full rounded-full px-4 py-2.5 text-xs font-medium text-white transition disabled:opacity-50 ${addedId === p.id ? "bg-[#2e1520]" : "bg-[#9a5d52] hover:bg-[#2e1520]"}`}>
                         {addedId === p.id ? pick("✓ Added", "✓ تمت الإضافة") : pick("Add to Bag", "أضف إلى السلة")}
                       </button>
@@ -612,7 +658,22 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
               </div>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              {[[s.feature1Icon, s.feature1Title, s.feature1Text], [s.feature2Icon, s.feature2Title, s.feature2Text], [s.feature3Icon, s.feature3Title, s.feature3Text], [s.feature4Icon, s.feature4Title, s.feature4Text]].map(([icon, title, text], i) => <div key={i} className="rounded-2xl bg-[var(--card)] p-6"><div className="mb-3 flex items-center gap-2.5"><span aria-hidden="true" className="text-xl leading-none text-[var(--primary)]">{icon}</span><h3 className="text-sm font-medium">{title}</h3></div><p className="text-xs font-light leading-6">{text}</p></div>)}
+              {[
+                [pick(s.feature1Title, s.feature1TitleAr), pick(s.feature1Text, s.feature1TextAr)],
+                [pick(s.feature2Title, s.feature2TitleAr), pick(s.feature2Text, s.feature2TextAr)],
+                [pick(s.feature3Title, s.feature3TitleAr), pick(s.feature3Text, s.feature3TextAr)],
+                [pick(s.feature4Title, s.feature4TitleAr), pick(s.feature4Text, s.feature4TextAr)],
+              ].map(([title, text], i) => (
+                <div key={i} className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-xs">
+                  <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#f4e2db] text-[#9a5d52]" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                      {FEATURE_ICONS[i]}
+                    </svg>
+                  </span>
+                  <h3 className="text-sm font-medium text-[#2e1520]">{title}</h3>
+                  <p className="mt-2 text-xs font-light leading-6 text-[#2e1520]/75">{text}</p>
+                </div>
+              ))}
             </div>
           </div>
         </section>
@@ -623,12 +684,23 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             <div className="grid gap-4 sm:grid-cols-2">
               {[[s.amazonUrl, "Amazon.ae", "Visit our store"], [s.carrefourUrl, "Carrefour", "View on Carrefour"]].filter(([url]) => !!url).map(([url, name, label]) => <a key={name} href={url} target="_blank" rel="noreferrer" className="block rounded-2xl border border-transparent bg-[var(--card)] p-7 transition hover:border-[var(--primary)]"><p className="mb-4 text-[9px] uppercase tracking-[0.25em] text-[var(--primary)]">Available on / Marketplace</p><p className="mb-2 font-serif text-4xl italic text-[var(--primary)]">{name}</p><span className="flex items-center justify-between text-xs">{label}<span aria-hidden="true">↗</span></span></a>)}
             </div>
-            <div className="mt-8 grid items-start gap-6 lg:grid-cols-3 lg:gap-10">
-              <div className="lg:order-2">
-                <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">{s.partnerTitle}</h3>
-                <p className="max-w-md text-xs font-light leading-6">{s.partnerText}</p>
+            <div className="mt-8 grid gap-6 lg:grid-cols-3 lg:gap-8">
+              <div className="flex h-full flex-col rounded-2xl border border-[#dfc1b5]/60 bg-[#f4e2db] p-6 shadow-xs sm:p-8 lg:order-2">
+                <p className="mb-3 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)] rtl:tracking-normal">{pick("For retailers & distributors", "للتجار والموزعين")}</p>
+                <h3 className="font-serif text-3xl italic leading-tight text-[var(--primary)]">{pick(s.partnerTitle, s.partnerTitleAr)}</h3>
+                <p className="mt-3 text-sm font-light leading-7 text-[var(--dark)]">{pick(s.partnerText, s.partnerTextAr)}</p>
+                <ul className="mt-6 space-y-3 border-t border-[#dfc1b5]/60 pt-5 text-xs leading-5">
+                  {PARTNER_POINTS.map((point) => (
+                    <li key={point.en} className="flex items-start gap-3">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--primary)] text-white" aria-hidden="true">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
+                      </span>
+                      <span>{point[lang]}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <div className="rounded-2xl border border-[var(--line)]/70 bg-white p-6 sm:p-7 lg:order-1 lg:col-span-2">
+              <div className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-xs sm:p-8 lg:order-1 lg:col-span-2">
                 <h3 className="mb-2 font-serif text-3xl italic text-[var(--primary)]">Send an enquiry</h3>
                 <p className="mb-5 text-xs font-light leading-6">Ask about availability, wholesale pricing, or a product you cannot find.</p>
                 <form onSubmit={submitEnquiry} className="space-y-3">

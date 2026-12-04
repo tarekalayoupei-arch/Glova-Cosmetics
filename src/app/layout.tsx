@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { Poppins, Cormorant_Garamond } from "next/font/google";
 import { siteUrl } from "@/lib/site-url";
@@ -17,6 +17,9 @@ const cormorant = Cormorant_Garamond({
   style: ["normal", "italic"],
   variable: "--font-serif",
 });
+
+// "only light" asks Chromium's forced dark theme (Chrome, Samsung Internet, Android WebView) to keep the cream palette as designed.
+export const viewport: Viewport = { colorScheme: "only light" };
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl()),

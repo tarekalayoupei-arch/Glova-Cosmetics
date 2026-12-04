@@ -191,7 +191,9 @@ export default function SiteHeader({
             className="flex items-center justify-start py-1"
           >
             {logoUrl ? (
-              <img src={logoUrl} alt={brandName} width={146} height={68} className="h-12 w-auto max-w-[9.5rem] object-contain sm:h-14" />
+              <span className="brand-logo-plate -m-2 inline-block rounded-2xl p-2">
+                <img src={logoUrl} alt={brandName} width={146} height={68} className="h-12 w-auto max-w-[9.5rem] object-contain sm:h-14" />
+              </span>
             ) : (
               <span className="font-serif text-xl italic text-[var(--primary)] sm:text-2xl">{brandName}</span>
             )}
@@ -292,7 +294,9 @@ export default function SiteHeader({
         >
           <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4">
             {logoUrl ? (
-              <img src={logoUrl} alt={brandName} width={120} height={56} className="h-10 w-auto object-contain" />
+              <span className="brand-logo-plate -m-2 inline-block rounded-2xl p-2">
+                <img src={logoUrl} alt={brandName} width={120} height={56} className="h-10 w-auto object-contain" />
+              </span>
             ) : (
               <span className="font-serif text-lg italic text-[var(--primary)]">{brandName}</span>
             )}

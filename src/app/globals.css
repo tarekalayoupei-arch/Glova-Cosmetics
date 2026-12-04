@@ -6,6 +6,11 @@
 }
 
 html { scroll-behavior: smooth; }
+
+/* Glova has one palette: light cream. "only light" (not plain "light") is the value that makes
+   Chromium's forced dark theme (Chrome, Samsung Internet, Android WebView) leave the page as designed,
+   and keeps form controls and scrollbars light on phones set to dark mode. */
+:root { color-scheme: only light; }
 section[id], main[id] { scroll-margin-top: 7rem; }
 button, select, a { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled), select { cursor: pointer; }
@@ -70,6 +75,21 @@ button:disabled { cursor: not-allowed; }
   to { opacity: 1; transform: translateY(0); }
 }
 .modal-panel { animation: modal-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+/* Logo safeguard for browsers that darken the page anyway. They invert the page colours but leave
+   dark logo images untouched, so the logo vanishes on the darkened background. Each logo therefore sits
+   on a plate in its own surface colour. Gradient backgrounds are not inverted by Chromium's forced dark
+   theme, so the plate keeps its colour while the page goes dark. The plates match the surface they sit
+   on, so they are invisible in normal rendering. Only devices that prefer dark mode need this. */
+@media (prefers-color-scheme: dark) {
+  .brand-logo-plate {
+    background-image: linear-gradient(var(--bg, #fdf0eb), var(--bg, #fdf0eb));
+    background-image: linear-gradient(color-mix(in srgb, var(--bg, #fdf0eb) 80%, transparent), color-mix(in srgb, var(--bg, #fdf0eb) 80%, transparent));
+  }
+  .brand-logo-plate-dark {
+    background-image: linear-gradient(var(--dark, #2e1520), var(--dark, #2e1520));
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

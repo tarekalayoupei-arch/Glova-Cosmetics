@@ -78,10 +78,13 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
       <div className="mx-auto grid max-w-7xl gap-12 px-5 py-14 sm:px-6 md:grid-cols-2 md:py-16 lg:grid-cols-[1.3fr_0.9fr_1.1fr_1.4fr] lg:gap-10">
         {/* 1 · Brand */}
         <div>
-          <a href="/" aria-label={s.brandName} className="inline-block">
+          <a href="/" aria-label={s.brandName} className="inline-flex">
             {s.logoUrl ? (
               // The bronze logo is rendered in cream so it stays legible on dark plum.
-              <img src={s.logoUrl} alt={s.brandName} width={150} height={70} className="h-14 w-auto object-contain opacity-95 [filter:brightness(0)_invert(1)]" />
+              // The plate keeps the cream logo on dark plum if a browser darkens the page.
+              <span className="brand-logo-plate-dark -m-2 inline-block rounded-2xl p-2">
+                <img src={s.logoUrl} alt={s.brandName} width={150} height={70} className="h-14 w-auto object-contain opacity-95 [filter:brightness(0)_invert(1)]" />
+              </span>
             ) : (
               <span className="font-serif text-2xl italic">{s.brandName}</span>
             )}

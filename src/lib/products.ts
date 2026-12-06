@@ -67,25 +67,91 @@ async function ensureCatalog() {
   }
 }
 
+/** The columns that exist in every deployment. The two Arabic ones are read separately below. */
+export const productColumns = {
+  id: products.id,
+  name: products.name,
+  brand: products.brand,
+  size: products.size,
+  category: products.category,
+  description: products.description,
+  price: products.price,
+  image: products.image,
+  lifestyleImage: products.lifestyleImage,
+  rating: products.rating,
+  visible: products.visible,
+  featured: products.featured,
+  stock: products.stock,
+  badge: products.badge,
+  sortOrder: products.sortOrder,
+};
+
+type ArabicFields = { nameAr: string; descriptionAr: string };
+let arabicConfirmed = false;
+
+/**
+ * False until the migration that adds the Arabic columns has run. The shop then simply carries
+ * on without them, so nothing breaks on a database that has not been migrated yet.
+ */
+async function arabicColumnsExist(): Promise<boolean> {
+  if (arabicConfirmed) return true;
+  try {
+    await db.select({ id: products.id, nameAr: products.nameAr }).from(products).limit(1);
+    arabicConfirmed = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadArabic(): Promise<Record<number, ArabicFields>> {
+  if (!(await arabicColumnsExist())) return {};
+  try {
+    const rows = await db.select({ id: products.id, nameAr: products.nameAr, descriptionAr: products.descriptionAr }).from(products);
+    return Object.fromEntries(rows.map((row) => [row.id, { nameAr: row.nameAr ?? "", descriptionAr: row.descriptionAr ?? "" }]));
+  } catch {
+    return {};
+  }
+}
+
+async function withArabic<T extends { id: number }>(rows: T[]): Promise<(T & ArabicFields)[]> {
+  const arabic = await loadArabic();
+  return rows.map((row) => ({ ...row, nameAr: arabic[row.id]?.nameAr ?? "", descriptionAr: arabic[row.id]?.descriptionAr ?? "" }));
+}
+
+/** Arabic fields from the admin form. Empty until their columns exist, so saving a product never fails. */
+export async function arabicFieldsFromForm(fd: FormData): Promise<Partial<ArabicFields>> {
+  if (!(await arabicColumnsExist())) return {};
+  return { nameAr: String(fd.get("nameAr") ?? "").trim(), descriptionAr: String(fd.get("descriptionAr") ?? "").trim() };
+}
+
 export async function getProducts() {
   await ensureCatalog();
-  return db.select().from(products).where(eq(products.visible, true)).orderBy(products.sortOrder, products.id);
+  const rows = await db.select(productColumns).from(products).where(eq(products.visible, true)).orderBy(products.sortOrder, products.id);
+  return withArabic(rows);
 }
 
 export async function getAllProducts() {
   await ensureCatalog();
-  return db.select().from(products).orderBy(products.sortOrder, products.id);
+  const rows = await db.select(productColumns).from(products).orderBy(products.sortOrder, products.id);
+  return withArabic(rows);
 }
 
 export async function getProductById(id: number) {
   await ensureCatalog();
-  const [product] = await db.select().from(products).where(and(eq(products.id, id), eq(products.visible, true))).limit(1);
-  return product;
+  const [row] = await db.select(productColumns).from(products).where(and(eq(products.id, id), eq(products.visible, true))).limit(1);
+  return row ? (await withArabic([row]))[0] : undefined;
 }
 
 export async function getRelatedProducts(product: Product, limit = 4) {
   await ensureCatalog();
-  const related = await db.select().from(products).where(and(eq(products.visible, true), ne(products.id, product.id))).orderBy(desc(products.featured), desc(products.rating), products.id).limit(12);
+  const rows = await db
+    .select(productColumns)
+    .from(products)
+    .where(and(eq(products.visible, true), ne(products.id, product.id)))
+    .orderBy(desc(products.featured), desc(products.rating), products.id)
+    .limit(12);
+  const related = await withArabic(rows);
   return related.filter((item) => item.brand === product.brand || item.category === product.category).slice(0, limit);
 }
 

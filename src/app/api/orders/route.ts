@@ -23,8 +23,10 @@ export async function POST(req: Request) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const address = typeof body.address === "string" ? body.address.trim() : "";
-  if (!name || name.length > 120 || !/^\S+@\S+\.\S+$/.test(email) || email.length > 254 || !address || address.length > 1500) {
-    return NextResponse.json({ error: "Please provide your name, a valid email, and delivery address." }, { status: 400 });
+  const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+  const phoneDigits = phone.replace(/\D/g, "");
+  if (!name || name.length > 120 || !/^\S+@\S+\.\S+$/.test(email) || email.length > 254 || !address || address.length > 1500 || !/^[+\d][\d\s().-]{5,29}$/.test(phone) || phoneDigits.length < 6 || phoneDigits.length > 15) {
+    return NextResponse.json({ error: "Please provide your name, a valid email, phone number, and delivery address." }, { status: 400 });
   }
   if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) {
     return NextResponse.json({ error: "Please add between 1 and 50 different products to your bag." }, { status: 400 });
@@ -51,7 +53,7 @@ export async function POST(req: Request) {
     if (!Number.isSafeInteger(total) || total > 2147483647) {
       return NextResponse.json({ error: "Please contact Glova directly for an order of this size." }, { status: 400 });
     }
-    const [order] = await db.insert(orders).values({ name, email, address, items: JSON.stringify(items), total }).returning({ id: orders.id });
+    const [order] = await db.insert(orders).values({ name, email, address: `${address} · Phone: ${phone}`, items: JSON.stringify(items), total }).returning({ id: orders.id });
     return NextResponse.json({ id: order.id, total }, { status: 201 });
   } catch {
     console.error("Unable to save order in the database");

@@ -4,7 +4,7 @@ import { settings } from "@/db/schema";
 import { defaultPolicyText } from "@/lib/policy-defaults";
 
 export const defaultSettings = {
-  brandName: "Glova Cosmetics L.L.C",
+  brandName: "Glova Cosmetics",
   logoUrl: "/images/glova-logo.png",
   announcement: "PROUDLY EMIRATI · LOCAL COMPANY · AUTHENTIC KOREAN BEAUTY",
   enableOrdering: "true",
@@ -103,7 +103,7 @@ export const defaultSettings = {
   newsletterTitleAr: "انضمّ إلى نادي Glova",
   newsletterText: "Get updates on new Korean skincare arrivals, wholesale offers, and Dubai warehouse restocks.",
   newsletterTextAr: "تابع أحدث منتجات العناية الكورية وعروض الجملة وتوفّر المخزون في مستودع دبي.",
-  contactName: "Tarek Alayoupei",
+  contactName: "Glova Cosmetics",
   contactEmail: "glova.cos.p2@gmail.com",
   contactPhone: "+971 56 903 2939",
   contactAddress: "The Exchange Tower, Business Bay, Dubai",

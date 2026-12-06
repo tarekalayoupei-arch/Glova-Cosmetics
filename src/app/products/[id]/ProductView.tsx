@@ -12,6 +12,7 @@ import Modal from "@/app/Modal";
 import EnquiryForm from "./EnquiryForm";
 import ProductActions, { ProductLinks } from "./ProductActions";
 import RelatedProducts from "./RelatedProducts";
+import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
 
 type BiText = Record<Lang, string>;
 
@@ -44,7 +45,7 @@ function Gallery({
       {/* White studio frame: the photo fills it and the wishlist button sits in the top-end corner. */}
       <div className="group relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-xs">
         {product.badge && (
-          <span className="absolute start-4 top-4 z-10 rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] uppercase tracking-wider text-white">{product.badge}</span>
+          <span className="absolute start-4 top-4 z-10 rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] uppercase tracking-wider text-white rtl:tracking-normal">{productBadge(product, lang)}</span>
         )}
         <button
           type="button"
@@ -61,7 +62,7 @@ function Gallery({
         <img
           key={current.src}
           src={current.src}
-          alt={`${product.brand} ${product.name}`}
+          alt={`${product.brand} ${productName(product, lang)}`}
           fetchPriority="high"
           className={`${current.fit === "contain" ? "h-full w-full object-contain" : "h-full w-full object-cover"} transition duration-700 ease-out group-hover:scale-105`}
         />
@@ -206,7 +207,7 @@ export default function ProductView({
     }
   }
 
-  const name = `${product.brand} ${product.name}${product.size ? ` (${product.size})` : ""}`;
+  const name = `${product.brand} ${productName(product, lang)}${product.size ? ` (${productSize(product, lang)})` : ""}`;
   const ref = productRef(product.id);
   const total = `${settings.currency}${((product.price * qty) / 100).toFixed(2)}`;
   const message = (
@@ -232,7 +233,7 @@ export default function ProductView({
         <span aria-hidden="true">/</span>
         <span>{product.brand}</span>
         <span aria-hidden="true">/</span>
-        <span aria-current="page" className="text-[var(--dark)]">{product.name}</span>
+        <span aria-current="page" className="text-[var(--dark)]">{productName(product, lang)}</span>
       </nav>
 
       <section className="grid items-start gap-8 md:grid-cols-2 lg:gap-14">
@@ -241,7 +242,7 @@ export default function ProductView({
         <div>
           <p className="text-[11px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{product.brand}</p>
           {/* Product names stay in their original Latin form, as on the packaging. */}
-          <h1 className="mt-2 font-serif text-4xl italic leading-tight sm:text-5xl" dir="auto">{product.name}</h1>
+          <h1 className="mt-2 font-serif text-4xl italic leading-tight sm:text-5xl" dir="auto">{productName(product, lang)}</h1>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
             <span className="text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", product.rating.toFixed(1))}>
               {"★".repeat(Math.round(product.rating))}
@@ -267,7 +268,7 @@ export default function ProductView({
           <ul className="mt-4 flex flex-wrap gap-2 text-[11px] text-[var(--dark)]/80">
             {product.size && (
               <li className="rounded-full border border-[var(--line)] bg-white px-3 py-1">
-                <span dir="auto">{product.size}</span>
+                <span dir="auto">{productSize(product, lang)}</span>
               </li>
             )}
             <li className="rounded-full border border-[var(--line)] bg-white px-3 py-1">{categoryLabel(product.category)[lang]}</li>
@@ -277,7 +278,7 @@ export default function ProductView({
             </li>
           </ul>
 
-          <p className="mt-5 text-sm font-light leading-7" dir="auto">{product.description}</p>
+          <p className="mt-5 text-sm font-light leading-7" dir="auto">{productDescription(product, lang)}</p>
 
           {/* Above the fold: delivery nudge, quantity, Add to Bag and Proceed to Order. */}
           <div className="mt-6">

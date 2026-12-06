@@ -5,17 +5,19 @@ import type { FormEvent } from "react";
 import type { Product } from "@/lib/products";
 import { productRef } from "@/lib/product-details";
 import { useLang } from "@/app/LanguageProvider";
+import PrivacyConsent from "@/app/PrivacyConsent";
 
 /** Product or wholesale enquiry, shown inside a modal on the product page. */
 export default function EnquiryForm({ product, type = "product" }: { product: Product; type?: "product" | "wholesale" }) {
   const { t } = useLang();
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [agree, setAgree] = useState(false);
   const wholesale = type === "wholesale";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !agree) return;
     // Capture the form now: event.currentTarget is cleared once the handler awaits.
     const formEl = event.currentTarget;
     const form = new FormData(formEl);
@@ -37,6 +39,7 @@ export default function EnquiryForm({ product, type = "product" }: { product: Pr
       });
       if (response.ok) {
         formEl.reset();
+        setAgree(false);
         setStatus({ ok: true, text: t("enquiry.thanks") });
       } else {
         setStatus({ ok: false, text: t("enquiry.error") });
@@ -81,6 +84,7 @@ export default function EnquiryForm({ product, type = "product" }: { product: Pr
           className={field}
         />
       </label>
+      <PrivacyConsent checked={agree} onChange={setAgree} />
       <button type="submit" disabled={busy} className="w-full rounded-full bg-[var(--dark)] px-6 py-3 text-sm text-white transition hover:opacity-90 disabled:opacity-60">
         {busy ? t("enquiry.sending") : t("enquiry.send")}
       </button>

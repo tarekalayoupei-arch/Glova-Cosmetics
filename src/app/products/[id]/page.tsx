@@ -20,13 +20,13 @@ async function loadProduct(id: string) {
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
   const product = await loadProduct(id);
-  if (!product) return { title: "Product not found | Glova Cosmetics" };
-  const title = `${product.brand} ${product.name} | Glova Cosmetics`;
+  if (!product) return { title: "Product not found" };
+  const title = `${product.brand} ${product.name}`;
   return {
     title,
     description: product.description,
-    openGraph: { title, description: product.description, images: [product.image], type: "website" },
-    twitter: { card: "summary_large_image", title, description: product.description, images: [product.image] },
+    openGraph: { title: `${title} — Glova Cosmetics`, description: product.description, images: [product.image], type: "website" },
+    twitter: { card: "summary_large_image", title: `${title} — Glova Cosmetics`, description: product.description, images: [product.image] },
   };
 }
 

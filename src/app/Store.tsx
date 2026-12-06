@@ -13,6 +13,7 @@ import { NAV_TARGETS } from "@/lib/i18n";
 import type { TKey } from "@/lib/i18n";
 import { categoryLabel } from "@/lib/product-details";
 import PrivacyConsent from "./PrivacyConsent";
+import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
 import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
@@ -301,7 +302,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       if (cat !== "All" && p.category !== cat) return false;
       if (brandFilter !== "All" && normalizeBrand(p.brand) !== normalizeBrand(brandFilter)) return false;
       const q = query.trim().toLowerCase();
-      return !q || `${p.name} ${p.brand} ${p.category} ${p.description}`.toLowerCase().includes(q);
+      return !q || `${p.name} ${productName(p, "ar")} ${p.brand} ${categoryLabel(p.category).ar} ${p.description} ${productDescription(p, "ar")}`.toLowerCase().includes(q);
     });
     const sorted = [...filtered];
     switch (sort) {
@@ -350,7 +351,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   }
   function addToBag(product: Product) {
     if (product.stock === 0) {
-      setNotice({ kind: "error", text: tr("notice.outOfStock", { name: product.name }) });
+      setNotice({ kind: "error", text: tr("notice.outOfStock", { name: productName(product, lang) }) });
       return;
     }
     if ((cart[product.id] || 0) >= 99) {
@@ -361,7 +362,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     window.clearTimeout(addedTimer.current);
     setAddedId(product.id);
     addedTimer.current = window.setTimeout(() => setAddedId(null), 1600);
-    setNotice({ kind: "info", text: tr("notice.added", { name: product.name }) });
+    setNotice({ kind: "info", text: tr("notice.added", { name: productName(product, lang) }) });
   }
   function selectBrand(brand: string) {
     setBrandFilter(brandOptions.find((b) => normalizeBrand(b) === normalizeBrand(brand)) || brand);
@@ -375,7 +376,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   function toggleWishlist(product: Product) {
     setWishlist((current) => {
       const next = current.includes(product.id) ? current.filter((id) => id !== product.id) : [...current, product.id];
-      setNotice({ kind: "info", text: tr(current.includes(product.id) ? "notice.removed" : "notice.saved", { name: product.name }) });
+      setNotice({ kind: "info", text: tr(current.includes(product.id) ? "notice.removed" : "notice.saved", { name: productName(product, lang) }) });
       return next;
     });
     window.dispatchEvent(new Event(WISHLIST_EVENT));
@@ -539,19 +540,19 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
               {visibleProducts.map((p) => (
                 <article key={p.id} className="group relative flex h-full min-w-0 flex-col rounded-2xl border border-[#dfc1b5]/60 bg-white p-3.5 shadow-xs transition hover:shadow-md">
-                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={tr(wishlist.includes(p.id) ? "catalog.removeSavedProduct" : "catalog.saveProduct", { name: p.name })} className={`absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
-                  <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-[#fbf6f4] p-3 sm:p-4" aria-label={tr("catalog.viewProduct", { name: `${p.brand} ${p.name}` })}>
-                    {p.badge && <span className="absolute left-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white">{p.badge}</span>}
+                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={tr(wishlist.includes(p.id) ? "catalog.removeSavedProduct" : "catalog.saveProduct", { name: productName(p, lang) })} className={`absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
+                  <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-[#fbf6f4] p-3 sm:p-4" aria-label={tr("catalog.viewProduct", { name: `${p.brand} ${productName(p, lang)}` })}>
+                    {p.badge && <span className="absolute left-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white rtl:tracking-normal">{productBadge(p, lang)}</span>}
                     {p.lifestyleImage ? <>
                       <img src={p.lifestyleImage} alt="" loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-105 group-hover:opacity-0" />
                       <img src={p.image} alt="" aria-hidden="true" loading="lazy" decoding="async" className="relative h-full w-full scale-95 object-contain opacity-0 transition duration-700 group-hover:scale-100 group-hover:opacity-100" />
-                    </> : <img src={p.image} alt={`${p.brand} ${p.name}`} loading="lazy" decoding="async" className="h-full w-full object-contain transition duration-500 group-hover:scale-105" />}
+                    </> : <img src={p.image} alt={`${p.brand} ${productName(p, lang)}`} loading="lazy" decoding="async" className="h-full w-full object-contain transition duration-500 group-hover:scale-105" />}
                   </a>
                   <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-[var(--primary)]">{p.brand || p.category}</p>
-                  <h3 className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm font-medium leading-5"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
-                  <p className="mt-1.5 line-clamp-2 min-h-[2rem] text-xs font-light leading-4 text-[#2e1520]/70">{p.description}</p>
+                  <h3 className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm font-medium leading-5"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{productName(p, lang)}</a></h3>
+                  <p className="mt-1.5 line-clamp-2 min-h-[2rem] text-xs font-light leading-4 text-[#2e1520]/70">{productDescription(p, lang)}</p>
                   <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>
-                    {p.size && <span dir="auto">{p.size}</span>}
+                    {p.size && <span dir="auto">{productSize(p, lang)}</span>}
                     {p.size && <span aria-hidden="true">·</span>}
                     <span aria-hidden="true">★</span>
                     <span className="text-[var(--dark)]">{p.rating.toFixed(1)}</span>
@@ -560,7 +561,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
                   <div className="mt-auto pt-3">
                     {orderingActive ? <>
                       <span className="block text-sm font-semibold tabular-nums sm:text-base" dir="ltr">{fmt(p.price)}</span>
-                      <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={tr("catalog.addToBag", { name: p.name })} className={`mt-2 w-full rounded-full px-4 py-2.5 text-xs font-medium text-white transition disabled:opacity-50 ${addedId === p.id ? "bg-[#2e1520]" : "bg-[#9a5d52] hover:bg-[#2e1520]"}`}>
+                      <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={tr("catalog.addToBag", { name: productName(p, lang) })} className={`mt-2 w-full rounded-full px-4 py-2.5 text-xs font-medium text-white transition disabled:opacity-50 ${addedId === p.id ? "bg-[#2e1520]" : "bg-[#9a5d52] hover:bg-[#2e1520]"}`}>
                         {addedId === p.id ? t("card.added") : t("card.add")}
                       </button>
                     </> : <span className="flex items-center gap-2">
@@ -624,19 +625,19 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
                 <div className="space-y-3">
                   {lines.map(({ p, qty }) => (
                     <div key={p.id} className="flex gap-3 rounded-xl bg-[var(--card)]/60 p-3">
-                      <img src={p.image} alt={p.name} className="h-20 w-16 rounded-lg bg-white p-1 object-contain" />
+                      <img src={p.image} alt={productName(p, lang)} className="h-20 w-16 rounded-lg bg-white p-1 object-contain" />
                       <div className="min-w-0 flex-1">
                         <p className="text-[9px] uppercase tracking-widest text-[var(--primary)]">{p.brand}</p>
-                        <p className="mt-0.5 text-xs font-medium leading-5">{p.name}</p>
+                        <p className="mt-0.5 text-xs font-medium leading-5">{productName(p, lang)}</p>
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs">{fmt(p.price * qty)}</span>
                           <div className="flex items-center gap-2 text-xs">
-                            <button type="button" disabled={placingOrder} onClick={() => setQty(p.id, qty - 1)} aria-label={tr("bag.decrease", { name: p.name })} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white">−</button>
+                            <button type="button" disabled={placingOrder} onClick={() => setQty(p.id, qty - 1)} aria-label={tr("bag.decrease", { name: productName(p, lang) })} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white">−</button>
                             <span aria-label={tr("bag.quantity", { qty })}>{qty}</span>
-                            <button type="button" disabled={placingOrder || qty >= 99} onClick={() => setQty(p.id, qty + 1)} aria-label={tr("bag.increase", { name: p.name })} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white disabled:opacity-40">+</button>
+                            <button type="button" disabled={placingOrder || qty >= 99} onClick={() => setQty(p.id, qty + 1)} aria-label={tr("bag.increase", { name: productName(p, lang) })} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white disabled:opacity-40">+</button>
                           </div>
                         </div>
-                        <button type="button" disabled={placingOrder} onClick={() => setQty(p.id, 0)} aria-label={tr("bag.removeAria", { name: p.name })} className="mt-2 text-[10px] text-[var(--primary)] underline">{t("bag.remove")}</button>
+                        <button type="button" disabled={placingOrder} onClick={() => setQty(p.id, 0)} aria-label={tr("bag.removeAria", { name: productName(p, lang) })} className="mt-2 text-[10px] text-[var(--primary)] underline">{t("bag.remove")}</button>
                       </div>
                     </div>
                   ))}

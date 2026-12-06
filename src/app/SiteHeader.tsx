@@ -201,7 +201,7 @@ export default function SiteHeader({
 
           {/* Center: main navigation */}
           {!compact && (
-            <nav aria-label="Main" className="hidden justify-center md:flex">
+            <nav aria-label={t("nav.main")} className="hidden justify-center md:flex">
               <ul className="flex items-center gap-3 text-xs lg:gap-6 lg:text-[13px] xl:gap-8">
                 {NAV_KEYS.map((key) => (
                   <li key={key}>
@@ -310,7 +310,7 @@ export default function SiteHeader({
             </button>
           </div>
 
-          <nav aria-label="Mobile" className="flex-1 overflow-y-auto px-5 py-4">
+          <nav aria-label={t("nav.mobile")} className="flex-1 overflow-y-auto px-5 py-4">
             <ul className="space-y-1">
               {!compact &&
                 NAV_KEYS.map((key) => (

@@ -145,7 +145,7 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
         <div>
           <ColumnTitle>{t("footer.office")}</ColumnTitle>
           <address className="space-y-2.5 text-sm not-italic leading-6 text-[#fdf0eb]/75">
-            {s.contactName && <p className="font-medium text-[#fdf0eb]">{s.contactName}</p>}
+            {s.contactName && <p className="font-medium text-[#fdf0eb]">{s.contactName.trim() === "Tarek Alayoupei" ? "Glova Cosmetics" : s.contactName}</p>}
             {s.contactAddress && <p>{pick(s.contactAddress, s.contactAddressAr)}</p>}
             {s.contactEmail && (
               <p>
@@ -188,7 +188,7 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
       <div className="border-t border-[#fdf0eb]/10">
         <div className="mx-auto max-w-7xl px-5 py-5 text-center text-[11px] text-[#fdf0eb]/55 sm:px-6">
           <div className="flex flex-col items-center justify-between gap-2 md:flex-row md:text-start">
-            <p>{s.footerText}</p>
+            <p>{pick(s.footerText, t("footer.rights"))}</p>
             <p lang="en" dir="ltr" className="text-[#dfc1b5]/80 text-xs tracking-wide">
               Designed &amp; Developed by Tarek Alayoupei
             </p>

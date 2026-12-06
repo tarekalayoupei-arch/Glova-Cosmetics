@@ -10,6 +10,9 @@ import { useLang } from "./LanguageProvider";
 import SiteFooter from "./SiteFooter";
 import { CONCERNS, matchesConcern, productCountLabel } from "@/lib/concerns";
 import { NAV_TARGETS } from "@/lib/i18n";
+import type { TKey } from "@/lib/i18n";
+import { categoryLabel } from "@/lib/product-details";
+import PrivacyConsent from "./PrivacyConsent";
 import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
@@ -150,6 +153,8 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const { t, lang } = useLang();
   /** Picks the Arabic setting when Arabic is active and the field is filled in. */
   const pick = (en: string, ar: string) => (lang === "ar" && ar.trim() ? ar : en);
+  /** Dictionary text in the visitor's language, with {placeholders} filled in. */
+  const tr = (key: TKey, vars: Record<string, string | number> = {}) => Object.entries(vars).reduce((text, [name, value]) => text.split(`{${name}}`).join(String(value)), t(key));
   const [cat, setCat] = useState("All");
   const [brandFilter, setBrandFilter] = useState("All");
   const [query, setQuery] = useState("");
@@ -167,6 +172,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   /** Cash on Delivery is the safe default: it works before the Stripe key is added. */
   const [payment, setPayment] = useState<"card" | "cod">("cod");
   const [cardNotice, setCardNotice] = useState(false);
+  const [agree, setAgree] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   /** Prices, Add to Bag and the shopping bag are on when the env flag or the dashboard setting is on. */
   const orderingActive = canOrder || s.enableOrdering === "true";
@@ -308,6 +314,10 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     return sorted;
   }, [products, cat, brandFilter, query, sort, showSaved, wishlist, concern]);
   const visibleProducts = shown.slice(0, visibleCount);
+  const showingLabel =
+    lang === "ar"
+      ? `${t("catalog.showing").replace("{visible}", String(visibleProducts.length)).replace("{total}", String(shown.length))} ${productCountLabel(shown.length, "ar").replace(/^\d+\s*/, "")}`
+      : `Showing ${visibleProducts.length} of ${shown.length} ${shown.length === 1 ? "product" : "products"}`;
 
   const lines = useMemo(() => products.filter((p) => cart[p.id] > 0).map((p) => ({ p, qty: cart[p.id] })), [cart, products]);
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
@@ -340,18 +350,18 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   }
   function addToBag(product: Product) {
     if (product.stock === 0) {
-      setNotice({ kind: "error", text: `${product.name} is out of stock. Please send an enquiry for availability.` });
+      setNotice({ kind: "error", text: tr("notice.outOfStock", { name: product.name }) });
       return;
     }
     if ((cart[product.id] || 0) >= 99) {
-      setNotice({ kind: "error", text: "For quantities above 99, please contact Glova for a wholesale enquiry." });
+      setNotice({ kind: "error", text: t("product.maxQty") });
       return;
     }
     setQty(product.id, (cart[product.id] || 0) + 1);
     window.clearTimeout(addedTimer.current);
     setAddedId(product.id);
     addedTimer.current = window.setTimeout(() => setAddedId(null), 1600);
-    setNotice({ kind: "info", text: `${product.name} added to your bag.` });
+    setNotice({ kind: "info", text: tr("notice.added", { name: product.name }) });
   }
   function selectBrand(brand: string) {
     setBrandFilter(brandOptions.find((b) => normalizeBrand(b) === normalizeBrand(brand)) || brand);
@@ -365,7 +375,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   function toggleWishlist(product: Product) {
     setWishlist((current) => {
       const next = current.includes(product.id) ? current.filter((id) => id !== product.id) : [...current, product.id];
-      setNotice({ kind: "info", text: current.includes(product.id) ? `${product.name} removed from saved products.` : `${product.name} saved for later.` });
+      setNotice({ kind: "info", text: tr(current.includes(product.id) ? "notice.removed" : "notice.saved", { name: product.name }) });
       return next;
     });
     window.dispatchEvent(new Event(WISHLIST_EVENT));
@@ -380,9 +390,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
 
   async function placeOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!orderingActive || placingOrder || !lines.length) return;
+    if (!orderingActive || placingOrder || !lines.length || !agree) return;
     const form = new FormData(event.currentTarget);
-    const payload = { name: form.get("name"), email: form.get("email"), address: form.get("address"), items: lines.map(({ p, qty }) => ({ id: p.id, qty })) };
+    const payload = { name: form.get("name"), email: form.get("email"), address: form.get("address"), phone: form.get("phone"), items: lines.map(({ p, qty }) => ({ id: p.id, qty })) };
     setPlacingOrder(true);
     setOrderError("");
     setCardNotice(false);
@@ -397,7 +407,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
       if (!response.ok) {
         // The Stripe key is not set yet: invite the customer to finish with Cash on Delivery instead.
         if (payByCard && data.code === "STRIPE_NOT_CONFIGURED") setCardNotice(true);
-        else setOrderError(data.error || "We couldn't save your order. Please try again.");
+        else setOrderError(data.error || t("error.saveOrder"));
         return;
       }
       if (payByCard) {
@@ -406,15 +416,15 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
           window.location.href = data.url;
           return;
         }
-        setOrderError("We couldn't open the secure card payment. Please choose Cash on Delivery or try again.");
+        setOrderError(t("error.cardOpen"));
         return;
       }
       setCart({});
       setCheckout(false);
       setOpen(false);
-      setNotice({ kind: "success", text: `Thank you! Order #${data.id} received. Total: ${fmt(data.total)}. ${pick("Payment: Cash on Delivery.", "الدفع: عند الاستلام.")}` });
+      setNotice({ kind: "success", text: `${tr("bag.thanks", { id: data.id, total: fmt(data.total) })} ${t("bag.paymentCod")}` });
     } catch {
-      setOrderError("Connection interrupted. Please try again before leaving this page.");
+      setOrderError(t("error.connection"));
     } finally { setPlacingOrder(false); }
   }
 
@@ -504,55 +514,58 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
         </section>
 
         <section id="shop" className="mx-auto max-w-6xl px-5 py-14 sm:px-6 md:py-20">
-          <SectionHeading title={s.shopTitle} eyebrow="Your everyday beauty rituals" titleClass="text-3xl sm:text-4xl md:whitespace-nowrap lg:text-[2.6rem]" stackUntilXl>
+          <SectionHeading title={pick(s.shopTitle, s.shopTitleAr)} eyebrow={t("catalog.eyebrow")} titleClass="text-3xl sm:text-4xl md:whitespace-nowrap lg:text-[2.6rem]" stackUntilXl>
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-              <label className="relative"><span className="sr-only">Search products or brands</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the collection..." className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52 xl:w-44" /></label>
-              <label><span className="sr-only">Filter by brand</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40 xl:w-32"><option value="All">All brands</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
-              <label><span className="sr-only">Sort products</span><select value={sort} onChange={(e) => setSort(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-44 xl:w-36"><option value="featured">Featured</option><option value="name">Name A–Z</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Top rated</option></select></label>
+              <label className="relative"><span className="sr-only">{t("catalog.searchLabel")}</span><input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("catalog.searchPlaceholder")} className="w-full rounded-full border border-[var(--line)] bg-white px-5 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-52 xl:w-44" /></label>
+              <label><span className="sr-only">{t("catalog.filterBrand")}</span><select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-40 xl:w-32"><option value="All">{t("catalog.allBrands")}</option>{brandOptions.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
+              <label><span className="sr-only">{t("catalog.sort")}</span><select value={sort} onChange={(e) => setSort(e.target.value)} className="w-full max-w-full rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs outline-none focus:border-[var(--primary)] sm:w-44 xl:w-36"><option value="featured">{t("catalog.featured")}</option><option value="name">{t("catalog.name")}</option><option value="price-low">{t("catalog.priceLow")}</option><option value="price-high">{t("catalog.priceHigh")}</option><option value="rating">{t("catalog.rating")}</option></select></label>
             </div>
           </SectionHeading>
-          <div className="mb-6 flex flex-wrap gap-2" aria-label="Product categories">
-            {cats.map((c) => <button type="button" key={c} onClick={() => { setCat(c); setShowSaved(false); }} aria-pressed={cat === c && !showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${cat === c && !showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>{c === "All" ? "All products" : c}</button>)}
-            <button type="button" onClick={() => setShowSaved(true)} aria-pressed={showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>Saved ({wishlist.length})</button>
+          <div className="mb-6 flex flex-wrap gap-2" aria-label={t("catalog.categories")}>
+            {cats.map((c) => <button type="button" key={c} onClick={() => { setCat(c); setShowSaved(false); }} aria-pressed={cat === c && !showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${cat === c && !showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>{c === "All" ? t("catalog.allProducts") : categoryLabel(c)[lang]}</button>)}
+            <button type="button" onClick={() => setShowSaved(true)} aria-pressed={showSaved} className={`rounded-full px-4 py-2 text-[11px] transition ${showSaved ? "bg-[var(--dark)] text-white" : "bg-[var(--card)] hover:bg-[var(--line)]/60"}`}>{t("action.saved")} ({wishlist.length})</button>
           </div>
-          <div className="mb-6 flex items-center justify-between text-[11px] text-[var(--primary)]"><p aria-live="polite">Showing {visibleProducts.length} of {shown.length} {shown.length === 1 ? "product" : "products"}{brandFilter !== "All" ? ` · ${brandFilter}` : ""}{showSaved ? " · Saved" : ""}</p><div className="flex flex-wrap items-center gap-3">{activeConcern && <button type="button" onClick={() => setConcern(null)} aria-label={t("concern.clear")} className="inline-flex items-center gap-2 rounded-full bg-[var(--primary)] px-3 py-1.5 text-[11px] text-white">{t("concern.filter")}: {activeConcern.label[lang]} <span aria-hidden="true">×</span></button>}{hasFilters && <button type="button" onClick={resetFilters} className="underline underline-offset-4">Clear filters</button>}</div></div>
+          <div className="mb-6 flex items-center justify-between text-[11px] text-[var(--primary)]"><p aria-live="polite">{showingLabel}{brandFilter !== "All" ? ` · ${brandFilter}` : ""}{showSaved ? ` · ${t("action.saved")}` : ""}</p><div className="flex flex-wrap items-center gap-3">{activeConcern && <button type="button" onClick={() => setConcern(null)} aria-label={t("concern.clear")} className="inline-flex items-center gap-2 rounded-full bg-[var(--primary)] px-3 py-1.5 text-[11px] text-white">{t("concern.filter")}: {activeConcern.label[lang]} <span aria-hidden="true">×</span></button>}{hasFilters && <button type="button" onClick={resetFilters} className="underline underline-offset-4">{t("catalog.clear")}</button>}</div></div>
           {shown.length === 0 ? (
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] px-6 py-12 text-center">
-              <h3 className="font-serif text-3xl italic">A little more beauty is on its way.</h3>
-              <p className="mx-auto mb-5 mt-3 max-w-md text-sm font-light leading-6">{showSaved ? "You have not saved any products yet. Tap the heart on a product to save it here." : "No products match this selection. Browse the full collection or contact us for availability and wholesale enquiries."}</p>
-              <div className="flex flex-wrap justify-center gap-4 text-xs"><button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">View all products</button><a href={NAV_TARGETS["nav.contact"]} className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">Contact Glova</a></div>
+              <h3 className="font-serif text-3xl italic">{t("catalog.emptyTitle")}</h3>
+              <p className="mx-auto mb-5 mt-3 max-w-md text-sm font-light leading-6">{showSaved ? t("catalog.emptySaved") : t("catalog.emptyFilter")}</p>
+              <div className="flex flex-wrap justify-center gap-4 text-xs">
+                <button type="button" onClick={resetFilters} className="rounded-full bg-[var(--dark)] px-6 py-3 text-white">{t("catalog.viewAll")}</button>
+                <a href={NAV_TARGETS["nav.contact"]} className="rounded-full border border-[var(--primary)] px-6 py-3 text-[var(--primary)]">{t("catalog.contact")}</a>
+              </div>
             </div>
           ) : (<>
             <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
               {visibleProducts.map((p) => (
                 <article key={p.id} className="group relative flex h-full min-w-0 flex-col rounded-2xl border border-[#dfc1b5]/60 bg-white p-3.5 shadow-xs transition hover:shadow-md">
-                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={`${wishlist.includes(p.id) ? "Remove" : "Save"} ${p.name}`} className={`absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
-                  <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-[#fbf6f4] p-3 sm:p-4" aria-label={`View ${p.brand} ${p.name}`}>
+                  <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={tr(wishlist.includes(p.id) ? "catalog.removeSavedProduct" : "catalog.saveProduct", { name: p.name })} className={`absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
+                  <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-[#fbf6f4] p-3 sm:p-4" aria-label={tr("catalog.viewProduct", { name: `${p.brand} ${p.name}` })}>
                     {p.badge && <span className="absolute left-3 top-3 z-10 rounded-full bg-[var(--primary)] px-2.5 py-1 text-[9px] uppercase tracking-wider text-white">{p.badge}</span>}
                     {p.lifestyleImage ? <>
-                      <img src={p.lifestyleImage} alt={`Woman using ${p.brand} ${p.name}`} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-105 group-hover:opacity-0" />
+                      <img src={p.lifestyleImage} alt="" loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-105 group-hover:opacity-0" />
                       <img src={p.image} alt="" aria-hidden="true" loading="lazy" decoding="async" className="relative h-full w-full scale-95 object-contain opacity-0 transition duration-700 group-hover:scale-100 group-hover:opacity-100" />
                     </> : <img src={p.image} alt={`${p.brand} ${p.name}`} loading="lazy" decoding="async" className="h-full w-full object-contain transition duration-500 group-hover:scale-105" />}
                   </a>
                   <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-[var(--primary)]">{p.brand || p.category}</p>
                   <h3 className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm font-medium leading-5"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{p.name}</a></h3>
                   <p className="mt-1.5 line-clamp-2 min-h-[2rem] text-xs font-light leading-4 text-[#2e1520]/70">{p.description}</p>
-                  <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={`Rated ${p.rating} out of 5`}>
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>
                     {p.size && <span dir="auto">{p.size}</span>}
                     {p.size && <span aria-hidden="true">·</span>}
                     <span aria-hidden="true">★</span>
                     <span className="text-[var(--dark)]">{p.rating.toFixed(1)}</span>
                   </p>
-                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? "Out of stock" : p.stock !== null ? `${p.stock} available` : "Available on request"}</p>
+                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? t("avail.out") : p.stock !== null ? t("avail.in").replace("{n}", String(p.stock)) : t("avail.request")}</p>
                   <div className="mt-auto pt-3">
                     {orderingActive ? <>
                       <span className="block text-sm font-semibold tabular-nums sm:text-base" dir="ltr">{fmt(p.price)}</span>
-                      <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={`Add ${p.name} to bag`} className={`mt-2 w-full rounded-full px-4 py-2.5 text-xs font-medium text-white transition disabled:opacity-50 ${addedId === p.id ? "bg-[#2e1520]" : "bg-[#9a5d52] hover:bg-[#2e1520]"}`}>
-                        {addedId === p.id ? pick("✓ Added", "✓ تمت الإضافة") : pick("Add to Bag", "أضف إلى السلة")}
+                      <button type="button" onClick={() => addToBag(p)} disabled={!cartReady || p.stock === 0} aria-label={tr("catalog.addToBag", { name: p.name })} className={`mt-2 w-full rounded-full px-4 py-2.5 text-xs font-medium text-white transition disabled:opacity-50 ${addedId === p.id ? "bg-[#2e1520]" : "bg-[#9a5d52] hover:bg-[#2e1520]"}`}>
+                        {addedId === p.id ? t("card.added") : t("card.add")}
                       </button>
                     </> : <span className="flex items-center gap-2">
-                      <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)] sm:px-4 sm:text-[11px]">View details</a>
-                      <a href={`/products/${p.id}#enquiry`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">Enquire</a>
+                      <a href={`/products/${p.id}`} className="rounded-full border border-[var(--line)] px-3 py-2 text-[10px] text-[var(--primary)] transition hover:border-[var(--primary)] sm:px-4 sm:text-[11px]">{t("catalog.viewDetails")}</a>
+                      <a href={`/products/${p.id}#enquiry`} className="rounded-full px-2 py-2 text-[10px] text-[var(--primary)] underline underline-offset-4 sm:text-[11px]">{t("catalog.enquire")}</a>
                     </span>}
                   </div>
                 </article>
@@ -560,7 +573,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             </div>
             {visibleCount < shown.length && (
               <div className="mt-10 text-center">
-                <button type="button" onClick={() => setVisibleCount((count) => count + 12)} className="rounded-full border border-[var(--primary)] px-7 py-3 text-xs text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white">Load more products</button>
+                <button type="button" onClick={() => setVisibleCount((count) => count + 12)} className="rounded-full border border-[var(--primary)] px-7 py-3 text-xs text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white">{t("catalog.loadMore")}</button>
               </div>
             )}
           </>)}
@@ -568,69 +581,121 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
 
         <section id="brands" className="border-y border-[var(--line)]/60 bg-white/35 py-14 md:py-16">
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
-            <SectionHeading title={s.brandsTitle} eyebrow="The names you know. The quality you trust."><p className="max-w-xs text-xs font-light leading-6 text-[var(--dark)]/70">Discover the Korean beauty names in our collection. Select a brand to explore.</p></SectionHeading>
+            <SectionHeading title={pick(s.brandsTitle, t("brands.title"))} eyebrow={t("brands.eyebrow")}><p className="max-w-xs text-xs font-light leading-6 text-[var(--dark)]/70">{t("brands.text")}</p></SectionHeading>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
               {carryBrands.map((brand) => (
                 <button
                   type="button"
                   key={brand}
                   onClick={() => selectBrand(brand)}
-                  aria-label={lang === "ar" ? `عرض منتجات ${brand}` : `View ${brand} products`}
+                  aria-label={tr("brands.view", { brand })}
                   className="flex h-24 w-full items-center justify-center rounded-xl border border-transparent bg-white p-3 text-center text-[var(--dark)] transition hover:border-[var(--primary)] hover:text-[var(--primary)] sm:h-28"
                 >
                   <BrandLogo brand={brand} />
                 </button>
               ))}
-              <div className="flex min-h-20 items-center justify-center rounded-xl bg-[var(--card)] px-3 py-4 font-serif text-2xl italic text-[var(--primary)]">and more</div>
             </div>
-            <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">All brand names are trademarks of their respective owners and identify products we sell.</p>
+            <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">{t("footer.trademark")}</p>
           </div>
         </section>
       </main>
 
       <SiteFooter s={s} />
 
-      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.code === "paid" ? pick("Thank you! Your card payment was successful and your order is confirmed. We will contact you shortly to arrange delivery.", "شكراً لك! تمت عملية الدفع بالبطاقة بنجاح وتأكيد طلبك. سنتواصل معك قريباً لترتيب التوصيل.") : notice.code === "canceled" ? pick("No payment was taken. Your bag is saved, so you can choose Cash on Delivery or try your card again.", "لم يُخصم أي مبلغ. سلتك محفوظة، يمكنك اختيار الدفع عند الاستلام أو المحاولة بالبطاقة مجدداً.") : notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">View bag →</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="px-2 text-lg">×</button></div>}
+      {notice && <div role={notice.kind === "error" ? "alert" : "status"} className="fixed bottom-5 inset-x-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-[var(--line)] bg-white p-4 text-xs leading-5 shadow-xl"><div className="flex-1"><p>{notice.code === "paid" ? pick("Thank you! Your card payment was successful and your order is confirmed. We will contact you shortly to arrange delivery.", "شكراً لك! تمت عملية الدفع بالبطاقة بنجاح وتأكيد طلبك. سنتواصل معك قريباً لترتيب التوصيل.") : notice.code === "canceled" ? pick("No payment was taken. Your bag is saved, so you can choose Cash on Delivery or try your card again.", "لم يُخصم أي مبلغ. سلتك محفوظة، يمكنك اختيار الدفع عند الاستلام أو المحاولة بالبطاقة مجدداً.") : notice.text}</p>{notice.kind === "info" && <button type="button" onClick={() => { setOpen(true); setNotice(null); }} className="mt-1 text-[var(--primary)] underline underline-offset-4">{t("notice.viewBag")}</button>}</div><button type="button" onClick={() => setNotice(null)} aria-label={t("notice.dismiss")} className="px-2 text-lg">×</button></div>}
 
       {orderingActive && open && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={() => setOpen(false)}>
           <aside ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="bag-title" className="flex h-dvh w-full max-w-md flex-col bg-[var(--bg)] p-5 shadow-2xl sm:p-6" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-4 flex items-center justify-between border-b border-[var(--line)] pb-4"><h2 id="bag-title" className="font-serif text-3xl italic text-[var(--primary)]">{checkout && lines.length ? "Your order" : "Your bag"} <span className="font-sans text-xs not-italic">({count})</span></h2><button type="button" onClick={() => setOpen(false)} aria-label="Close bag" className="h-10 w-10 rounded-full border border-[var(--line)] text-xl">×</button></div>
+            <div className="mb-4 flex items-center justify-between border-b border-[var(--line)] pb-4">
+              <h2 id="bag-title" className="font-serif text-3xl italic text-[var(--primary)]">
+                {checkout && lines.length ? t("bag.orderTitle") : t("bag.title")} <span className="font-sans text-xs not-italic">({count})</span>
+              </h2>
+              <button type="button" onClick={() => setOpen(false)} aria-label={t("bag.close")} className="h-10 w-10 rounded-full border border-[var(--line)] text-xl">×</button>
+            </div>
             <div className="min-h-0 flex-1 overflow-y-auto pb-3">
-              {!lines.length ? <div className="py-12 text-center"><p className="font-serif text-3xl italic">Your next ritual awaits.</p><p className="mb-6 mt-3 text-xs text-[var(--primary)]">Your shopping bag is currently empty.</p><button type="button" onClick={() => { setOpen(false); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }} className="rounded-full bg-[var(--primary)] px-6 py-3 text-xs text-white">Explore the collection</button></div> : <div className="space-y-3">{lines.map(({ p, qty }) => <div key={p.id} className="flex gap-3 rounded-xl bg-[var(--card)]/60 p-3"><img src={p.image} alt={p.name} className="h-20 w-16 rounded-lg bg-white p-1 object-contain" /><div className="min-w-0 flex-1"><p className="text-[9px] uppercase tracking-widest text-[var(--primary)]">{p.brand}</p><p className="mt-0.5 text-xs font-medium leading-5">{p.name}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><span className="text-xs">{fmt(p.price * qty)}</span><div className="flex items-center gap-2 text-xs"><button type="button" disabled={placingOrder} onClick={() => setQty(p.id, qty - 1)} aria-label={`Decrease quantity of ${p.name}`} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white">−</button><span aria-label={`Quantity ${qty}`}>{qty}</span><button type="button" disabled={placingOrder || qty >= 99} onClick={() => setQty(p.id, qty + 1)} aria-label={`Increase quantity of ${p.name}`} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white disabled:opacity-40">+</button></div></div><button type="button" disabled={placingOrder} onClick={() => setQty(p.id, 0)} aria-label={`Remove ${p.name} from bag`} className="mt-2 text-[10px] text-[var(--primary)] underline">Remove</button></div></div>)}</div>}
+              {!lines.length ? (
+                <div className="py-12 text-center">
+                  <p className="font-serif text-3xl italic">{t("bag.emptyTitle")}</p>
+                  <p className="mb-6 mt-3 text-xs text-[var(--primary)]">{t("bag.emptyText")}</p>
+                  <button type="button" onClick={() => { setOpen(false); document.getElementById("shop")?.scrollIntoView({ behavior: "smooth" }); }} className="rounded-full bg-[var(--primary)] px-6 py-3 text-xs text-white">{t("bag.explore")}</button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {lines.map(({ p, qty }) => (
+                    <div key={p.id} className="flex gap-3 rounded-xl bg-[var(--card)]/60 p-3">
+                      <img src={p.image} alt={p.name} className="h-20 w-16 rounded-lg bg-white p-1 object-contain" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[9px] uppercase tracking-widest text-[var(--primary)]">{p.brand}</p>
+                        <p className="mt-0.5 text-xs font-medium leading-5">{p.name}</p>
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs">{fmt(p.price * qty)}</span>
+                          <div className="flex items-center gap-2 text-xs">
+                            <button type="button" disabled={placingOrder} onClick={() => setQty(p.id, qty - 1)} aria-label={tr("bag.decrease", { name: p.name })} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white">−</button>
+                            <span aria-label={tr("bag.quantity", { qty })}>{qty}</span>
+                            <button type="button" disabled={placingOrder || qty >= 99} onClick={() => setQty(p.id, qty + 1)} aria-label={tr("bag.increase", { name: p.name })} className="h-7 w-7 rounded-full border border-[var(--line)] bg-white disabled:opacity-40">+</button>
+                          </div>
+                        </div>
+                        <button type="button" disabled={placingOrder} onClick={() => setQty(p.id, 0)} aria-label={tr("bag.removeAria", { name: p.name })} className="mt-2 text-[10px] text-[var(--primary)] underline">{t("bag.remove")}</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {checkout && !!lines.length && (
                 <form id="order-form" onSubmit={placeOrder} className="mt-5 space-y-3 border-t border-[var(--line)] pt-5">
-                  <button type="button" onClick={() => setCheckout(false)} className="mb-2 text-xs text-[var(--primary)]">{pick("← Back to bag", "→ العودة إلى السلة")}</button>
+                  <button type="button" onClick={() => setCheckout(false)} className="mb-2 text-xs text-[var(--primary)]">{t("bag.back")}</button>
                   {cardVisible && (
                     <fieldset className="space-y-2">
-                      <legend className="mb-2 text-xs font-medium">{pick("Payment method", "طريقة الدفع")}</legend>
+                      <legend className="mb-2 text-xs font-medium">{t("payment.title")}</legend>
                       <label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "card" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
                         <input type="radio" name="payment" value="card" checked={payment === "card"} onChange={() => { setPayment("card"); setCardNotice(false); }} className="h-4 w-4 accent-[#9a5d52]" />
-                        <span className="flex-1 font-medium">{pick("Pay by Card / Apple Pay", "الدفع بالبطاقة / Apple Pay")}</span>
+                        <span className="flex-1 font-medium">{t("payment.card")}</span>
                         <CardBadges />
                       </label>
+                      {/* Reassurance shown directly under the card option: card details never touch our servers. */}
+                      <p className="flex items-start gap-2 ps-1 text-[11px] leading-5 text-[var(--dark)]/70">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="mt-0.5 shrink-0 text-[var(--primary)]" aria-hidden="true">
+                          <rect x="5" y="10.5" width="14" height="10" rx="2" />
+                          <path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7" />
+                        </svg>
+                        <span>{t("payment.secure")}</span>
+                      </p>
                       <label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "cod" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
                         <input type="radio" name="payment" value="cod" checked={payment === "cod"} onChange={() => { setPayment("cod"); setCardNotice(false); }} className="h-4 w-4 accent-[#9a5d52]" />
-                        <span className="flex-1 font-medium">{pick("Cash on Delivery", "الدفع عند الاستلام")}</span>
+                        <span className="flex-1 font-medium">{t("payment.cod")}</span>
                       </label>
                     </fieldset>
                   )}
                   {cardNotice && (
                     <div role="alert" className="space-y-2 rounded-xl border border-[var(--line)] bg-[var(--card)]/60 p-3 text-xs leading-5">
-                      <p className="font-medium text-[var(--dark)]">{pick("Online card payment is being activated shortly. Please choose Cash on Delivery to complete your order right now.", "الدفع بالبطاقة قيد التفعيل قريباً. يرجى اختيار «الدفع عند الاستلام» لإتمام طلبك الآن.")}</p>
+                      <p className="font-medium text-[var(--dark)]">{t("payment.notConfigured")}</p>
                       <p className="text-[var(--dark)]/70" dir={lang === "ar" ? "ltr" : "rtl"}>{lang === "ar" ? "Online card payment is being activated shortly. Please choose Cash on Delivery to complete your order right now." : "الدفع بالبطاقة قيد التفعيل قريباً. يرجى اختيار «الدفع عند الاستلام» لإتمام طلبك الآن."}</p>
-                      <button type="button" onClick={() => { setPayment("cod"); setCardNotice(false); }} className="rounded-full bg-[var(--dark)] px-4 py-2 text-xs font-medium text-white transition hover:opacity-90">{pick("Switch to Cash on Delivery", "التبديل إلى الدفع عند الاستلام")}</button>
+                      <button type="button" onClick={() => { setPayment("cod"); setCardNotice(false); }} className="rounded-full bg-[var(--dark)] px-4 py-2 text-xs font-medium text-white transition hover:opacity-90">{t("payment.switch")}</button>
                     </div>
                   )}
-                  <label className="block text-xs">{pick("Full name", "الاسم الكامل")}<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
-                  <label className="block text-xs">{pick("Email address", "البريد الإلكتروني")}<input name="email" type="email" required maxLength={254} autoComplete="email" dir="ltr" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
-                  <label className="block text-xs">{pick("Delivery address", "عنوان التوصيل")}<textarea name="address" required maxLength={1500} rows={3} autoComplete="street-address" placeholder={pick("Building, street, city / emirate", "المبنى، الشارع، المدينة / الإمارة")} className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
-                  <p className="text-[11px] leading-5 text-[var(--dark)]/70">{payByCard ? pick("You will be redirected to Stripe's secure checkout to pay by card or Apple Pay.", "سيتم تحويلك إلى صفحة Stripe الآمنة للدفع بالبطاقة أو Apple Pay.") : pick("Pay in cash when your order is delivered. No online payment is taken.", "ادفع نقداً عند استلام طلبك. لا يُحصَّل أي مبلغ إلكترونياً.")}</p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs">{t("form.name")}<input name="name" required maxLength={120} autoComplete="name" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
+                    <label className="block text-xs">{t("form.email")}<input name="email" type="email" required maxLength={254} autoComplete="email" dir="ltr" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
+                  </div>
+                  <label className="block text-xs">{t("form.phone")}<input name="phone" type="tel" required maxLength={30} autoComplete="tel" dir="ltr" className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
+                  <label className="block text-xs">{t("form.address")}<textarea name="address" required maxLength={1500} rows={3} autoComplete="street-address" placeholder={t("form.addressPlaceholder")} className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-4 py-2.5 text-sm" /></label>
+                  <p className="text-[11px] leading-5 text-[var(--dark)]/70">{payByCard ? t("payment.noteCard") : t("payment.noteCod")}</p>
+                  <PrivacyConsent checked={agree} onChange={setAgree} />
                   {orderError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{orderError}</p>}
                 </form>
               )}
             </div>
-            {!!lines.length && <div className="border-t border-[var(--line)] pt-4"><div className="mb-4 flex justify-between text-sm font-medium"><span>Items total</span><span>{fmt(total)}</span></div>{checkout ? <button type="submit" form="order-form" disabled={placingOrder} className="w-full rounded-full bg-[var(--dark)] py-3.5 text-sm text-white disabled:opacity-60">{placingOrder ? pick("Please wait…", "يرجى الانتظار…") : payByCard ? `${pick("Pay", "ادفع")} ${fmt(total)} ${pick("by Card", "بالبطاقة")}` : pick("Place Order · Cash on Delivery", "تأكيد الطلب · الدفع عند الاستلام")}</button> : <button type="button" onClick={() => setCheckout(true)} className="w-full rounded-full bg-[var(--primary)] py-3.5 text-sm text-white">Continue to order →</button>}</div>}
+            {!!lines.length && (
+              <div className="border-t border-[var(--line)] pt-4">
+                <div className="mb-4 flex justify-between text-sm font-medium"><span>{t("bag.itemsTotal")}</span><span>{fmt(total)}</span></div>
+                {checkout ? (
+                  <button type="submit" form="order-form" disabled={placingOrder} className="w-full rounded-full bg-[var(--dark)] py-3.5 text-sm text-white disabled:opacity-60">{placingOrder ? t("bag.waiting") : payByCard ? tr("bag.pay", { total: fmt(total) }) : t("bag.cod")}</button>
+                ) : (
+                  <button type="button" onClick={() => setCheckout(true)} className="w-full rounded-full bg-[var(--primary)] py-3.5 text-sm text-white">{t("bag.continue")}</button>
+                )}
+              </div>
+            )}
           </aside>
         </div>
       )}

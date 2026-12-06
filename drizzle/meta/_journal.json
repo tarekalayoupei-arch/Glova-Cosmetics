@@ -22,6 +22,13 @@
       "when": 1795693429304,
       "tag": "0002_product_lifestyle_image",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796590123096,
+      "tag": "0003_product_arabic_fields",
+      "breakpoints": true
     }
   ]
 }

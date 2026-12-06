@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { enquiries, products } from "@/db/schema";
+import { arabicFieldsFromForm, productColumns } from "@/lib/products";
 import { closeAdminSession, isAdmin, openAdminSession } from "@/lib/admin-auth";
 import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@/lib/settings";
 
@@ -86,15 +87,18 @@ function productFromForm(fd: FormData) {
 export async function saveProduct(fd: FormData) {
   await guard();
   const id = Number(fd.get("id"));
-  if (id) await db.update(products).set(productFromForm(fd)).where(eq(products.id, id));
-  else await db.insert(products).values(productFromForm(fd));
+  const data = productFromForm(fd);
+  // The Arabic fields are saved once their columns exist; until then the product is still saved.
+  const arabic = await arabicFieldsFromForm(fd);
+  if (id) await db.update(products).set({ ...data, ...arabic }).where(eq(products.id, id));
+  else await db.insert(products).values({ ...data, ...arabic });
   revalidatePath("/", "layout");
   redirect("/admin?tab=products&saved=1");
 }
 export async function duplicateProduct(fd: FormData) {
   await guard();
   const id = Number(fd.get("id"));
-  const [source] = await db.select().from(products).where(eq(products.id, id)).limit(1);
+  const [source] = await db.select(productColumns).from(products).where(eq(products.id, id)).limit(1);
   if (!source) redirect("/admin?tab=products");
   const { id: _sourceId, ...copy } = source;
   await db.insert(products).values({ ...copy, name: `${source.name} (Copy)`, visible: false, sortOrder: source.sortOrder + 1 });

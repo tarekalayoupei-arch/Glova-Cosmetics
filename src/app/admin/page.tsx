@@ -272,9 +272,11 @@ async function Products({ editId, currency }: { editId?: number; currency: strin
         <input type="hidden" name="id" defaultValue={p?.id ?? ""} />
         <input name="brand" placeholder="Brand (e.g. ANUA, MEDICUBE, TOCOBO)" defaultValue={p?.brand} className={inp} required />
         <input name="name" placeholder="Product name" defaultValue={p?.name} className={inp} required />
+        <input name="nameAr" placeholder="Product name (Arabic) — optional" defaultValue={p?.nameAr ?? ""} dir="rtl" lang="ar" className={`${inp} text-end`} />
         <input name="size" placeholder="Type & size (e.g. Serum · 30 ml)" defaultValue={p?.size} className={inp} />
         <input name="category" placeholder="Category (e.g. Serums & Ampoules)" defaultValue={p?.category} className={inp} required />
         <textarea name="description" placeholder="Description" defaultValue={p?.description} rows={3} className={inp} required />
+        <textarea name="descriptionAr" placeholder="Description (Arabic) — optional, leave blank to translate automatically" defaultValue={p?.descriptionAr ?? ""} rows={2} dir="rtl" lang="ar" className={`${inp} text-end`} />
         <div className="flex gap-2">
           <input name="price" type="number" step="0.01" placeholder="Price" defaultValue={p ? p.price / 100 : ""} className={inp} required />
           <input name="rating" type="number" step="0.1" min="0" max="5" placeholder="Rating" defaultValue={p?.rating ?? 4.8} className={inp} />
@@ -305,7 +307,7 @@ async function Products({ editId, currency }: { editId?: number; currency: strin
               <p className="text-xs text-[#4a2535]/70">
                 {x.category} {x.size ? `· ${x.size}` : ""} · {currency}{(x.price / 100).toFixed(2)}
               </p>
-              <p className="text-[11px] text-[#9a5d52]">{x.visible ? "Visible" : "Hidden"}{x.featured ? " · Featured" : ""}{x.stock !== null ? ` · Stock: ${x.stock}` : ""}{x.badge ? ` · ${x.badge}` : ""}</p>
+              <p className="text-[11px] text-[#9a5d52]">{x.visible ? "Visible" : "Hidden"}{x.featured ? " · Featured" : ""}{x.stock !== null ? ` · Stock: ${x.stock}` : ""}{x.badge ? ` · ${x.badge}` : ""}{x.nameAr ? " · Arabic name" : ""}</p>
             </div>
             <a href={`/admin?tab=products&edit=${x.id}`} className="text-sm underline text-[#9a5d52]">Edit</a>
             <form action={duplicateProduct}><input type="hidden" name="id" value={x.id} /><button className="text-sm text-[#4a2535] hover:underline">Duplicate</button></form>

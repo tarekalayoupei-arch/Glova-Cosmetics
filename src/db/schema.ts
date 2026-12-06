@@ -25,6 +25,9 @@ export const products = pgTable("products", {
   stock: integer("stock"), // null means availability is not tracked
   badge: text("badge").notNull().default(""),
   sortOrder: integer("sort_order").notNull().default(0),
+  // Optional Arabic content from the admin. Blank means "translate automatically".
+  nameAr: text("name_ar").notNull().default(""),
+  descriptionAr: text("description_ar").notNull().default(""),
 });
 
 export const enquiries = pgTable("enquiries", {

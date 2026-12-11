@@ -11,14 +11,19 @@ export type CustomerView = { key: string; email: string; name: string; phone: st
 const STAGE_TONE: Record<LeadStage, string> = { new: "bg-[#9a5d52] text-white", contacted: "bg-[#dce8ef] text-[#1f4356]", quoted: "bg-[#f3e7c9] text-[#5b4310]", won: "bg-[#dcefe2] text-[#1d5634]", lost: "bg-[#ececec] text-[#5c5c5c]" };
 const TAG_TONE: Record<string, string> = { VIP: "bg-[#2e1520] text-[#f3e4de]", "Repeat Buyer": "bg-[#e9d9d2] text-[#2e1520]", "B2B Wholesale": "bg-[#dce8ef] text-[#1f4356]", New: "bg-[#dcefe2] text-[#1d5634]" };
 
+/** Column widths of the lead table. Fixed widths keep every control inside the table, however long the text is. */
+const LEAD_COLUMNS = ["16%", "16%", "25%", "13%", "16%", "14%"];
+
 const panel = "rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs";
 const input = "rounded-lg border border-[#dfc1b5] bg-white px-3 py-2 text-sm outline-none focus:border-[#9a5d52]";
+const action = "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium";
 
 export default function Crm({ customers, leads, currency, whatsapp, stages }: { customers: CustomerView[]; leads: LeadView[]; currency: string; whatsapp: string; stages: { id: LeadStage; label: string }[] }) {
   const [customerQuery, setCustomerQuery] = useState("");
   const [leadQuery, setLeadQuery] = useState("");
   const [stage, setStage] = useState("all");
   const [notesFor, setNotesFor] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState<number | null>(null);
 
   useEffect(() => {
     setLeadQuery(new URLSearchParams(window.location.search).get("q") ?? "");
@@ -26,6 +31,8 @@ export default function Crm({ customers, leads, currency, whatsapp, stages }: { 
 
   const money = (fils: number) => `${currency}${Math.round(fils / 100).toLocaleString("en-US")}`;
   const date = (iso: string) => (iso ? new Date(iso).toLocaleDateString("en-AE", { day: "numeric", month: "short", year: "numeric" }) : "—");
+  // The company is already shown in the first column, so it is not repeated in the message.
+  const messageOf = (lead: LeadView) => lead.message.replace(/^Company:.*\n+/m, "");
 
   const shownCustomers = useMemo(() => {
     const wanted = customerQuery.trim().toLowerCase();
@@ -60,18 +67,18 @@ export default function Crm({ customers, leads, currency, whatsapp, stages }: { 
         <div className="overflow-x-auto">
           <table className="w-full min-w-[820px] text-left text-[13px]">
             <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
-              <tr><th className="px-3 py-2 font-semibold">Customer</th><th className="px-3 py-2 font-semibold">Contact</th><th className="px-3 py-2 font-semibold">Orders</th><th className="px-3 py-2 font-semibold">Total spend</th><th className="px-3 py-2 font-semibold">Last order</th><th className="px-3 py-2 font-semibold">Segments</th></tr>
+              <tr><th className="px-3 py-2 pl-5 font-semibold">Customer</th><th className="px-3 py-2 font-semibold">Contact</th><th className="px-3 py-2 font-semibold">Orders</th><th className="px-3 py-2 font-semibold">Total spend</th><th className="px-3 py-2 font-semibold">Last order</th><th className="px-3 py-2 pr-5 font-semibold">Segments</th></tr>
             </thead>
             <tbody>
               {shownCustomers.length === 0 && <tr><td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">No customers match.</td></tr>}
               {shownCustomers.map((customer) => (
                 <tr key={customer.key} className="border-t border-[#f1e4df]">
-                  <td className="px-3 py-[var(--cell)] font-medium">{customer.name || "—"}</td>
-                  <td className="px-3 py-[var(--cell)] text-xs text-[#6b5a56]">{customer.email}<br />{customer.phone || "—"}</td>
+                  <td className="break-words px-3 py-[var(--cell)] pl-5 font-medium">{customer.name || "—"}</td>
+                  <td className="break-all px-3 py-[var(--cell)] text-xs text-[#6b5a56]">{customer.email}<br />{customer.phone || "—"}</td>
                   <td className="px-3 py-[var(--cell)] tabular-nums">{customer.orders}</td>
                   <td className="px-3 py-[var(--cell)] font-semibold tabular-nums">{money(customer.spend)}</td>
                   <td className="px-3 py-[var(--cell)] text-xs">{date(customer.lastOrder)}</td>
-                  <td className="px-3 py-[var(--cell)]"><div className="flex flex-wrap gap-1.5">{customer.tags.map((tag) => <span key={tag} className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${TAG_TONE[tag] ?? "bg-[#f1e4df]"}`}>{tag}</span>)}</div></td>
+                  <td className="px-3 py-[var(--cell)] pr-5"><div className="flex flex-wrap gap-1.5">{customer.tags.map((tag) => <span key={tag} className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${TAG_TONE[tag] ?? "bg-[#f1e4df]"}`}>{tag}</span>)}</div></td>
                 </tr>
               ))}
             </tbody>
@@ -92,48 +99,74 @@ export default function Crm({ customers, leads, currency, whatsapp, stages }: { 
           </select>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1120px] text-left text-[13px]">
+          <table className="w-full min-w-[1240px] table-fixed text-left text-[13px]">
+            <colgroup>
+              {LEAD_COLUMNS.map((width, index) => <col key={index} style={{ width }} />)}
+            </colgroup>
             <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
-              <tr><th className="px-3 py-2 font-semibold">Enquiry</th><th className="px-3 py-2 font-semibold">Contact</th><th className="px-3 py-2 font-semibold">Request</th><th className="px-3 py-2 font-semibold">Stage</th><th className="px-3 py-2 font-semibold">Notes</th><th className="px-3 py-2 font-semibold">Actions</th></tr>
+              <tr>
+                <th className="px-3 py-2 pl-5 font-semibold">Enquiry</th>
+                <th className="px-3 py-2 font-semibold">Contact</th>
+                <th className="px-3 py-2 font-semibold">Request</th>
+                <th className="px-3 py-2 font-semibold">Stage</th>
+                <th className="px-3 py-2 font-semibold">Notes</th>
+                <th className="px-3 py-2 pr-5 text-right font-semibold">Actions</th>
+              </tr>
             </thead>
             <tbody>
               {shownLeads.length === 0 && <tr><td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">No enquiries match.</td></tr>}
               {shownLeads.map((lead) => {
                 const digits = lead.phone.replace(/\D/g, "");
+                const open = expanded === lead.id;
                 const waText = `Hello ${lead.name}, this is Glova Cosmetics. Thank you for your enquiry "${lead.subject}". We will get back to you shortly.\nمرحباً ${lead.name}، معك Glova Cosmetics. شكراً لاستفسارك بخصوص "${lead.subject}". سنتواصل معك قريباً.`;
                 return (
                   <tr key={lead.id} className="border-t border-[#f1e4df] align-top">
-                    <td className="px-3 py-[var(--cell)]"><p className="font-semibold">#{lead.id} · {lead.company || lead.name}</p><p className="text-xs text-[#6b5a56]">{date(lead.createdAt)} · <span className={lead.type === "wholesale" ? "text-[#1f4356]" : undefined}>{lead.type === "wholesale" ? "B2B Wholesale" : lead.type === "product" ? "Product enquiry" : "Customer"}</span></p></td>
-                    <td className="px-3 py-[var(--cell)] text-xs"><p className="font-medium">{lead.name}</p><p className="text-[#6b5a56]">{lead.email}</p><p className="text-[#6b5a56]">{lead.phone || "—"}</p></td>
-                    <td className="max-w-sm px-3 py-[var(--cell)] text-xs leading-5"><p className="font-medium">{lead.subject}</p><p className="mt-0.5 line-clamp-3 whitespace-pre-line text-[#6b5a56]">{lead.message.replace(/^Company:.*\n+/m, "")}</p></td>
+                    <td className="break-words px-3 py-[var(--cell)] pl-5">
+                      <p className="font-semibold">#{lead.id} · {lead.company || lead.name}</p>
+                      <p className="text-xs text-[#6b5a56]">{date(lead.createdAt)} · <span className={lead.type === "wholesale" ? "text-[#1f4356]" : undefined}>{lead.type === "wholesale" ? "B2B Wholesale" : lead.type === "product" ? "Product enquiry" : "Customer"}</span></p>
+                    </td>
+                    <td className="break-all px-3 py-[var(--cell)] text-xs"><p className="break-words font-medium">{lead.name}</p><p className="text-[#6b5a56]">{lead.email}</p><p className="text-[#6b5a56]">{lead.phone || "—"}</p></td>
+                    <td className="px-3 py-[var(--cell)]">
+                      <p className="break-words font-medium">{lead.subject}</p>
+                      {/* The full message slides open below the preview; the preview itself is three lines at most. */}
+                      <div className={`grid transition-[grid-template-rows] duration-300 ease-out ${open ? "[grid-template-rows:1fr]" : "[grid-template-rows:0fr]"}`}>
+                        <p className="min-h-0 overflow-hidden whitespace-pre-line break-words text-xs leading-5 text-[#6b5a56]">{messageOf(lead)}</p>
+                      </div>
+                      {!open && <p className="mt-0.5 line-clamp-3 whitespace-pre-line break-words text-xs leading-5 text-[#6b5a56]">{messageOf(lead)}</p>}
+                      {lead.message.length > 90 && (
+                        <button type="button" onClick={() => setExpanded(open ? null : lead.id)} aria-expanded={open} className="mt-1.5 text-xs font-medium text-[#9a5d52] underline underline-offset-4 hover:text-[#2e1520]">
+                          {open ? "Show less" : "Read full message"}
+                        </button>
+                      )}
+                    </td>
                     <td className="px-3 py-[var(--cell)]">
                       <form action={setLeadStage} className="flex flex-col items-start gap-2">
                         <input type="hidden" name="id" value={lead.id} />
-                        <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${STAGE_TONE[lead.stage]}`}>{stages.find((item) => item.id === lead.stage)?.label ?? lead.stage}</span>
-                        <select name="stage" defaultValue={lead.stage} aria-label={`Stage of enquiry ${lead.id}`} className={`${input} py-1.5`}>
+                        <span className={`max-w-full rounded-full px-2.5 py-1 text-xs font-medium ${STAGE_TONE[lead.stage]}`}>{stages.find((item) => item.id === lead.stage)?.label ?? lead.stage}</span>
+                        <select name="stage" defaultValue={lead.stage} aria-label={`Stage of enquiry ${lead.id}`} className={`${input} w-full max-w-[150px] py-1.5`}>
                           {stages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
                         </select>
-                        <button className="rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white">Update</button>
+                        <button className="rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white transition hover:opacity-90">Update</button>
                       </form>
                     </td>
                     <td className="px-3 py-[var(--cell)]">
                       <button type="button" onClick={() => setNotesFor(notesFor === lead.id ? null : lead.id)} aria-expanded={notesFor === lead.id} className="text-xs text-[#9a5d52] underline underline-offset-4">Notes ({lead.notes.length})</button>
                       {notesFor === lead.id && (
-                        <div className="mt-2 w-64 space-y-2">
-                          {lead.notes.map((note, index) => <p key={index} className="rounded-lg bg-[#f7f1ee] p-2 text-xs leading-5"><span className="block text-[11px] text-[#9a5d52]">{date(note.at)}</span>{note.text}</p>)}
+                        <div className="mt-2 w-full max-w-[230px] space-y-2">
+                          {lead.notes.map((note, index) => <p key={index} className="break-words rounded-lg bg-[#f7f1ee] p-2 text-xs leading-5"><span className="block text-[11px] text-[#9a5d52]">{date(note.at)}</span>{note.text}</p>)}
                           <form action={addLeadNote} className="flex gap-2">
                             <input type="hidden" name="id" value={lead.id} />
-                            <input name="text" required maxLength={500} placeholder="e.g. quote sent, follow up Tuesday" aria-label={`New note for enquiry ${lead.id}`} className={`${input} flex-1 py-1.5`} />
+                            <input name="text" required maxLength={500} placeholder="e.g. quote sent, follow up Tuesday" aria-label={`New note for enquiry ${lead.id}`} className={`${input} min-w-0 flex-1 py-1.5`} />
                             <button className="shrink-0 rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white">Add</button>
                           </form>
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-[var(--cell)]">
-                      <div className="flex flex-wrap gap-2">
-                        {whatsapp && digits ? <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" className="rounded-full border border-[#2f6b4a] px-3 py-1.5 text-xs font-medium text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white">WhatsApp</a> : <span title="No phone number" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">WhatsApp</span>}
-                        <a href={`mailto:${lead.email}?subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} className="rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Email</a>
-                        <form action={deleteEnquiry}><input type="hidden" name="id" value={lead.id} /><button className="rounded-full px-3 py-1.5 text-xs text-[#b2453a] underline underline-offset-4">Delete</button></form>
+                    <td className="px-3 py-[var(--cell)] pr-5">
+                      <div className="flex flex-wrap justify-end gap-2">
+                        {whatsapp && digits ? <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" className={`${action} border border-[#2f6b4a] text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white`}>WhatsApp</a> : <span title="No phone number" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>WhatsApp</span>}
+                        <a href={`mailto:${lead.email}?subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} className={`${action} border border-[#9a5d52] text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white`}>Email</a>
+                        <form action={deleteEnquiry}><input type="hidden" name="id" value={lead.id} /><button className={`${action} px-2 text-[#b2453a] underline underline-offset-4`}>Delete</button></form>
                       </div>
                     </td>
                   </tr>

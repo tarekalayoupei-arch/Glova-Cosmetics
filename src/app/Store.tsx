@@ -14,6 +14,8 @@ import type { TKey } from "@/lib/i18n";
 import { categoryLabel } from "@/lib/product-details";
 import PrivacyConsent from "./PrivacyConsent";
 import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
+import { quoteOrder, shippingSettings } from "@/lib/pricing";
+import type { Promo } from "@/lib/operations";
 import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
@@ -150,7 +152,7 @@ function SectionHeading({
   );
 }
 
-export default function Store({ products, s, canOrder }: { products: Product[]; s: SiteSettings; canOrder: boolean }) {
+export default function Store({ products, s, canOrder, promos }: { products: Product[]; s: SiteSettings; canOrder: boolean; promos: Promo[] }) {
   const { t, lang } = useLang();
   /** Picks the Arabic setting when Arabic is active and the field is filled in. */
   const pick = (en: string, ar: string) => (lang === "ar" && ar.trim() ? ar : en);
@@ -174,6 +176,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const [payment, setPayment] = useState<"card" | "cod">("cod");
   const [cardNotice, setCardNotice] = useState(false);
   const [agree, setAgree] = useState(false);
+  const [promoInput, setPromoInput] = useState("");
+  const [promoCode, setPromoCode] = useState("");
+  const [promoNote, setPromoNote] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   /** Prices, Add to Bag and the shopping bag are on when the env flag or the dashboard setting is on. */
   const orderingActive = canOrder || s.enableOrdering === "true";
@@ -323,6 +328,9 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
   const lines = useMemo(() => products.filter((p) => cart[p.id] > 0).map((p) => ({ p, qty: cart[p.id] })), [cart, products]);
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
   const total = lines.reduce((sum, line) => sum + line.qty * line.p.price, 0);
+  const ship = useMemo(() => shippingSettings({ freeShippingThreshold: s.freeShippingThreshold, shippingFee: s.shippingFee }), [s.freeShippingThreshold, s.shippingFee]);
+  /** The same calculation as the order routes: promo discount, then delivery, then the total. */
+  const quote = useMemo(() => quoteOrder(lines.map(({ p, qty }) => ({ price: p.price, qty })), promos, promoCode, ship), [lines, promos, promoCode, ship]);
   const hasFilters = cat !== "All" || brandFilter !== "All" || !!query || showSaved || !!concern;
   const heroImages = [s.heroImage, s.heroImage2, s.heroImage3, s.heroImage4, s.heroImage5, s.heroImage6, s.heroImage7, s.heroImage8].filter((src) => src && !src.includes("/glova-logo"));
 
@@ -382,6 +390,23 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     window.dispatchEvent(new Event(WISHLIST_EVENT));
   }
 
+  /** Checks the typed promo code and keeps it when it is active and valid for this bag. */
+  function applyPromo() {
+    const code = promoInput.trim().toUpperCase();
+    if (!code) {
+      setPromoCode("");
+      setPromoNote("");
+      return;
+    }
+    if (quoteOrder(lines.map(({ p, qty }) => ({ price: p.price, qty })), promos, code, ship).promo) {
+      setPromoCode(code);
+      setPromoNote(tr("bag.promoApplied", { code }));
+    } else {
+      setPromoCode("");
+      setPromoNote(t("bag.promoInvalid"));
+    }
+  }
+
   /** Header search icon: open the catalogue and focus its field. */
   function focusSearch() {
     setShowSaved(false);
@@ -393,7 +418,7 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
     event.preventDefault();
     if (!orderingActive || placingOrder || !lines.length || !agree) return;
     const form = new FormData(event.currentTarget);
-    const payload = { name: form.get("name"), email: form.get("email"), address: form.get("address"), phone: form.get("phone"), items: lines.map(({ p, qty }) => ({ id: p.id, qty })) };
+    const payload = { name: form.get("name"), email: form.get("email"), address: form.get("address"), phone: form.get("phone"), promo: promoCode, items: lines.map(({ p, qty }) => ({ id: p.id, qty })) };
     setPlacingOrder(true);
     setOrderError("");
     setCardNotice(false);
@@ -689,9 +714,22 @@ export default function Store({ products, s, canOrder }: { products: Product[]; 
             </div>
             {!!lines.length && (
               <div className="border-t border-[var(--line)] pt-4">
-                <div className="mb-4 flex justify-between text-sm font-medium"><span>{t("bag.itemsTotal")}</span><span>{fmt(total)}</span></div>
+                <div className="mb-4 space-y-1.5 text-sm">
+                  {promos.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <input value={promoInput} onChange={(event) => setPromoInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); applyPromo(); } }} placeholder={t("bag.promoPlaceholder")} aria-label={t("bag.promoPlaceholder")} className="min-w-0 flex-1 rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs uppercase" />
+                      <button type="button" onClick={applyPromo} className="rounded-full border border-[var(--primary)] px-4 py-2.5 text-xs font-medium text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white">{t("bag.promoApply")}</button>
+                    </div>
+                  )}
+                  <p role="status" className="text-[11px] text-[var(--primary)]">{promoNote}</p>
+                  <div className="flex justify-between"><span>{t("bag.itemsTotal")}</span><span>{fmt(quote.subtotal)}</span></div>
+                  {quote.discount > 0 && <div className="flex justify-between text-[var(--primary)]"><span>{t("bag.discount")} · {promoCode}</span><span>−{fmt(quote.discount)}</span></div>}
+                  <div className="flex justify-between"><span>{t("bag.shipping")}</span><span className={quote.shipping ? "" : "font-medium text-[var(--primary)]"}>{quote.shipping ? fmt(quote.shipping) : t("bag.free")}</span></div>
+                  {quote.shipping > 0 && <p className="text-[11px] leading-5 text-[var(--dark)]/70">{tr("bag.freeShippingLeft", { amount: fmt(quote.freeShippingFrom - quote.subtotal + quote.discount) })}</p>}
+                  <div className="flex justify-between pt-2 text-base font-semibold"><span>{t("bag.total")}</span><span>{fmt(quote.total)}</span></div>
+                </div>
                 {checkout ? (
-                  <button type="submit" form="order-form" disabled={placingOrder} className="w-full rounded-full bg-[var(--dark)] py-3.5 text-sm text-white disabled:opacity-60">{placingOrder ? t("bag.waiting") : payByCard ? tr("bag.pay", { total: fmt(total) }) : t("bag.cod")}</button>
+                  <button type="submit" form="order-form" disabled={placingOrder} className="w-full rounded-full bg-[var(--dark)] py-3.5 text-sm text-white disabled:opacity-60">{placingOrder ? t("bag.waiting") : payByCard ? tr("bag.pay", { total: fmt(quote.total) }) : t("bag.cod")}</button>
                 ) : (
                   <button type="button" onClick={() => setCheckout(true)} className="w-full rounded-full bg-[var(--primary)] py-3.5 text-sm text-white">{t("bag.continue")}</button>
                 )}

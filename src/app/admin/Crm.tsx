@@ -1,0 +1,148 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import type { LeadStage, Note } from "@/lib/operations";
+import { addLeadNote, deleteEnquiry, setLeadStage } from "./actions";
+import ExportCsv from "./ExportCsv";
+
+export type LeadView = { id: number; name: string; email: string; phone: string; type: string; subject: string; message: string; company: string; createdAt: string; stage: LeadStage; notes: Note[] };
+export type CustomerView = { key: string; email: string; name: string; phone: string; spend: number; orders: number; lastOrder: string; tags: string[] };
+
+const STAGE_TONE: Record<LeadStage, string> = { new: "bg-[#9a5d52] text-white", contacted: "bg-[#dce8ef] text-[#1f4356]", quoted: "bg-[#f3e7c9] text-[#5b4310]", won: "bg-[#dcefe2] text-[#1d5634]", lost: "bg-[#ececec] text-[#5c5c5c]" };
+const TAG_TONE: Record<string, string> = { VIP: "bg-[#2e1520] text-[#f3e4de]", "Repeat Buyer": "bg-[#e9d9d2] text-[#2e1520]", "B2B Wholesale": "bg-[#dce8ef] text-[#1f4356]", New: "bg-[#dcefe2] text-[#1d5634]" };
+
+const panel = "rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs";
+const input = "rounded-lg border border-[#dfc1b5] bg-white px-3 py-2 text-sm outline-none focus:border-[#9a5d52]";
+
+export default function Crm({ customers, leads, currency, whatsapp, stages }: { customers: CustomerView[]; leads: LeadView[]; currency: string; whatsapp: string; stages: { id: LeadStage; label: string }[] }) {
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [leadQuery, setLeadQuery] = useState("");
+  const [stage, setStage] = useState("all");
+  const [notesFor, setNotesFor] = useState<number | null>(null);
+
+  useEffect(() => {
+    setLeadQuery(new URLSearchParams(window.location.search).get("q") ?? "");
+  }, []);
+
+  const money = (fils: number) => `${currency}${Math.round(fils / 100).toLocaleString("en-US")}`;
+  const date = (iso: string) => (iso ? new Date(iso).toLocaleDateString("en-AE", { day: "numeric", month: "short", year: "numeric" }) : "—");
+
+  const shownCustomers = useMemo(() => {
+    const wanted = customerQuery.trim().toLowerCase();
+    return customers.filter((customer) => !wanted || `${customer.name} ${customer.email} ${customer.phone} ${customer.tags.join(" ")}`.toLowerCase().includes(wanted));
+  }, [customers, customerQuery]);
+  const shownLeads = useMemo(() => {
+    const wanted = leadQuery.trim().toLowerCase();
+    return leads.filter((lead) => (stage === "all" || lead.stage === stage) && (!wanted || `${lead.name} ${lead.email} ${lead.phone} ${lead.company} ${lead.subject}`.toLowerCase().includes(wanted)));
+  }, [leads, leadQuery, stage]);
+
+  const customerCsv = [["Name", "Email", "Phone", "Orders", "Total spend (AED)", "Last order", "Segments"],
+    ...shownCustomers.map((customer) => [customer.name, customer.email, customer.phone, customer.orders, (customer.spend / 100).toFixed(2), date(customer.lastOrder), customer.tags.join("; ")])];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-serif text-4xl italic text-[#9a5d52]">CRM & Leads</h1>
+        <p className="mt-1 text-sm text-[#6b5a56]">Every customer is built automatically from their orders and enquiries.</p>
+      </div>
+
+      <section className={panel} aria-labelledby="customers-title">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f1e4df] p-4">
+          <div>
+            <h2 id="customers-title" className="font-serif text-2xl italic text-[#9a5d52]">Customer directory</h2>
+            <p className="text-xs text-[#6b5a56]">{customers.length} people · VIP = AED 2,000+ spent · Repeat Buyer = 2+ orders</p>
+          </div>
+          <ExportCsv filename="glova-customers.csv" rows={customerCsv} label="Export CSV" />
+        </div>
+        <div className="p-3">
+          <input value={customerQuery} onChange={(event) => setCustomerQuery(event.target.value)} placeholder="Search name, e-mail, phone or segment…" aria-label="Search customers" className={`${input} w-full`} />
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] text-left text-[13px]">
+            <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
+              <tr><th className="px-3 py-2 font-semibold">Customer</th><th className="px-3 py-2 font-semibold">Contact</th><th className="px-3 py-2 font-semibold">Orders</th><th className="px-3 py-2 font-semibold">Total spend</th><th className="px-3 py-2 font-semibold">Last order</th><th className="px-3 py-2 font-semibold">Segments</th></tr>
+            </thead>
+            <tbody>
+              {shownCustomers.length === 0 && <tr><td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">No customers match.</td></tr>}
+              {shownCustomers.map((customer) => (
+                <tr key={customer.key} className="border-t border-[#f1e4df]">
+                  <td className="px-3 py-[var(--cell)] font-medium">{customer.name || "—"}</td>
+                  <td className="px-3 py-[var(--cell)] text-xs text-[#6b5a56]">{customer.email}<br />{customer.phone || "—"}</td>
+                  <td className="px-3 py-[var(--cell)] tabular-nums">{customer.orders}</td>
+                  <td className="px-3 py-[var(--cell)] font-semibold tabular-nums">{money(customer.spend)}</td>
+                  <td className="px-3 py-[var(--cell)] text-xs">{date(customer.lastOrder)}</td>
+                  <td className="px-3 py-[var(--cell)]"><div className="flex flex-wrap gap-1.5">{customer.tags.map((tag) => <span key={tag} className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${TAG_TONE[tag] ?? "bg-[#f1e4df]"}`}>{tag}</span>)}</div></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className={panel} aria-labelledby="pipeline-title">
+        <div className="border-b border-[#f1e4df] p-4">
+          <h2 id="pipeline-title" className="font-serif text-2xl italic text-[#9a5d52]">B2B wholesale deal pipeline</h2>
+          <p className="text-xs text-[#6b5a56]">Move each enquiry from New Lead to Closed Won or Lost. Notes are only visible to the team.</p>
+        </div>
+        <div className="flex flex-wrap gap-2 p-3">
+          <input value={leadQuery} onChange={(event) => setLeadQuery(event.target.value)} placeholder="Search company, name, e-mail or phone…" aria-label="Search leads" className={`${input} min-w-52 flex-1`} />
+          <select value={stage} onChange={(event) => setStage(event.target.value)} aria-label="Filter by stage" className={input}>
+            <option value="all">All stages</option>
+            {stages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1120px] text-left text-[13px]">
+            <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
+              <tr><th className="px-3 py-2 font-semibold">Enquiry</th><th className="px-3 py-2 font-semibold">Contact</th><th className="px-3 py-2 font-semibold">Request</th><th className="px-3 py-2 font-semibold">Stage</th><th className="px-3 py-2 font-semibold">Notes</th><th className="px-3 py-2 font-semibold">Actions</th></tr>
+            </thead>
+            <tbody>
+              {shownLeads.length === 0 && <tr><td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">No enquiries match.</td></tr>}
+              {shownLeads.map((lead) => {
+                const digits = lead.phone.replace(/\D/g, "");
+                const waText = `Hello ${lead.name}, this is Glova Cosmetics. Thank you for your enquiry "${lead.subject}". We will get back to you shortly.\nمرحباً ${lead.name}، معك Glova Cosmetics. شكراً لاستفسارك بخصوص "${lead.subject}". سنتواصل معك قريباً.`;
+                return (
+                  <tr key={lead.id} className="border-t border-[#f1e4df] align-top">
+                    <td className="px-3 py-[var(--cell)]"><p className="font-semibold">#{lead.id} · {lead.company || lead.name}</p><p className="text-xs text-[#6b5a56]">{date(lead.createdAt)} · <span className={lead.type === "wholesale" ? "text-[#1f4356]" : undefined}>{lead.type === "wholesale" ? "B2B Wholesale" : lead.type === "product" ? "Product enquiry" : "Customer"}</span></p></td>
+                    <td className="px-3 py-[var(--cell)] text-xs"><p className="font-medium">{lead.name}</p><p className="text-[#6b5a56]">{lead.email}</p><p className="text-[#6b5a56]">{lead.phone || "—"}</p></td>
+                    <td className="max-w-sm px-3 py-[var(--cell)] text-xs leading-5"><p className="font-medium">{lead.subject}</p><p className="mt-0.5 line-clamp-3 whitespace-pre-line text-[#6b5a56]">{lead.message.replace(/^Company:.*\n+/m, "")}</p></td>
+                    <td className="px-3 py-[var(--cell)]">
+                      <form action={setLeadStage} className="flex flex-col items-start gap-2">
+                        <input type="hidden" name="id" value={lead.id} />
+                        <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${STAGE_TONE[lead.stage]}`}>{stages.find((item) => item.id === lead.stage)?.label ?? lead.stage}</span>
+                        <select name="stage" defaultValue={lead.stage} aria-label={`Stage of enquiry ${lead.id}`} className={`${input} py-1.5`}>
+                          {stages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                        </select>
+                        <button className="rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white">Update</button>
+                      </form>
+                    </td>
+                    <td className="px-3 py-[var(--cell)]">
+                      <button type="button" onClick={() => setNotesFor(notesFor === lead.id ? null : lead.id)} aria-expanded={notesFor === lead.id} className="text-xs text-[#9a5d52] underline underline-offset-4">Notes ({lead.notes.length})</button>
+                      {notesFor === lead.id && (
+                        <div className="mt-2 w-64 space-y-2">
+                          {lead.notes.map((note, index) => <p key={index} className="rounded-lg bg-[#f7f1ee] p-2 text-xs leading-5"><span className="block text-[11px] text-[#9a5d52]">{date(note.at)}</span>{note.text}</p>)}
+                          <form action={addLeadNote} className="flex gap-2">
+                            <input type="hidden" name="id" value={lead.id} />
+                            <input name="text" required maxLength={500} placeholder="e.g. quote sent, follow up Tuesday" aria-label={`New note for enquiry ${lead.id}`} className={`${input} flex-1 py-1.5`} />
+                            <button className="shrink-0 rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white">Add</button>
+                          </form>
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-[var(--cell)]">
+                      <div className="flex flex-wrap gap-2">
+                        {whatsapp && digits ? <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" className="rounded-full border border-[#2f6b4a] px-3 py-1.5 text-xs font-medium text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white">WhatsApp</a> : <span title="No phone number" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">WhatsApp</span>}
+                        <a href={`mailto:${lead.email}?subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} className="rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Email</a>
+                        <form action={deleteEnquiry}><input type="hidden" name="id" value={lead.id} /><button className="rounded-full px-3 py-1.5 text-xs text-[#b2453a] underline underline-offset-4">Delete</button></form>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

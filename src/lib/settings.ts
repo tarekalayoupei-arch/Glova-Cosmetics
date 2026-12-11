@@ -10,6 +10,9 @@ export const defaultSettings = {
   enableOrdering: "true",
   // Shows "Pay by Card / Apple Pay" in the bag. Older saved settings fall back to this value.
   enableCardPayment: "true",
+  // Delivery rules in AED, saved as text like the other admin settings.
+  freeShippingThreshold: "200",
+  shippingFee: "20",
   // Hero overlay. Each *Ar field is the Arabic version; leave it empty to fall back to English.
   heroEyebrow: "Proudly Emirati · Authentic Korean Beauty",
   heroEyebrowAr: "إماراتية بفخر · جمال كوري أصلي",

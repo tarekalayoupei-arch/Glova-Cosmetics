@@ -204,6 +204,15 @@ const en = {
   "enquiry.sendRequest": "Send Request",
   "enquiry.placeholderGeneral": "How can we help? Tell us a little about your question.",
   "footer.rights": "© 2026 Glova Cosmetics · Local company · Korean beauty",
+  "bag.discount": "Promo discount",
+  "bag.shipping": "Shipping",
+  "bag.free": "Free",
+  "bag.total": "Total",
+  "bag.promoPlaceholder": "Promo code",
+  "bag.promoApply": "Apply",
+  "bag.promoInvalid": "This code is not valid for this order.",
+  "bag.promoApplied": "Code {code} applied.",
+  "bag.freeShippingLeft": "Add {amount} more for free delivery.",
 } as const;
 
 export type TKey = keyof typeof en;
@@ -404,6 +413,15 @@ const ar: Record<TKey, string> = {
   "enquiry.sendRequest": "إرسال الطلب",
   "enquiry.placeholderGeneral": "كيف يمكننا مساعدتك؟ أخبرنا قليلاً عن استفسارك.",
   "footer.rights": "© 2026 غلوفا كوزمتكس · شركة محلية · جمال كوري",
+  "bag.discount": "خصم الكود",
+  "bag.shipping": "التوصيل",
+  "bag.free": "مجاني",
+  "bag.total": "الإجمالي",
+  "bag.promoPlaceholder": "رمز الخصم",
+  "bag.promoApply": "تطبيق",
+  "bag.promoInvalid": "هذا الرمز غير صالح لهذا الطلب.",
+  "bag.promoApplied": "تم تطبيق الرمز {code}.",
+  "bag.freeShippingLeft": "أضف {amount} أخرى للحصول على توصيل مجاني.",
 };
 
 export const translations: Record<Lang, Record<TKey, string>> = { en, ar };

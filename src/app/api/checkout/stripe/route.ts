@@ -5,8 +5,10 @@ import { orders, products } from "@/db/schema";
 import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getSettings } from "@/lib/settings";
 import { siteUrl } from "@/lib/site-url";
+import { getPromos, recordOrder, usePromo } from "@/lib/operations";
+import { quoteOrder, shippingSettings } from "@/lib/pricing";
 
-const STRIPE_SESSIONS_URL = "https://api.stripe.com/v1/checkout/sessions";
+const STRIPE_API = "https://api.stripe.com/v1";
 /** Stored in front of the delivery address until the payment is confirmed in Stripe. */
 const PENDING_MARKER = "[Card Payment - Pending]";
 
@@ -25,33 +27,22 @@ function returnUrlOrigin(req: Request): string {
   }
 }
 
-/**
- * Card / Apple Pay checkout. Creates a Stripe Checkout Session with plain fetch
- * (no Stripe package) and returns { url } for the browser to redirect to.
- */
+/** Card / Apple Pay checkout. Creates a Stripe Checkout Session with plain fetch (no Stripe package). */
 export async function POST(req: Request) {
-  // 1) Checked before anything is written, so no pending order exists without a working Stripe connection.
+  // Checked before anything is written, so no pending order exists without a working Stripe connection.
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
   if (!secretKey) {
     return NextResponse.json(
-      {
-        code: "STRIPE_NOT_CONFIGURED",
-        error: "Online card payment is being activated shortly. Please choose Cash on Delivery or WhatsApp to complete your order right now.",
-      },
+      { code: "STRIPE_NOT_CONFIGURED", error: "Online card payment is being activated shortly. Please choose Cash on Delivery or WhatsApp to complete your order right now." },
       { status: 503 },
     );
   }
   if (!(orderRequestsEnabled() || (await getSettings()).enableOrdering === "true")) {
     return NextResponse.json({ error: "Please contact Glova for pricing and availability." }, { status: 403 });
   }
-
-  // 2) Read and validate the order (same rules as /api/orders).
   let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Please send a valid order." }, { status: 400 });
-  }
+  try { body = await req.json(); }
+  catch { return NextResponse.json({ error: "Please send a valid order." }, { status: 400 }); }
   if (!isRecord(body)) return NextResponse.json({ error: "Please send a valid order." }, { status: 400 });
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
@@ -75,24 +66,26 @@ export async function POST(req: Request) {
   }
 
   try {
-    // 3) Prices and availability come from the database, never from the browser.
+    // Prices and availability come from the database, never from the browser.
     const rows = await db.select().from(products).where(inArray(products.id, [...quantities.keys()]));
     if (rows.length !== quantities.size || rows.some((p) => !p.visible || p.price < 0 || (p.stock !== null && quantities.get(p.id)! > p.stock))) {
       return NextResponse.json({ error: "A product in your bag is no longer available. Refresh the collection and try again." }, { status: 409 });
     }
     const items = rows.map((p) => ({ id: p.id, qty: quantities.get(p.id)!, name: p.name, brand: p.brand, size: p.size, price: p.price }));
-    const total = items.reduce((sum, item) => sum + item.price * item.qty, 0);
-    if (!Number.isSafeInteger(total) || total > 2147483647) {
+    // Discount, delivery fee and total are calculated here with the same rule the bag shows.
+    const quote = quoteOrder(items, await getPromos(), typeof body.promo === "string" ? body.promo : "", shippingSettings(await getSettings()));
+    if (!Number.isSafeInteger(quote.total) || quote.total > 2147483647) {
       return NextResponse.json({ error: "Please contact Glova directly for an order of this size." }, { status: 400 });
     }
 
-    // 4) Save the order first, marked as pending, so its number travels with the Stripe session.
+    // Save the order first, marked as pending, so its number travels with the Stripe session.
     const [order] = await db
       .insert(orders)
-      .values({ name, email, address: `${PENDING_MARKER} ${address} · Phone: ${phone}`, items: JSON.stringify(items), total })
+      .values({ name, email, address: `${PENDING_MARKER} ${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total })
       .returning({ id: orders.id });
+    await recordOrder(order.id, "card", quote.promo?.code ?? "");
 
-    // 5) Create the Checkout Session. Database prices are integer fils, which is Stripe's unit for AED.
+    // Create the Checkout Session. Database prices are integer fils, which is Stripe's unit for AED.
     const origin = returnUrlOrigin(req);
     const form = new URLSearchParams();
     form.set("mode", "payment");
@@ -105,21 +98,33 @@ export async function POST(req: Request) {
       form.set(`line_items[${index}][price_data][unit_amount]`, String(item.price));
       form.set(`line_items[${index}][price_data][product_data][name]`, `${item.brand} ${item.name}${item.size ? ` (${item.size})` : ""}`.slice(0, 200));
     });
+    if (quote.shipping > 0) {
+      const index = items.length;
+      form.set(`line_items[${index}][quantity]`, "1");
+      form.set(`line_items[${index}][price_data][currency]`, "aed");
+      form.set(`line_items[${index}][price_data][unit_amount]`, String(quote.shipping));
+      form.set(`line_items[${index}][price_data][product_data][name]`, "Delivery within the UAE");
+    }
     form.set("metadata[order_id]", String(order.id));
     form.set("payment_intent_data[description]", `Glova Cosmetics order #${order.id}`);
     form.set("payment_intent_data[metadata][order_id]", String(order.id));
     form.set("success_url", `${origin}/?paid=1&order=${order.id}&session_id={CHECKOUT_SESSION_ID}`);
     form.set("cancel_url", `${origin}/?canceled=1&order=${order.id}`);
 
+    const headers = { Authorization: `Bearer ${secretKey}`, "Content-Type": "application/x-www-form-urlencoded" };
     let status = 0;
     let url = "";
     try {
-      const response = await fetch(STRIPE_SESSIONS_URL, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${secretKey}`, "Content-Type": "application/x-www-form-urlencoded" },
-        body: form.toString(),
-        cache: "no-store",
-      });
+      if (quote.discount > 0 && quote.promo) {
+        // A one-use coupon for the exact discount calculated here, so Stripe charges exactly the total shown to the customer.
+        const couponForm = new URLSearchParams({ duration: "once", amount_off: String(quote.discount), currency: "aed", name: `Promo ${quote.promo.code}` });
+        const couponResponse = await fetch(`${STRIPE_API}/coupons`, { method: "POST", headers, body: couponForm.toString(), cache: "no-store" });
+        const coupon: unknown = await couponResponse.json();
+        const couponId = isRecord(coupon) && typeof coupon.id === "string" ? coupon.id : "";
+        if (!couponResponse.ok || !couponId) throw new Error("Coupon was not created");
+        form.append("discounts[0][coupon]", couponId);
+      }
+      const response = await fetch(`${STRIPE_API}/checkout/sessions`, { method: "POST", headers, body: form.toString(), cache: "no-store" });
       status = response.status;
       const session: unknown = await response.json();
       url = isRecord(session) && typeof session.url === "string" ? session.url : "";
@@ -136,7 +141,8 @@ export async function POST(req: Request) {
       console.error("Stripe Checkout session was not created (HTTP " + status + ")");
       return NextResponse.json({ error: "Your card payment could not be started. Please choose Cash on Delivery or try again shortly." }, { status: 502 });
     }
-    return NextResponse.json({ url, orderId: order.id, total }, { status: 201 });
+    await usePromo(quote.promo);
+    return NextResponse.json({ url, orderId: order.id, total: quote.total }, { status: 201 });
   } catch {
     console.error("Unable to start the card order in the database");
     return NextResponse.json({ error: "Your order could not be saved. Please try again shortly." }, { status: 500 });

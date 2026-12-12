@@ -144,7 +144,7 @@ export async function POST(req: Request) {
     }
     await usePromo(quote.promo);
     // The team is e-mailed about each new order. Nothing is sent while e-mail is not configured.
-    await notifyAdmin(`New order #${order.id} — card payment started`, [`Customer: ${name}`, `E-mail: ${email}`, `Phone: ${phone}`, `Address: ${address}`, "", ...items.map((item) => `${item.qty} × ${item.brand} ${item.name}`), "", `Total: ${(quote.total / 100).toFixed(2)} AED`, "", "Confirm the payment in Stripe before dispatching."]);
+    await notifyAdmin("order", `New order #${order.id} — card payment started`, [`Customer: ${name}`, `E-mail: ${email}`, `Phone: ${phone}`, `Address: ${address}`, "", ...items.map((item) => `${item.qty} × ${item.brand} ${item.name}`), "", `Total: ${(quote.total / 100).toFixed(2)} AED`, "", "Confirm the payment in Stripe before dispatching."]);
     return NextResponse.json({ url, orderId: order.id, total: quote.total }, { status: 201 });
   } catch {
     console.error("Unable to start the card order in the database");

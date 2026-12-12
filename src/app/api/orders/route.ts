@@ -58,7 +58,7 @@ export async function POST(req: Request) {
     await recordOrder(order.id, "cod", quote.promo?.code ?? "");
     await usePromo(quote.promo);
     // The team is e-mailed about each new order. Nothing is sent while e-mail is not configured.
-    await notifyAdmin(`New order #${order.id} — cash on delivery`, [`Customer: ${name}`, `E-mail: ${email}`, `Phone: ${phone}`, `Address: ${address}`, "", ...items.map((item) => `${item.qty} × ${item.brand} ${item.name}`), "", `Total: ${currency}${(quote.total / 100).toFixed(2)}`]);
+    await notifyAdmin("order", `New order #${order.id} — cash on delivery`, [`Customer: ${name}`, `E-mail: ${email}`, `Phone: ${phone}`, `Address: ${address}`, "", ...items.map((item) => `${item.qty} × ${item.brand} ${item.name}`), "", `Total: ${currency}${(quote.total / 100).toFixed(2)}`]);
     return NextResponse.json({ id: order.id, total: quote.total }, { status: 201 });
   } catch {
     console.error("Unable to save order in the database");

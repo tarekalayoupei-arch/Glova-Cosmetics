@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { enquiries, products } from "@/db/schema";
+import { notifyAdmin } from "@/lib/notify";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -16,7 +17,7 @@ export async function POST(req: Request) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const phone = typeof body.phone === "string" ? body.phone.trim() : "";
-  const type = typeof body.type === "string" && ["general", "product", "wholesale"].includes(body.type) ? body.type : "general";
+  const type = typeof body.type === "string" && ["general", "product", "wholesale", "brand_supply"].includes(body.type) ? body.type : "general";
   const subject = typeof body.subject === "string" ? body.subject.trim() : "";
   const message = typeof body.message === "string" ? body.message.trim() : "";
   const productId = body.productId === null || body.productId === undefined || body.productId === "" ? null : Number(body.productId);
@@ -34,6 +35,8 @@ export async function POST(req: Request) {
       if (!product) return NextResponse.json({ error: "The selected product is no longer available." }, { status: 400 });
     }
     const [enquiry] = await db.insert(enquiries).values({ name, email, phone, type, productId, subject, message }).returning({ id: enquiries.id });
+    // The team is e-mailed about each new enquiry. Nothing is sent while e-mail is not configured.
+    await notifyAdmin(`New enquiry: ${subject}`, [`From: ${name} <${email}>`, phone ? `Phone: ${phone}` : "", "", message]);
     return NextResponse.json({ id: enquiry.id }, { status: 201 });
   } catch {
     return NextResponse.json({ error: "Your enquiry could not be saved. Please try again shortly." }, { status: 500 });

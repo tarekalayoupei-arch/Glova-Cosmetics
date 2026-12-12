@@ -166,7 +166,11 @@ export default function Crm({ customers, leads, currency, stages }: { customers:
                     <td className="px-3 py-[var(--cell)] pr-5">
                       <div className="flex flex-wrap justify-end gap-2">
                         {digits ? <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Message this person on WhatsApp" className={`${action} border border-[#2f6b4a] text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white`}>WhatsApp</a> : <span title="No phone number was provided with this enquiry" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>WhatsApp</span>}
-                        <a href={`mailto:${lead.email}?subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} onClick={(event) => event.stopPropagation()} title="Send an e-mail" className={`${action} border border-[#9a5d52] text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white`}>Email</a>
+                        {lead.email.trim() ? (
+                          <a href={`https://mail.zoho.com/zm/#compose?to=${encodeURIComponent(lead.email.trim())}&subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Compose in Zoho Mail" className={`${action} border border-[#9a5d52] text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white`}>Email</a>
+                        ) : (
+                          <span title="No e-mail address was provided with this enquiry" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>Email</span>
+                        )}
                         <form action={deleteEnquiry}><input type="hidden" name="id" value={lead.id} /><button className={`${action} px-2 text-[#b2453a] underline underline-offset-4`}>Delete</button></form>
                       </div>
                     </td>

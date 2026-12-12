@@ -153,7 +153,11 @@ export default function OrdersModule({ orders, currency, statuses }: { orders: O
                     ) : (
                       <span title="No phone number was provided with this order" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">WhatsApp</span>
                     )}
-                    <a href={`mailto:${order.email}?subject=${encodeURIComponent(`Glova Cosmetics order #${order.id}`)}`} onClick={(event) => event.stopPropagation()} title="Send an e-mail to this customer" className="rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Email</a>
+                    {order.email.trim() ? (
+                      <a href={`https://mail.zoho.com/zm/#compose?to=${encodeURIComponent(order.email.trim())}&subject=${encodeURIComponent(`Glova Cosmetics order #${order.id}`)}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Compose in Zoho Mail" className="rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Email</a>
+                    ) : (
+                      <span title="No e-mail address was provided with this order" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">Email</span>
+                    )}
                     <button type="button" onClick={() => setInvoice(order)} className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs font-medium transition hover:border-[#9a5d52] hover:text-[#9a5d52]">Invoice</button>
                   </div>
                 </td>

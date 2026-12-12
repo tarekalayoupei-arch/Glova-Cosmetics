@@ -6,6 +6,7 @@ import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getSettings } from "@/lib/settings";
 import { getPromos, recordOrder, usePromo } from "@/lib/operations";
 import { quoteOrder, shippingSettings } from "@/lib/pricing";
+import { notifyAdmin } from "@/lib/notify";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -52,9 +53,12 @@ export async function POST(req: Request) {
     if (!Number.isSafeInteger(quote.total) || quote.total > 2147483647) {
       return NextResponse.json({ error: "Please contact Glova directly for an order of this size." }, { status: 400 });
     }
+    const currency = (await getSettings()).currency;
     const [order] = await db.insert(orders).values({ name, email, address: `${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total }).returning({ id: orders.id });
     await recordOrder(order.id, "cod", quote.promo?.code ?? "");
     await usePromo(quote.promo);
+    // The team is e-mailed about each new order. Nothing is sent while e-mail is not configured.
+    await notifyAdmin(`New order #${order.id} — cash on delivery`, [`Customer: ${name}`, `E-mail: ${email}`, `Phone: ${phone}`, `Address: ${address}`, "", ...items.map((item) => `${item.qty} × ${item.brand} ${item.name}`), "", `Total: ${currency}${(quote.total / 100).toFixed(2)}`]);
     return NextResponse.json({ id: order.id, total: quote.total }, { status: 201 });
   } catch {
     console.error("Unable to save order in the database");

@@ -13,6 +13,7 @@ import { NAV_TARGETS } from "@/lib/i18n";
 import type { TKey } from "@/lib/i18n";
 import { categoryLabel } from "@/lib/product-details";
 import PrivacyConsent from "./PrivacyConsent";
+import { brandsFor, defaultBrandLogo } from "@/lib/brands-config";
 import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
 import { quoteOrder, shippingSettings } from "@/lib/pricing";
 import type { Promo } from "@/lib/operations";
@@ -34,51 +35,9 @@ const normalizeBrand = (value: string) => {
   return key === "bohbioheal" ? "biohealboh" : key;
 };
 
-// Filenames are intentionally explicit: not every brand name maps to its filename by slugging.
-const BRAND_LOGOS: Record<string, string> = {
-  "9wishes": "9wishes.png",
-  abib: "abib.png",
-  anua: "anua.png",
-  aplb: "aplb.png",
-  aprilskin: "aprilskin.png",
-  arencia: "arencia.png",
-  aromatica: "aromatica.png",
-  axisy: "axisy.png",
-  beautyofjoseon: "beautyofjoseon.png",
-  betheskin: "betheskin.png",
-  biodance: "biodance.png",
-  biohealboh: "biohealboh.png",
-  bringgreen: "bringgreen.png",
-  bywishtrend: "bywishtrend.png",
-  celimax: "celimax.png",
-  commonlabs: "commonlabs.png",
-  cosnori: "cosnori.png",
-  cosrx: "cosrx.png",
-  dralthea: "dralthea.png",
-  drceuracle: "drceuracle.png",
-  drmelaxin: "drmelaxin.png",
-  drrejuall: "drrejuall.png",
-  elizavecca: "elizavecca.png",
-  epii: "epii.png",
-  eqqualberry: "eqqualberry.png",
-  heimish: "heimish.png",
-  jumiso: "jumiso.png",
-  ksecret: "ksecret.png",
-  marymay: "marymay.png",
-  medicube: "medicube.png",
-  missha: "missha.png",
-  secretkey: "secretkey.png",
-  skin1004: "skin1004.png",
-  somebymi: "somebymi.png",
-  tirtir: "tirtir.png",
-  tocobo: "tocobo.png",
-  vtcosmetics: "vtcosmetics.png",
-};
-
-function BrandLogo({ brand }: { brand: string }) {
-  const key = normalizeBrand(brand);
-  const filename = Object.prototype.hasOwnProperty.call(BRAND_LOGOS, key) ? BRAND_LOGOS[key] : undefined;
-  const src = filename ? `/images/brands/${filename}` : "";
+function BrandLogo({ brand, logo }: { brand: string; logo?: string }) {
+  // A logo uploaded in the admin comes first; otherwise the logo that ships with the site is used.
+  const src = logo?.trim() || defaultBrandLogo(brand);
   const imageRef = useRef<HTMLImageElement>(null);
   const [loadedSrc, setLoadedSrc] = useState("");
   const [failedSrc, setFailedSrc] = useState("");
@@ -291,7 +250,9 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
   }, []);
 
   const cats = ["All", ...new Set(products.map((p) => p.category))];
-  const carryBrands = useMemo(() => s.brandsList.split(",").map((b) => b.trim()).filter(Boolean), [s.brandsList]);
+  // Brands and their order come from the Brands Manager in the admin.
+  const brandItems = useMemo(() => brandsFor(s), [s.brandsConfig, s.brandsList]);
+  const carryBrands = useMemo(() => brandItems.map((item) => item.name), [brandItems]);
   const brandOptions = useMemo(() => {
     const all = new Map<string, string>();
     for (const brand of [...carryBrands, ...products.map((p) => p.brand)]) {
@@ -609,15 +570,15 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <SectionHeading title={pick(s.brandsTitle, t("brands.title"))} eyebrow={t("brands.eyebrow")}><p className="max-w-xs text-xs font-light leading-6 text-[var(--dark)]/70">{t("brands.text")}</p></SectionHeading>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
-              {carryBrands.map((brand) => (
+              {brandItems.map((item) => (
                 <button
                   type="button"
-                  key={brand}
-                  onClick={() => selectBrand(brand)}
-                  aria-label={tr("brands.view", { brand })}
+                  key={item.name}
+                  onClick={() => selectBrand(item.name)}
+                  aria-label={tr("brands.view", { brand: item.name })}
                   className="flex h-24 w-full items-center justify-center rounded-xl border border-transparent bg-white p-3 text-center text-[var(--dark)] transition hover:border-[var(--primary)] hover:text-[var(--primary)] sm:h-28"
                 >
-                  <BrandLogo brand={brand} />
+                  <BrandLogo brand={item.name} logo={item.logo} />
                 </button>
               ))}
             </div>

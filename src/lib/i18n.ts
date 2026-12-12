@@ -213,6 +213,17 @@ const en = {
   "bag.promoInvalid": "This code is not valid for this order.",
   "bag.promoApplied": "Code {code} applied.",
   "bag.freeShippingLeft": "Add {amount} more for free delivery.",
+  "partner.buyers.eyebrow": "Wholesale buyers — UAE & GCC",
+  "partner.buyers.title": "Buy wholesale from ready stock in Dubai",
+  "partner.buyers.text": "For pharmacies, salons, clinics, retailers and online stores. Authentic Korean skincare, shipped from our own Dubai warehouse.",
+  "partner.buyers.placeholder": "Which products and quantities do you need, and where do you sell?",
+  "partner.businessType": "Business type",
+  "partner.suppliers.eyebrow": "Korean brands & manufacturers",
+  "partner.suppliers.title": "Bring your brand to the UAE",
+  "partner.suppliers.text": "A separate track for Korean factories and brands looking for a distribution partner in the UAE.",
+  "partner.brandCompany": "Brand / company name",
+  "partner.catalogLink": "Catalog or website link",
+  "partner.suppliers.placeholder": "Tell us about your brand, your product range and your export experience.",
 } as const;
 
 export type TKey = keyof typeof en;
@@ -422,6 +433,17 @@ const ar: Record<TKey, string> = {
   "bag.promoInvalid": "هذا الرمز غير صالح لهذا الطلب.",
   "bag.promoApplied": "تم تطبيق الرمز {code}.",
   "bag.freeShippingLeft": "أضف {amount} أخرى للحصول على توصيل مجاني.",
+  "partner.buyers.eyebrow": "المشترون بالجملة — الإمارات والخليج",
+  "partner.buyers.title": "اشترِ بالجملة من المخزون الجاهز في دبي",
+  "partner.buyers.text": "للصيدليات والصالونات والعيادات وتجار التجزئة والمتاجر الإلكترونية. عناية كورية أصلية تُشحن من مستودعنا في دبي.",
+  "partner.buyers.placeholder": "ما المنتجات والكميات التي تحتاجها؟ وأين تبيع؟",
+  "partner.businessType": "نوع النشاط",
+  "partner.suppliers.eyebrow": "العلامات والمصانع الكورية",
+  "partner.suppliers.title": "أدخل علامتك التجارية إلى الإمارات",
+  "partner.suppliers.text": "مسار مستقل للمصانع والعلامات الكورية الباحثة عن شريك توزيع في الإمارات.",
+  "partner.brandCompany": "اسم العلامة / الشركة",
+  "partner.catalogLink": "رابط الكتالوج أو الموقع",
+  "partner.suppliers.placeholder": "أخبرنا عن علامتك التجارية ومنتجاتك وخبرتك في التصدير.",
 };
 
 export const translations: Record<Lang, Record<TKey, string>> = { en, ar };

@@ -1,6 +1,7 @@
 import { and, desc, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { products, settings } from "@/db/schema";
+import { galleryFor, getGalleries } from "@/lib/operations";
 
 const seed = [
   // Page 5 — Serums & Ampoules
@@ -114,9 +115,9 @@ async function loadArabic(): Promise<Record<number, ArabicFields>> {
   }
 }
 
-async function withArabic<T extends { id: number }>(rows: T[]): Promise<(T & ArabicFields)[]> {
-  const arabic = await loadArabic();
-  return rows.map((row) => ({ ...row, nameAr: arabic[row.id]?.nameAr ?? "", descriptionAr: arabic[row.id]?.descriptionAr ?? "" }));
+async function withArabic<T extends { id: number; image: string }>(rows: T[]): Promise<(T & ArabicFields & { gallery: string[] })[]> {
+  const [arabic, galleries] = await Promise.all([loadArabic(), getGalleries()]);
+  return rows.map((row) => ({ ...row, nameAr: arabic[row.id]?.nameAr ?? "", descriptionAr: arabic[row.id]?.descriptionAr ?? "", gallery: galleryFor(row, galleries) }));
 }
 
 /** Arabic fields from the admin form. Empty until their columns exist, so saving a product never fails. */

@@ -138,8 +138,10 @@ export const digitsOf = (value: string) => value.replace(/\D/g, "");
 /** Company of a wholesale enquiry, taken from the message ("Company: …") or the subject. */
 export function companyOf(row: EnquiryRow): string {
   const fromMessage = /^Company:\s*(.+)$/m.exec(row.message)?.[1];
+  // Subjects start with a track tag such as "[Wholesale Buyer] Lina Beauty".
+  const fromTag = /^\[[^\]]+\]\s*(.+)$/.exec(row.subject)?.[1];
   const fromSubject = /-\s*(.+)$/.exec(row.subject)?.[1];
-  return (fromMessage ?? fromSubject ?? "").trim();
+  return (fromTag ?? fromMessage ?? fromSubject ?? "").trim();
 }
 
 export type Customer = { key: string; email: string; name: string; phone: string; spend: number; orders: number; lastOrder: string; tags: string[] };
@@ -212,3 +214,50 @@ export function dashboard(
   };
 }
 export type Dashboard = ReturnType<typeof dashboard>;
+
+/* ------------------------------------------------------ subscribers and product galleries */
+
+const SUBSCRIBER_META_ROW = 7;
+const GALLERY_ROW = 8;
+
+export type SubscriberStatus = "active" | "paused" | "unsubscribed";
+export type SubscriberMeta = { status: SubscriberStatus; tags: string; notes: string };
+export const SUBSCRIBER_STATUSES: { id: SubscriberStatus; label: string }[] = [
+  { id: "active", label: "Active" },
+  { id: "paused", label: "Paused" },
+  { id: "unsubscribed", label: "Unsubscribed" },
+];
+const SUBSCRIBER_STATUS_IDS: readonly string[] = SUBSCRIBER_STATUSES.map((item) => item.id);
+
+/** A subscriber's status, tags and note. Subscribers without a saved entry count as active. */
+export function subscriberMeta(meta: Record<string, SubscriberMeta>, id: number): SubscriberMeta {
+  const saved = meta[id];
+  const status = saved?.status;
+  return { status: status && SUBSCRIBER_STATUS_IDS.includes(status) ? status : "active", tags: saved?.tags ?? "", notes: saved?.notes ?? "" };
+}
+
+export async function getSubscriberMeta(): Promise<Record<string, SubscriberMeta>> {
+  const row = await readRow<{ subscribers: Record<string, SubscriberMeta> }>(SUBSCRIBER_META_ROW, { subscribers: {} });
+  return row.subscribers && typeof row.subscribers === "object" ? row.subscribers : {};
+}
+export async function saveSubscriberMeta(map: Record<string, SubscriberMeta>) {
+  await writeRow(SUBSCRIBER_META_ROW, { subscribers: map });
+}
+
+/** Extra product photos, keyed by product id. The first photo is the product's main image. */
+export type Galleries = Record<string, string[]>;
+
+export async function getGalleries(): Promise<Galleries> {
+  const row = await readRow<{ galleries: Galleries }>(GALLERY_ROW, { galleries: {} });
+  return row.galleries && typeof row.galleries === "object" ? row.galleries : {};
+}
+export async function saveGalleries(galleries: Galleries) {
+  await writeRow(GALLERY_ROW, { galleries });
+}
+
+/** The photos of a product in order: its main image first, then the saved gallery photos. */
+export function galleryFor(product: { id: number; image: string }, galleries: Galleries): string[] {
+  const saved = galleries[product.id];
+  const extra: string[] = Array.isArray(saved) ? saved.filter((src) => typeof src === "string" && !!src) : [];
+  return [product.image, ...extra.filter((src) => src !== product.image)];
+}

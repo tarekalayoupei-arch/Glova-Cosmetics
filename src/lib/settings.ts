@@ -15,6 +15,13 @@ export const defaultSettings = {
   shippingFee: "20",
   // Brands arranged in the admin: JSON list of { name, logo, active }. Empty until the Brands Manager is saved.
   brandsConfig: "",
+  // E-mail alerts. An empty recipient means "use the contact e-mail".
+  emailAlertsEnabled: "true",
+  alertRecipientEmail: "",
+  alertOnNewOrder: "true",
+  alertOnWholesale: "true",
+  alertOnBrandSupply: "true",
+  alertOnContact: "true",
   // Hero overlay. Each *Ar field is the Arabic version; leave it empty to fall back to English.
   heroEyebrow: "Proudly Emirati · Authentic Korean Beauty",
   heroEyebrowAr: "إماراتية بفخر · جمال كوري أصلي",

@@ -14,7 +14,7 @@ export type Promo = { code: string; type: "percent" | "fixed"; value: number; mi
 export type OrderStatus = "new" | "confirmed" | "packing" | "out" | "delivered" | "cancelled";
 export type LeadStage = "new" | "contacted" | "quoted" | "won" | "lost";
 export type Note = { text: string; at: string };
-export type OrderMeta = { status: OrderStatus; payment: "card" | "cod"; promo: string; notes: Note[] };
+export type OrderMeta = { status: OrderStatus; payment: "card" | "cod"; promo: string; notes: Note[]; courier?: string; awb?: string };
 export type LeadMeta = { stage: LeadStage; notes: Note[] };
 export type OrderLine = { id: number; qty: number; name: string; brand: string; size: string; price: number };
 export type OrderRow = typeof orders.$inferSelect;
@@ -188,7 +188,8 @@ export function dashboard(
   orderMeta: Record<string, OrderMeta>,
   catalog: { id: number; name: string; stock: number | null; visible: boolean }[],
   enquiryRows: EnquiryRow[],
-  leadMeta: Record<string, LeadMeta>
+  leadMeta: Record<string, LeadMeta>,
+  economics: Record<string, ProductEconomics> = {}
 ) {
   const active = orderRows.filter((row) => orderStatus(row, orderMeta) !== "cancelled");
   const revenue = active.reduce((sum, row) => sum + row.total, 0);
@@ -196,8 +197,10 @@ export function dashboard(
   const sold = new Map<number, number>();
   for (const row of active) for (const line of orderLines(row)) sold.set(line.id, (sold.get(line.id) ?? 0) + line.qty);
   const card = active.filter((row) => orderPayment(row, orderMeta) === "card").length;
+  const netProfit = active.reduce((total, row) => total + orderProfit(orderLines(row), economics), 0);
   return {
     revenue,
+    netProfit,
     aov: active.length ? Math.round(revenue / active.length) : 0,
     fulfillment: active.length ? Math.round((delivered / active.length) * 100) : 0,
     skus: catalog.filter((item) => item.visible).length,
@@ -260,4 +263,30 @@ export function galleryFor(product: { id: number; image: string }, galleries: Ga
   const saved = galleries[product.id];
   const extra: string[] = Array.isArray(saved) ? saved.filter((src) => typeof src === "string" && !!src) : [];
   return [product.image, ...extra.filter((src) => src !== product.image)];
+}
+
+
+/* ------------------------------------------------------ product economics and audit */
+const ECONOMICS_ROW = 30;
+const AUDIT_ROW = 31;
+export type ProductEconomics = { costPrice?: number | null; wholesalePrice?: number | null; wholesaleMoq?: number | null };
+export type AuditEntry = { id: string; actor: string; action: string; detail: string; at: string };
+export async function getProductEconomics(): Promise<Record<string, ProductEconomics>> {
+  const row = await readRow<{ products: Record<string, ProductEconomics> }>(ECONOMICS_ROW, { products: {} });
+  return row.products && typeof row.products === "object" ? row.products : {};
+}
+export async function saveProductEconomics(map: Record<string, ProductEconomics>) { await writeRow(ECONOMICS_ROW, { products: map }); }
+export function orderProfit(lines: OrderLine[], economics: Record<string, ProductEconomics>) {
+  return lines.reduce((sum, line) => sum + (line.price - (economics[line.id]?.costPrice ?? 0)) * line.qty, 0);
+}
+export async function getAuditLog(): Promise<AuditEntry[]> {
+  const row = await readRow<{ entries: AuditEntry[] }>(AUDIT_ROW, { entries: [] });
+  return Array.isArray(row.entries) ? row.entries.slice(0, 50) : [];
+}
+export async function recordAudit(actor: string, action: string, detail: string) {
+  try {
+    const entries = await getAuditLog();
+    entries.unshift({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, actor, action, detail: detail.slice(0, 300), at: new Date().toISOString() });
+    await writeRow(AUDIT_ROW, { entries: entries.slice(0, 50) });
+  } catch { /* Auditing never blocks the operation. */ }
 }

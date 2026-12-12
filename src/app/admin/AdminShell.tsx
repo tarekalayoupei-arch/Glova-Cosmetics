@@ -20,24 +20,16 @@ const NAV: { id: Tab; label: string; icon: string }[] = [
 const BADGE: Record<SearchItem["type"], string> = { Order: "bg-[#9a5d52]", Product: "bg-[#5b6b7a]", Customer: "bg-[#2f6b4a]", Lead: "bg-[#8a6d1f]" };
 
 export default function AdminShell({ brandName, tab, badges, index, children }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode }) {
-  const [dense, setDense] = useState(false);
   const [open, setOpen] = useState(false);
   const [term, setTerm] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Table density is a personal preference, remembered in this browser.
-  useEffect(() => {
-    try {
-      setDense(localStorage.getItem("glova_density") === "compact");
-    } catch {
-      /* Storage may be unavailable. */
-    }
-  }, []);
+  // Ctrl+F (Cmd+F on a Mac) or "/" opens the global search instead of the browser's find bar.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing = !!target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
         setOpen((value) => !value);
       } else if (event.key === "/" && !typing) {
@@ -51,11 +43,10 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   useEffect(() => {
-    if (open) {
-      setTerm("");
-      const frame = requestAnimationFrame(() => inputRef.current?.focus());
-      return () => cancelAnimationFrame(frame);
-    }
+    if (!open) return;
+    setTerm("");
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
   }, [open]);
 
   const results = useMemo(() => {
@@ -67,7 +58,7 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
   const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: badges.stock };
 
   return (
-    <div className="min-h-screen bg-[#f7f1ee] text-[#2e1520] lg:grid lg:grid-cols-[256px_minmax(0,1fr)]" data-density={dense ? "compact" : "comfortable"} style={{ "--cell": dense ? "0.4rem" : "0.8rem" } as CSSProperties}>
+    <div className="min-h-screen bg-[#f7f1ee] text-[#2e1520] lg:grid lg:grid-cols-[256px_minmax(0,1fr)]" style={{ "--cell": "0.8rem" } as CSSProperties}>
       <aside className="bg-[#2e1520] text-[#f1e2dc] lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col">
         <div className="hidden px-5 pb-2 pt-6 lg:block">
           <p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-[#c9a19a]">Glova Control Center</p>
@@ -78,15 +69,8 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
             const active = tab === item.id;
             const count = counters[item.id];
             return (
-              <a
-                key={item.id}
-                href={`/admin?tab=${item.id}`}
-                aria-current={active ? "page" : undefined}
-                className={`flex shrink-0 items-center gap-3 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm transition lg:justify-start ${active ? "bg-[#9a5d52] font-medium text-white" : "text-[#e6d3cc] hover:bg-white/10 hover:text-white"}`}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d={item.icon} />
-                </svg>
+              <a key={item.id} href={`/admin?tab=${item.id}`} aria-current={active ? "page" : undefined} className={`flex shrink-0 items-center gap-3 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm transition lg:justify-start ${active ? "bg-[#9a5d52] font-medium text-white" : "text-[#e6d3cc] hover:bg-white/10 hover:text-white"}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={item.icon} /></svg>
                 <span className="flex-1">{item.label}</span>
                 {!!count && <span className="rounded-full bg-[#e3b3a8] px-2 py-0.5 text-[11px] font-semibold leading-4 text-[#2e1520]">{count}</span>}
               </a>
@@ -94,30 +78,8 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
           })}
         </nav>
         <div className="mt-auto hidden items-center justify-between gap-2 px-5 pb-5 pt-3 text-xs lg:flex">
-          <div className="flex rounded-full border border-white/20 p-0.5" role="group" aria-label="Table density">
-            {(["comfortable", "compact"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => {
-                  setDense(mode === "compact");
-                  try {
-                    localStorage.setItem("glova_density", mode);
-                  } catch {
-                    /* Storage may be unavailable. */
-                  }
-                }}
-                aria-pressed={dense === (mode === "compact")}
-                className={`rounded-full px-3 py-1.5 transition ${dense === (mode === "compact") ? "bg-[#9a5d52] text-white" : "text-[#e6d3cc] hover:text-white"}`}
-              >
-                {mode === "compact" ? "Compact ERP" : "Comfortable"}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-3">
-            <a href="/" target="_blank" rel="noreferrer" className="text-[#dfc1b5] underline underline-offset-4">View site ↗</a>
-            <form action={logout}><button className="text-[#dfc1b5] underline underline-offset-4">Logout</button></form>
-          </div>
+          <a href="/" target="_blank" rel="noreferrer" className="text-[#dfc1b5] underline underline-offset-4">View site ↗</a>
+          <form action={logout}><button className="text-[#dfc1b5] underline underline-offset-4">Logout</button></form>
         </div>
       </aside>
 
@@ -126,13 +88,9 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
           <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-3 rounded-full border border-[#dfc1b5] bg-white px-4 py-2.5 text-start text-sm text-[#6b5a56] transition hover:border-[#9a5d52] lg:max-w-xl">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.8-3.8" /></svg>
             <span className="truncate">Search orders, products, customers, leads…</span>
-            <kbd className="ms-auto hidden rounded border border-[#dfc1b5] px-1.5 text-[11px] text-[#9a5d52] sm:block">Ctrl K</kbd>
+            <kbd className="ms-auto hidden rounded border border-[#dfc1b5] px-1.5 text-[11px] text-[#9a5d52] sm:block">Ctrl F</kbd>
           </button>
           <div className="flex items-center gap-3 text-sm">
-            <div className="flex rounded-full border border-[#dfc1b5] bg-white p-0.5 lg:hidden" role="group" aria-label="Table density">
-              <button type="button" onClick={() => setDense(false)} aria-pressed={!dense} className={`rounded-full px-3 py-1.5 text-xs ${!dense ? "bg-[#2e1520] text-white" : ""}`}>Comfortable</button>
-              <button type="button" onClick={() => setDense(true)} aria-pressed={dense} className={`rounded-full px-3 py-1.5 text-xs ${dense ? "bg-[#2e1520] text-white" : ""}`}>Compact</button>
-            </div>
             <a href="/" target="_blank" rel="noreferrer" className="hidden text-[#9a5d52] underline underline-offset-4 lg:inline">View site ↗</a>
             <a href="/admin?tab=settings" className="text-[#9a5d52] underline underline-offset-4 lg:hidden">Settings</a>
             <form action={logout} className="lg:hidden"><button className="text-[#9a5d52] underline underline-offset-4">Logout</button></form>
@@ -147,16 +105,7 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
           <div role="dialog" aria-modal="true" aria-label="Global search" className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="flex items-center gap-3 border-b border-[#dfc1b5]/60 px-4 py-3">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.8-3.8" /></svg>
-              <input
-                ref={inputRef}
-                value={term}
-                onChange={(event) => setTerm(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && results[0]) window.location.assign(results[0].href);
-                }}
-                placeholder="Search by order #, name, e-mail, phone, product or company…"
-                className="min-w-0 flex-1 bg-transparent text-sm outline-none"
-              />
+              <input ref={inputRef} value={term} onChange={(event) => setTerm(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && results[0]) window.location.assign(results[0].href); }} placeholder="Search by order #, name, e-mail, phone, product or company…" className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
               <button type="button" onClick={() => setOpen(false)} aria-label="Close search" className="h-8 w-8 rounded-full border border-[#dfc1b5] text-lg leading-none">×</button>
             </div>
             <ul className="max-h-[60vh] overflow-y-auto p-2">

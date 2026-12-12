@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { SiteSettings } from "@/lib/settings";
 import ImageInput from "./ImageInput";
 import { updatePolicies, updateSettings } from "./actions";
+import BrandsManager from "./BrandsManager";
 
 type FieldType = "color" | "area" | "areaAr" | "image";
 const GROUPS: { id: string; title: string; text: string; fields: [keyof SiteSettings, string, FieldType?][] }[] = [
@@ -23,7 +24,7 @@ const GROUPS: { id: string; title: string; text: string; fields: [keyof SiteSett
   { id: "highlights", title: "4 key highlights", text: "The four cards next to the About text.", fields: [
     ["feature1Icon", "Card 1 icon (custom icon, optional)"], ["feature1Title", "Card 1 title"], ["feature1Text", "Card 1 text"], ["feature2Icon", "Card 2 icon (custom icon, optional)"], ["feature2Title", "Card 2 title"], ["feature2Text", "Card 2 text"], ["feature3Icon", "Card 3 icon (custom icon, optional)"], ["feature3Title", "Card 3 title"], ["feature3Text", "Card 3 text"], ["feature4Icon", "Card 4 icon (custom icon, optional)"], ["feature4Title", "Card 4 title"], ["feature4Text", "Card 4 text"],
   ] },
-  { id: "brands", title: "Brands we carry", text: "The brand strip on the home page.", fields: [["brandsTitle", "Brands section title"], ["brandsList", "Comma-separated brand names", "area"]] },
+  { id: "brands", title: "Brands we carry", text: "The brand strip on the home page. Arrange the brands with the manager below.", fields: [["brandsTitle", "Brands section title"]] },
   { id: "contact", title: "Marketplaces, partner & contact", text: "Office details, social links and the newsletter box.", fields: [
     ["findUsTitle", "Where to Find Us title"], ["amazonUrl", "Amazon.ae store URL"], ["carrefourUrl", "Carrefour UAE URL"], ["partnerTitle", "Partner section title"], ["partnerText", "Partner text", "area"], ["contactName", "Contact person / office name"], ["contactEmail", "Contact email"], ["contactPhone", "Phone (as displayed)"], ["contactAddress", "Dubai office address (English)"], ["contactAddressAr", "Dubai office address (Arabic)", "areaAr"], ["whatsapp", "WhatsApp number — digits only, with country code (e.g. 971569032939)"], ["instagram", "Instagram URL (icon shows in footer when set)"], ["tiktok", "TikTok URL (icon shows in footer when set)"], ["newsletterTitle", "Newsletter title (English)"], ["newsletterTitleAr", "Newsletter title (Arabic)"], ["newsletterText", "Newsletter subtitle (English)", "area"], ["newsletterTextAr", "Newsletter subtitle (Arabic)", "area"],
   ] },
@@ -98,6 +99,7 @@ export default function SettingsModule({ s }: { s: SiteSettings }) {
                   )}
                 </label>
               ))}
+              {group.id === "brands" && <BrandsManager value={s.brandsConfig} fallbackList={s.brandsList} />}
               {group.id === "brand" && (
                 <div className="md:col-span-3">
                   <p className="text-xs uppercase tracking-wider text-[#4a2535]">Announcement bar presets</p>

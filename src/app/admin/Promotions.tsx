@@ -35,7 +35,7 @@ export default function Promotions({ promos, currency }: { promos: Promo[]; curr
                   <td className="px-3 py-[var(--cell)]">
                     <form action={togglePromo}>
                       <input type="hidden" name="code" value={promo.code} />
-                      <button className={`rounded-full px-3 py-1 text-xs font-medium transition ${promo.active ? "bg-[#dcefe2] text-[#1d5634] hover:bg-[#f6dcd8] hover:text-[#8a2f25]" : "bg-[#ececec] text-[#5c5c5c] hover:bg-[#dcefe2] hover:text-[#1d5634]"}`}>{promo.active ? "Active" : "Inactive"}</button>
+                      <button className={`rounded-full px-3 py-1 text-xs font-medium transition ${promo.active ? "bg-[#dcefe2] text-[#1d5634] hover:bg-[#f6dcd8] hover:text-[#8a2f25]" : "bg-[#ececec] text-[#5c5c5c] hover:bg-[#dcefe2] hover:text-[#1d5634]"}`}>{promo.active ? "Active" : "Paused"}</button>
                     </form>
                   </td>
                   <td className="px-3 py-[var(--cell)]"><form action={deletePromo}><input type="hidden" name="code" value={promo.code} /><button className="text-xs text-[#b2453a] underline underline-offset-4">Delete</button></form></td>

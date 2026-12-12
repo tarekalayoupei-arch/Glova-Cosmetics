@@ -5,7 +5,7 @@ import { enquiries, orders, subscribers } from "@/db/schema";
 import { getAllProducts } from "@/lib/products";
 import { getSettings } from "@/lib/settings";
 import { isAdmin, isAdminConfigured } from "@/lib/admin-auth";
-import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, leadStage, orderLines, orderPayment, orderStatus, phoneOf } from "@/lib/operations";
+import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES } from "@/lib/operations";
 import { deleteProduct, duplicateProduct, login, saveProduct } from "./actions";
 import AdminShell from "./AdminShell";
 import type { SearchItem } from "./AdminShell";
@@ -20,6 +20,8 @@ import ProductsManager from "./ProductsManager";
 import type { ProductRow } from "./ProductsManager";
 import Promotions from "./Promotions";
 import SettingsModule from "./SettingsModule";
+import SubscribersManager from "./SubscribersManager";
+import ProductGallery from "./ProductGallery";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Glova Admin", robots: { index: false, follow: false } };
@@ -53,7 +55,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const requested = params.tab ?? "overview";
   const tab = requested === "policies" ? "settings" : requested === "enquiries" ? "crm" : TABS.includes(requested) ? requested : "overview";
   const editId = params.edit ? Number(params.edit) : undefined;
-  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta] = await Promise.all([
+  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta] = await Promise.all([
     getSettings(),
     getAllProducts(),
     db.select().from(orders).orderBy(desc(orders.createdAt)),
@@ -62,6 +64,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
     getPromos(),
     getOrderMeta(),
     getLeadMeta(),
+    getSubscriberMeta(),
   ]);
 
   const stats = dashboard(orderRows, orderMeta, productList, enquiryRows, leadMeta);
@@ -93,16 +96,11 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
       {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} whatsapp={s.whatsapp} stages={LEAD_STAGES} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div><h1 className="font-serif text-4xl italic text-[#9a5d52]">Subscribers</h1><p className="mt-1 text-sm text-[#6b5a56]">{subscriberRows.length} people in the Glova Club.</p></div>
-            <ExportCsv filename="glova-subscribers.csv" rows={[["Email", "Joined"], ...subscriberRows.map((row) => [row.email, row.createdAt.toISOString().slice(0, 10)])]} label="Export CSV" />
-          </div>
-          <ul className="divide-y divide-[#f1e4df] rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs">
-            {subscriberRows.length === 0 && <li className="p-8 text-center text-sm text-[#6b5a56]">No subscribers yet</li>}
-            {subscriberRows.map((row) => <li key={row.id} className="flex justify-between gap-3 px-4 py-[var(--cell)] text-sm"><span>{row.email}</span><span className="text-xs text-[#6b5a56]">{row.createdAt.toLocaleDateString("en-AE")}</span></li>)}
-          </ul>
-        </div>
+        <SubscribersManager
+          subscribers={subscriberRows.map((row) => ({ id: row.id, email: row.email, joined: row.createdAt.toISOString().slice(0, 10) }))}
+          meta={subscriberMeta}
+          statuses={SUBSCRIBER_STATUSES}
+        />
       )}
       {tab === "products" && (
         <div className="space-y-5">
@@ -132,6 +130,11 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
               </div>
               <ImageInput name="image" label="Product photo URL" defaultValue={editing?.image ?? ""} placeholder="Image URL or upload" required />
               <ImageInput name="lifestyleImage" label="Lifestyle photo (woman using the product)" defaultValue={editing?.lifestyleImage ?? ""} placeholder="Lifestyle photo URL or upload (optional)" />
+              {editing ? (
+                <ProductGallery key={editing.id} productId={editing.id} images={editing.gallery} />
+              ) : (
+                <p className="text-xs text-[#6b5a56] md:col-span-2 xl:col-span-3">Save the new product first. You can then add more photos to its gallery.</p>
+              )}
               <div className="flex flex-wrap items-center gap-2 md:col-span-2 xl:col-span-3">
                 <button className="rounded-full bg-[#2e1520] px-6 py-2.5 text-sm font-medium text-white">{editing ? "Update product" : "Add product"}</button>
                 {editing && <a href="/admin?tab=products" className="rounded-full border border-[#dfc1b5] px-5 py-2.5 text-sm">Cancel</a>}

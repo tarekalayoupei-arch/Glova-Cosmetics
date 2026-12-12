@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { LeadStage, Note } from "@/lib/operations";
 import { addLeadNote, deleteEnquiry, setLeadStage } from "./actions";
 import ExportCsv from "./ExportCsv";
+import { whatsappNumber } from "@/lib/phone";
 
 export type LeadView = { id: number; name: string; email: string; phone: string; type: string; subject: string; message: string; company: string; createdAt: string; stage: LeadStage; notes: Note[] };
 export type CustomerView = { key: string; email: string; name: string; phone: string; spend: number; orders: number; lastOrder: string; tags: string[] };
@@ -116,14 +117,14 @@ export default function Crm({ customers, leads, currency, whatsapp, stages }: { 
             <tbody>
               {shownLeads.length === 0 && <tr><td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">No enquiries match.</td></tr>}
               {shownLeads.map((lead) => {
-                const digits = lead.phone.replace(/\D/g, "");
+                const digits = whatsappNumber(lead.phone);
                 const open = expanded === lead.id;
                 const waText = `Hello ${lead.name}, this is Glova Cosmetics. Thank you for your enquiry "${lead.subject}". We will get back to you shortly.\nمرحباً ${lead.name}، معك Glova Cosmetics. شكراً لاستفسارك بخصوص "${lead.subject}". سنتواصل معك قريباً.`;
                 return (
                   <tr key={lead.id} className="border-t border-[#f1e4df] align-top">
                     <td className="break-words px-3 py-[var(--cell)] pl-5">
                       <p className="font-semibold">#{lead.id} · {lead.company || lead.name}</p>
-                      <p className="text-xs text-[#6b5a56]">{date(lead.createdAt)} · <span className={lead.type === "wholesale" ? "text-[#1f4356]" : undefined}>{lead.type === "wholesale" ? "B2B Wholesale" : lead.type === "product" ? "Product enquiry" : "Customer"}</span></p>
+                      <p className="text-xs text-[#6b5a56]">{date(lead.createdAt)} · <span className={lead.type === "wholesale" ? "text-[#1f4356]" : undefined}>{lead.type === "wholesale" ? "Wholesale Buyer" : lead.type === "brand_supply" ? "Brand Supply" : lead.type === "product" ? "Product enquiry" : "Customer"}</span></p>
                     </td>
                     <td className="break-all px-3 py-[var(--cell)] text-xs"><p className="break-words font-medium">{lead.name}</p><p className="text-[#6b5a56]">{lead.email}</p><p className="text-[#6b5a56]">{lead.phone || "—"}</p></td>
                     <td className="px-3 py-[var(--cell)]">

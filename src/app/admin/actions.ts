@@ -3,11 +3,11 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { enquiries, products } from "@/db/schema";
+import { enquiries, products, subscribers } from "@/db/schema";
 import { closeAdminSession, isAdmin, openAdminSession } from "@/lib/admin-auth";
 import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@/lib/settings";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
-import { STATUS_IDS, STAGE_IDS, getLeadMeta, getOrderMeta, getPromos, saveLeadMeta, saveOrderMeta, savePromos, type LeadStage, type OrderStatus, type Promo } from "@/lib/operations";
+import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo } from "@/lib/operations";
 
 async function guard() {
   if (!(await isAdmin())) redirect("/admin");
@@ -96,7 +96,15 @@ export async function duplicateProduct(fd: FormData) {
 }
 export async function deleteProduct(fd: FormData) {
   await guard();
-  await db.delete(products).where(eq(products.id, Number(fd.get("id"))));
+  const id = Number(fd.get("id"));
+  await db.delete(products).where(eq(products.id, id));
+  try {
+    const galleries = await getGalleries();
+    delete galleries[id];
+    await saveGalleries(galleries);
+  } catch {
+    /* The product is already deleted. */
+  }
   revalidatePath("/", "layout");
   redirect("/admin?tab=products");
 }
@@ -248,4 +256,52 @@ export async function deletePromo(fd: FormData) {
   await savePromos((await getPromos()).filter((item) => item.code !== code));
   revalidatePath("/", "layout");
   redirect("/admin?tab=promotions");
+}
+
+/** Status, tags and note of a newsletter subscriber. */
+export async function setSubscriberMeta(fd: FormData) {
+  await guard();
+  const id = Number(fd.get("id"));
+  const status = String(fd.get("status") ?? "");
+  if (id && ["active", "paused", "unsubscribed"].includes(status)) {
+    const meta = await getSubscriberMeta();
+    meta[id] = { status: status as "active" | "paused" | "unsubscribed", tags: String(fd.get("tags") ?? "").trim().slice(0, 120), notes: String(fd.get("notes") ?? "").trim().slice(0, 500) };
+    await saveSubscriberMeta(meta);
+  }
+  revalidatePath("/admin", "page");
+}
+
+export async function deleteSubscriber(fd: FormData) {
+  await guard();
+  const id = Number(fd.get("id"));
+  await db.delete(subscribers).where(eq(subscribers.id, id));
+  try {
+    const meta = await getSubscriberMeta();
+    delete meta[id];
+    await saveSubscriberMeta(meta);
+  } catch {
+    /* The subscriber is already deleted. */
+  }
+  revalidatePath("/admin", "page");
+}
+
+/** Saves the ordered photo list of a product. The first photo becomes the main photo on the cards. */
+export async function saveGallery(fd: FormData) {
+  await guard();
+  const id = Number(fd.get("id"));
+  let images: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(String(fd.get("images") ?? "[]"));
+    if (Array.isArray(parsed)) images = parsed.filter((src): src is string => typeof src === "string" && !!src).map((src) => src.slice(0, 500)).slice(0, 12);
+  } catch {
+    /* An unreadable list saves as empty. */
+  }
+  if (id) {
+    const galleries = await getGalleries();
+    galleries[id] = images;
+    await saveGalleries(galleries);
+    if (images[0]) await db.update(products).set({ image: images[0] }).where(eq(products.id, id));
+  }
+  revalidatePath("/", "layout");
+  revalidatePath("/admin", "page");
 }

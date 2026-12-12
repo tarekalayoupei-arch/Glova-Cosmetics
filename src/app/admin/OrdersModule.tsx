@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Note, OrderLine, OrderStatus } from "@/lib/operations";
 import { addOrderNote, setOrderStatus } from "./actions";
 import ExportCsv from "./ExportCsv";
+import { whatsappNumber } from "@/lib/phone";
 
 export type OrderView = {
   id: number; name: string; email: string; address: string; phone: string; total: number; createdAt: string;
@@ -52,7 +53,7 @@ export default function OrdersModule({ orders, currency, whatsapp, statuses }: {
   const toggle = (id: number) => setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
 
   function whatsappHref(order: OrderView) {
-    const digits = order.phone.replace(/\D/g, "");
+    const digits = whatsappNumber(order.phone);
     if (!whatsapp || !digits) return "";
     const text = `Hello ${order.name}, this is Glova Cosmetics. Your order #${order.id} is now: ${statusLabel(order.status)}. Total: ${money(order.total)}. Thank you for shopping with us!\nمرحباً ${order.name}، معك Glova Cosmetics. طلبك رقم ${order.id} أصبح الآن: ${STATUS_AR[order.status]}. الإجمالي: ${money(order.total)}. شكراً لتسوّقك معنا!`;
     return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;

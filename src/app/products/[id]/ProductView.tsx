@@ -33,7 +33,8 @@ function Gallery({
   wishlistLabel: string;
 }) {
   const images = [
-    { src: product.image, fit: "contain" as const, label: STUDIO_LABEL[lang] },
+    // Every photo saved for the product, starting with the main photo.
+    ...(product.gallery ?? [product.image]).map((src) => ({ src, fit: "contain" as const, label: STUDIO_LABEL[lang] })),
     ...(product.lifestyleImage ? [{ src: product.lifestyleImage, fit: "cover" as const, label: LIFESTYLE_LABEL[lang] }] : []),
   ];
   const [active, setActive] = useState(0);
@@ -74,7 +75,7 @@ function Gallery({
               key={image.src}
               type="button"
               onClick={() => setActive(i)}
-              aria-label={image.label}
+              aria-label={`${image.label} ${i + 1}`}
               aria-current={i === active ? "true" : undefined}
               className={`h-20 w-20 overflow-hidden rounded-xl border bg-white transition ${i === active ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)] opacity-75 hover:opacity-100"}`}
             >

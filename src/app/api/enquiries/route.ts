@@ -36,7 +36,7 @@ export async function POST(req: Request) {
     }
     const [enquiry] = await db.insert(enquiries).values({ name, email, phone, type, productId, subject, message }).returning({ id: enquiries.id });
     // The team is e-mailed about each new enquiry. Nothing is sent while e-mail is not configured.
-    await notifyAdmin(`New enquiry: ${subject}`, [`From: ${name} <${email}>`, phone ? `Phone: ${phone}` : "", "", message]);
+    await notifyAdmin(type === "wholesale" ? "wholesale" : type === "brand_supply" ? "brand_supply" : "contact", `New enquiry: ${subject}`, [`From: ${name} <${email}>`, phone ? `Phone: ${phone}` : "", "", message]);
     return NextResponse.json({ id: enquiry.id }, { status: 201 });
   } catch {
     return NextResponse.json({ error: "Your enquiry could not be saved. Please try again shortly." }, { status: 500 });

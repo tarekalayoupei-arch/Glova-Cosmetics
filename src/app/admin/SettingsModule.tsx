@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import type { StaffView } from "@/lib/team";
+import type { AuditEntry } from "@/lib/operations";
+import TeamManager from "./TeamManager";
 import type { SiteSettings } from "@/lib/settings";
 import ImageInput from "./ImageInput";
 import { updatePolicies, updateSettings } from "./actions";
@@ -90,7 +93,7 @@ function AlertsPanel({ s }: { s: SiteSettings }) {
   );
 }
 
-export default function SettingsModule({ s }: { s: SiteSettings }) {
+export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteSettings; staff?: StaffView[]; audit?: AuditEntry[] }) {
   const [preset, setPreset] = useState("");
   function applyAnnouncement(text: string) {
     const field = document.getElementById("setting-announcement") as HTMLInputElement | null;

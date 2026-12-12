@@ -4,14 +4,18 @@ import { redirect } from "next/navigation";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { enquiries, products, subscribers } from "@/db/schema";
-import { closeAdminSession, isAdmin, openAdminSession } from "@/lib/admin-auth";
+import { closeAdminSession, getAdminActor, openAdminSession, openStaffSession } from "@/lib/admin-auth";
+import type { AdminRole } from "@/lib/team";
+import { removeStaffAccount, saveStaffAccount, setStaffActive } from "@/lib/team";
 import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@/lib/settings";
 import { sendTestAlert } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
-import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo } from "@/lib/operations";
+import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit } from "@/lib/operations";
 
-async function guard() {
-  if (!(await isAdmin())) redirect("/admin");
+async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
+  const actor = await getAdminActor();
+  if (!actor || !roles.includes(actor.role)) redirect(actor ? "/admin" : "/admin?login=invalid");
+  return actor;
 }
 
 export async function login(fd: FormData) {
@@ -32,7 +36,7 @@ const POLICY_KEYS = [
 ] as const satisfies readonly (keyof SiteSettings)[];
 
 export async function updateSettings(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   // Start from what is stored and only overwrite fields this form actually sent.
   const s = await getSettings();
   for (const k of Object.keys(defaultSettings) as (keyof SiteSettings)[]) {
@@ -51,7 +55,7 @@ export async function updateSettings(fd: FormData) {
 
 /** Saves only the four footer policies, leaving every other setting untouched. */
 export async function updatePolicies(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const s = await getSettings();
   for (const k of POLICY_KEYS) s[k] = String(fd.get(k) ?? "").trim();
   await saveSettings(s);
@@ -80,7 +84,7 @@ function productFromForm(fd: FormData) {
   };
 }
 export async function saveProduct(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const id = Number(fd.get("id"));
   const data = productFromForm(fd);
   // The Arabic fields are saved once their columns exist; until then the product is still saved.
@@ -91,7 +95,7 @@ export async function saveProduct(fd: FormData) {
   redirect("/admin?tab=products&saved=1");
 }
 export async function duplicateProduct(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const id = Number(fd.get("id"));
   const [source] = await db.select(productColumns).from(products).where(eq(products.id, id)).limit(1);
   if (!source) redirect("/admin?tab=products");
@@ -101,7 +105,7 @@ export async function duplicateProduct(fd: FormData) {
   redirect("/admin?tab=products&saved=1");
 }
 export async function deleteProduct(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const id = Number(fd.get("id"));
   await db.delete(products).where(eq(products.id, id));
   try {
@@ -117,11 +121,23 @@ export async function deleteProduct(fd: FormData) {
 
 /** Inline edit from the catalog table and the low-stock monitor: one field of one product. */
 export async function quickEditProduct(fd: FormData) {
-  await guard();
-  const id = Number(fd.get("id"));
   const field = String(fd.get("field") ?? "");
+  const actor = await guard(field === "stock" ? ["super", "warehouse"] : ["super"]);
+  const id = Number(fd.get("id"));
   const value = String(fd.get("value") ?? "").trim();
   if (!id) return revalidatePath("/admin", "page");
+  if (["costPrice", "wholesalePrice", "wholesaleMoq"].includes(field)) {
+    const map = await getProductEconomics();
+    const current = map[id] || {};
+    if (field === "wholesaleMoq") current.wholesaleMoq = value === "" ? null : Math.max(0, Math.round(Number(value)));
+    else if (field === "costPrice") current.costPrice = value === "" ? null : Math.max(0, Math.round(parseFloat(value) * 100));
+    else current.wholesalePrice = value === "" ? null : Math.max(0, Math.round(parseFloat(value) * 100));
+    map[id] = current;
+    await saveProductEconomics(map);
+    await recordAudit(actor.name, `Product ${field}`, `Product #${id}: ${value || "cleared"}`);
+    revalidatePath("/admin", "page");
+    return;
+  }
   const patch: Partial<typeof products.$inferInsert> = {};
   if (field === "price") {
     const price = Math.round(parseFloat(value) * 100);
@@ -138,6 +154,7 @@ export async function quickEditProduct(fd: FormData) {
   }
   if (Object.keys(patch).length) {
     await db.update(products).set(patch).where(eq(products.id, id));
+    await recordAudit(actor.name, `Product ${field}`, `Product #${id}: ${value || "cleared"}`);
     revalidatePath("/", "layout");
   }
   revalidatePath("/admin", "page");
@@ -147,7 +164,7 @@ const listIds = (fd: FormData) => String(fd.get("ids") ?? "").split(",").map(Num
 
 /** Bulk actions on the catalog: show, hide, or give every selected product the same badge. */
 export async function bulkProducts(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const ids = listIds(fd);
   const action = String(fd.get("action") ?? "");
   if (ids.length) {
@@ -160,34 +177,35 @@ export async function bulkProducts(fd: FormData) {
 
 /** Sets the status of one order ("id") or of many ("ids", comma separated) in one go. */
 export async function setOrderStatus(fd: FormData) {
-  await guard();
+  const actor = await guard(["super", "warehouse"]);
   const status = String(fd.get("status") ?? "");
   const targets = listIds(fd);
   if (!targets.length && Number(fd.get("id"))) targets.push(Number(fd.get("id")));
   if (STATUS_IDS.includes(status)) {
     const meta = await getOrderMeta();
     for (const id of targets) {
-      meta[id] = { status: status as OrderStatus, payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [] };
+      meta[id] = { ...meta[id], status: status as OrderStatus, payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [] };
     }
     await saveOrderMeta(meta);
+    await recordAudit(actor.name, "Order status", `${targets.map((id) => `#${id}`).join(", ")} → ${status}`);
   }
   revalidatePath("/admin", "page");
 }
 
 export async function addOrderNote(fd: FormData) {
-  await guard();
+  await guard(["super", "warehouse"]);
   const id = Number(fd.get("id"));
   const text = String(fd.get("text") ?? "").trim().slice(0, 500);
   if (id && text) {
     const meta = await getOrderMeta();
-    meta[id] = { status: meta[id]?.status ?? "new", payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: [...(meta[id]?.notes ?? []), { text, at: new Date().toISOString() }] };
+    meta[id] = { ...meta[id], status: meta[id]?.status ?? "new", payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: [...(meta[id]?.notes ?? []), { text, at: new Date().toISOString() }] };
     await saveOrderMeta(meta);
   }
   revalidatePath("/admin", "page");
 }
 
 export async function setLeadStage(fd: FormData) {
-  await guard();
+  await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const stage = String(fd.get("stage") ?? "");
   if (id && STAGE_IDS.includes(stage)) {
@@ -199,7 +217,7 @@ export async function setLeadStage(fd: FormData) {
 }
 
 export async function addLeadNote(fd: FormData) {
-  await guard();
+  await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const text = String(fd.get("text") ?? "").trim().slice(0, 500);
   if (id && text) {
@@ -211,14 +229,14 @@ export async function addLeadNote(fd: FormData) {
 }
 
 export async function updateEnquiryStatus(fd: FormData) {
-  await guard();
+  await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const status = String(fd.get("status") ?? "");
   if (["new", "contacted", "closed"].includes(status)) await db.update(enquiries).set({ status }).where(eq(enquiries.id, id));
   revalidatePath("/admin", "page");
 }
 export async function deleteEnquiry(fd: FormData) {
-  await guard();
+  await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   await db.delete(enquiries).where(eq(enquiries.id, id));
   const meta = await getLeadMeta();
@@ -229,7 +247,7 @@ export async function deleteEnquiry(fd: FormData) {
 
 /** Creates a promo code, or updates the one whose original code is sent in "original". */
 export async function savePromo(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const code = String(fd.get("code") ?? "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24);
   const type = fd.get("type") === "fixed" ? "fixed" : "percent";
   const rawValue = Number(fd.get("value"));
@@ -246,7 +264,7 @@ export async function savePromo(fd: FormData) {
   redirect("/admin?tab=promotions&saved=1");
 }
 export async function togglePromo(fd: FormData) {
-  await guard();
+  const actor = await guard(["super"]);
   const list = await getPromos();
   const promo = list.find((item) => item.code === String(fd.get("code") ?? ""));
   if (promo) {
@@ -257,7 +275,7 @@ export async function togglePromo(fd: FormData) {
   revalidatePath("/admin", "page");
 }
 export async function deletePromo(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const code = String(fd.get("code") ?? "");
   await savePromos((await getPromos()).filter((item) => item.code !== code));
   revalidatePath("/", "layout");
@@ -266,7 +284,7 @@ export async function deletePromo(fd: FormData) {
 
 /** Status, tags and note of a newsletter subscriber. */
 export async function setSubscriberMeta(fd: FormData) {
-  await guard();
+  await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const status = String(fd.get("status") ?? "");
   if (id && ["active", "paused", "unsubscribed"].includes(status)) {
@@ -278,7 +296,7 @@ export async function setSubscriberMeta(fd: FormData) {
 }
 
 export async function deleteSubscriber(fd: FormData) {
-  await guard();
+  await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   await db.delete(subscribers).where(eq(subscribers.id, id));
   try {
@@ -293,7 +311,7 @@ export async function deleteSubscriber(fd: FormData) {
 
 /** Saves the ordered photo list of a product. The first photo becomes the main photo on the cards. */
 export async function saveGallery(fd: FormData) {
-  await guard();
+  await guard(["super"]);
   const id = Number(fd.get("id"));
   let images: string[] = [];
   try {
@@ -314,7 +332,7 @@ export async function saveGallery(fd: FormData) {
 
 /** Pauses or re-activates one promo code. The wanted state is sent by the button, so a double click cannot undo itself. */
 export async function togglePromoAction(fd: FormData) {
-  await guard();
+  const actor = await guard(["super"]);
   const code = String(fd.get("code") ?? "");
   const active = fd.get("active") === "true";
   const list = await getPromos();
@@ -322,6 +340,7 @@ export async function togglePromoAction(fd: FormData) {
   if (promo) {
     promo.active = active;
     await savePromos(list);
+    await recordAudit(actor.name, "Promo toggle", `${promo.code}: ${active ? "Active" : "Paused"}`);
   }
   revalidatePath("/", "layout");
   revalidatePath("/admin", "page");
@@ -329,6 +348,54 @@ export async function togglePromoAction(fd: FormData) {
 
 /** Sends a sample alert to the saved notification recipient. */
 export async function sendTestEmail(): Promise<{ ok: boolean; message: string }> {
-  await guard();
+  await guard(["super"]);
   return sendTestAlert();
+}
+
+
+export async function staffLogin(fd: FormData) {
+  if (!(await openStaffSession(fd.get("username"), fd.get("password")))) redirect("/admin/login?error=1");
+  redirect("/admin");
+}
+
+export async function setShipment(fd: FormData) {
+  const actor = await guard(["super", "warehouse"]);
+  const id = Number(fd.get("id"));
+  if (!id) return;
+  const courier = String(fd.get("courier") || "").slice(0, 80);
+  const awb = String(fd.get("awb") || "").trim().slice(0, 100);
+  const meta = await getOrderMeta();
+  meta[id] = { ...meta[id], status: meta[id]?.status ?? "new", payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [], courier, awb };
+  await saveOrderMeta(meta);
+  await recordAudit(actor.name, "Shipment", `Order #${id}: ${courier} ${awb}`);
+  revalidatePath("/admin", "page");
+}
+
+export async function createStaff(fd: FormData) {
+  const actor = await guard(["super"]);
+  const role = String(fd.get("role")) as AdminRole;
+  if (!["super", "warehouse", "b2b"].includes(role)) return;
+  const name = String(fd.get("name") || "").trim().slice(0, 100);
+  const email = String(fd.get("email") || "").trim().toLowerCase().slice(0, 180);
+  const password = String(fd.get("password") || "");
+  if (name && /^\S+@\S+\.\S+$/.test(email) && password.length >= 10) {
+    await saveStaffAccount({ name, email, password, role });
+    await recordAudit(actor.name, "Team create", `${name} (${role})`);
+  }
+  revalidatePath("/admin", "page");
+  redirect("/admin?tab=settings&saved=1");
+}
+export async function toggleStaff(fd: FormData) {
+  const actor = await guard(["super"]);
+  const id = String(fd.get("id") || "");
+  await setStaffActive(id, fd.get("active") === "true");
+  await recordAudit(actor.name, "Team toggle", id);
+  revalidatePath("/admin", "page");
+}
+export async function deleteStaff(fd: FormData) {
+  const actor = await guard(["super"]);
+  const id = String(fd.get("id") || "");
+  await removeStaffAccount(id);
+  await recordAudit(actor.name, "Team remove", id);
+  revalidatePath("/admin", "page");
 }

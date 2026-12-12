@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import type { AdminRole } from "@/lib/team";
 import { logout } from "./actions";
 
 export type SearchItem = { type: "Order" | "Product" | "Customer" | "Lead"; label: string; hint: string; href: string };
@@ -19,7 +20,7 @@ const NAV: { id: Tab; label: string; icon: string }[] = [
 
 const BADGE: Record<SearchItem["type"], string> = { Order: "bg-[#9a5d52]", Product: "bg-[#5b6b7a]", Customer: "bg-[#2f6b4a]", Lead: "bg-[#8a6d1f]" };
 
-export default function AdminShell({ brandName, tab, badges, index, children }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode }) {
+export default function AdminShell({ brandName, tab, badges, index, children, actor }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole } }) {
   const [open, setOpen] = useState(false);
   const [term, setTerm] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -49,11 +50,15 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
     return () => cancelAnimationFrame(frame);
   }, [open]);
 
+  const allowedTabs = NAV.filter((item) => actor.role === "super" || (actor.role === "warehouse" ? ["orders", "products"].includes(item.id) : ["crm", "subscribers", "products"].includes(item.id)));
+  const allowedTypes = actor.role === "super" ? ["Order", "Product", "Customer", "Lead"] : actor.role === "warehouse" ? ["Order", "Product"] : ["Customer", "Lead", "Product"];
+  const filteredIndex = index.filter((item) => allowedTypes.includes(item.type));
   const results = useMemo(() => {
     const wanted = term.trim().toLowerCase();
-    const list = wanted ? index.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(wanted)) : index.slice(0, 8);
+    const list = wanted ? filteredIndex.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(wanted)) : filteredIndex.slice(0, 8);
     return list.slice(0, 12);
-  }, [index, term]);
+  }, [filteredIndex, term]);
+
 
   const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: badges.stock };
 
@@ -65,7 +70,7 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
           <p className="mt-1 font-serif text-2xl italic">{brandName}</p>
         </div>
         <nav aria-label="Admin sections" className="flex gap-1 overflow-x-auto px-2 py-2 lg:flex-col lg:gap-1 lg:overflow-visible lg:px-3 lg:py-5">
-          {NAV.map((item) => {
+          {allowedTabs.map((item) => {
             const active = tab === item.id;
             const count = counters[item.id];
             return (
@@ -90,9 +95,9 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
             <span className="truncate">Search orders, products, customers, leads…</span>
             <kbd className="ms-auto hidden rounded border border-[#dfc1b5] px-1.5 text-[11px] text-[#9a5d52] sm:block">Alt+Shift+S</kbd>
           </button>
-          <div className="flex items-center gap-3 text-sm">
+          <div className="flex items-center gap-3 text-sm"><span className="hidden text-xs text-[#6b5a56] md:inline">{actor.name} · {actor.role === "super" ? "Super Admin" : actor.role === "warehouse" ? "Warehouse" : "B2B Sales"}</span>
             <a href="/" target="_blank" rel="noreferrer" className="hidden text-[#9a5d52] underline underline-offset-4 lg:inline">View site ↗</a>
-            <a href="/admin?tab=settings" className="text-[#9a5d52] underline underline-offset-4 lg:hidden">Settings</a>
+            {actor.role === "super" && <a href="/admin?tab=settings" className="text-[#9a5d52] underline underline-offset-4 lg:hidden">Settings</a>}
             <form action={logout} className="lg:hidden"><button className="text-[#9a5d52] underline underline-offset-4">Logout</button></form>
           </div>
         </header>

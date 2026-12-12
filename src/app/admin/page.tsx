@@ -4,8 +4,10 @@ import { db } from "@/db";
 import { enquiries, orders, subscribers } from "@/db/schema";
 import { getAllProducts } from "@/lib/products";
 import { getSettings } from "@/lib/settings";
-import { isAdmin, isAdminConfigured } from "@/lib/admin-auth";
-import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES } from "@/lib/operations";
+import { getAdminActor, isAdminConfigured } from "@/lib/admin-auth";
+import { canAccess } from "@/lib/team";
+import { listStaff } from "@/lib/team";
+import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES, getProductEconomics, getAuditLog, type ProductEconomics } from "@/lib/operations";
 import { deleteProduct, duplicateProduct, login, saveProduct } from "./actions";
 import AdminShell from "./AdminShell";
 import type { SearchItem } from "./AdminShell";
@@ -20,6 +22,8 @@ import ProductsManager from "./ProductsManager";
 import type { ProductRow } from "./ProductsManager";
 import Promotions from "./Promotions";
 import SettingsModule from "./SettingsModule";
+import WarehouseInventory from "./WarehouseInventory";
+import WholesaleCatalog from "./WholesaleCatalog";
 import SubscribersManager from "./SubscribersManager";
 import ProductGallery from "./ProductGallery";
 
@@ -32,7 +36,8 @@ const TABS = ["overview", "orders", "crm", "products", "promotions", "subscriber
 export default async function Admin({ searchParams }: { searchParams: Promise<{ tab?: string; saved?: string; edit?: string; login?: string }> }) {
   const params = await searchParams;
   const configured = isAdminConfigured();
-  if (!(await isAdmin())) {
+  const actor = await getAdminActor();
+  if (!actor) {
     return (
       <main className="grid min-h-screen place-items-center bg-[#fdf0eb] px-5">
         <section className="w-full max-w-sm space-y-4 rounded-2xl border border-[#dfc1b5] bg-white p-8 shadow-sm">
@@ -45,17 +50,18 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
               <button className="w-full rounded-lg bg-[#2e1520] py-2.5 text-sm text-white">Sign in</button>
             </form>
           ) : <p className="text-center text-sm">Admin sign-in is not configured on this deployment.</p>}
-          <p className="text-center text-xs"><a href="/" className="text-[#9a5d52] underline underline-offset-4">Back to the website</a></p>
+          <p className="text-center text-xs"><a href="/" className="text-[#9a5d52] underline underline-offset-4">Back to the website</a> · <a href="/admin/login" className="text-[#9a5d52] underline underline-offset-4">Team login</a></p>
         </section>
       </main>
     );
   }
 
   // Old links keep working: policies now live in System Settings and enquiries in CRM & Leads.
-  const requested = params.tab ?? "overview";
-  const tab = requested === "policies" ? "settings" : requested === "enquiries" ? "crm" : TABS.includes(requested) ? requested : "overview";
+  const requested = params.tab ?? (actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview");
+  const candidate = requested === "policies" ? "settings" : requested === "enquiries" ? "crm" : TABS.includes(requested) ? requested : "overview";
+  const tab = canAccess(actor.role, candidate) ? candidate : actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview";
   const editId = params.edit ? Number(params.edit) : undefined;
-  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta] = await Promise.all([
+  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit] = await Promise.all([
     getSettings(),
     getAllProducts(),
     db.select().from(orders).orderBy(desc(orders.createdAt)),
@@ -65,21 +71,26 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
     getOrderMeta(),
     getLeadMeta(),
     getSubscriberMeta(),
+    actor.role === "b2b" ? getProductEconomics() : actor.role === "super" ? getProductEconomics() : Promise.resolve({} as Record<string, ProductEconomics>),
+    actor.role === "super" ? listStaff() : Promise.resolve([]),
+    actor.role === "super" ? getAuditLog() : Promise.resolve([]),
   ]);
 
-  const stats = dashboard(orderRows, orderMeta, productList, enquiryRows, leadMeta);
+  const stats = dashboard(orderRows, orderMeta, productList, enquiryRows, leadMeta, actor.role === "super" ? economics : {});
   const customers = buildCustomers(orderRows, enquiryRows, orderMeta);
   const aed = (fils: number) => `${s.currency}${(fils / 100).toFixed(2)}`;
   const orderViews: OrderView[] = orderRows.map((row) => ({
     id: row.id, name: row.name, email: row.email, address: row.address, phone: phoneOf(row.address), total: row.total, createdAt: row.createdAt.toISOString(),
-    payment: orderPayment(row, orderMeta), status: orderStatus(row, orderMeta), promo: orderMeta[row.id]?.promo ?? "", notes: orderMeta[row.id]?.notes ?? [], items: orderLines(row),
+    payment: orderPayment(row, orderMeta), status: orderStatus(row, orderMeta), promo: orderMeta[row.id]?.promo ?? "", notes: orderMeta[row.id]?.notes ?? [], items: orderLines(row), courier: orderMeta[row.id]?.courier ?? "", awb: orderMeta[row.id]?.awb ?? "",
   }));
   const leadViews: LeadView[] = enquiryRows.map((row) => ({
     id: row.id, name: row.name, email: row.email, phone: row.phone, type: row.type, subject: row.subject, message: row.message, company: companyOf(row),
     createdAt: row.createdAt.toISOString(), stage: leadStage(row, leadMeta), notes: leadMeta[row.id]?.notes ?? [],
   }));
-  const rows: ProductRow[] = productList.map((product) => ({ id: product.id, name: product.name, nameAr: product.nameAr, brand: product.brand, category: product.category, size: product.size, description: product.description, price: product.price, stock: product.stock, visible: product.visible, featured: product.featured, badge: product.badge, image: product.image }));
+  const rows: ProductRow[] = productList.map((product) => ({ id: product.id, name: product.name, nameAr: product.nameAr, brand: product.brand, category: product.category, size: product.size, description: product.description, price: product.price, stock: product.stock, visible: product.visible, featured: product.featured, badge: product.badge, image: product.image, ...(actor.role === "super" ? { costPrice: economics[product.id]?.costPrice ?? null, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null } : {}) }));
   const editing = productList.find((product) => product.id === editId);
+  const wholesaleItems = productList.map((product) => ({ id: product.id, name: product.name, brand: product.brand, size: product.size, image: product.image, price: product.price, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null }));
+  const costs = actor.role === "super" ? Object.fromEntries(Object.entries(economics).filter(([, value]) => value.costPrice != null).map(([id, value]) => [id, value.costPrice as number])) : {};
 
   const index: SearchItem[] = [
     ...orderViews.map((order) => ({ type: "Order" as const, label: `Order #${order.id} · ${order.name}`, hint: `${aed(order.total)} · ${order.status}`, href: `/admin?tab=orders&q=${encodeURIComponent(`#${order.id}`)}` })),
@@ -89,11 +100,11 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   ].sort((a, b) => a.label.localeCompare(b.label));
 
   return (
-    <AdminShell brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length }} index={index}>
+    <AdminShell actor={actor} brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length }} index={index}>
       {params.saved && <div className="mb-4 rounded-xl border border-[#bfe0c8] bg-[#e9f6ee] px-4 py-3 text-sm text-[#1d5634]">Saved successfully ✓</div>}
-      {tab === "overview" && <Overview stats={stats} currency={s.currency} />}
-      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} />}
-      {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} />}
+      {tab === "overview" && <Overview stats={stats} currency={s.currency} canViewProfit={actor.role === "super"} />}
+      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} canViewProfit={actor.role === "super"} />}
+      {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} wholesaleItems={wholesaleItems} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
         <SubscribersManager
@@ -102,7 +113,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
           statuses={SUBSCRIBER_STATUSES}
         />
       )}
-      {tab === "products" && (
+      {tab === "products" && actor.role === "super" && (
         <div className="space-y-5">
           <details open={!!editing} className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-5 shadow-xs">
             <summary className="cursor-pointer font-serif text-2xl italic text-[#9a5d52]">{editing ? `Edit product #${editing.id}` : "Add a product"}</summary>
@@ -146,7 +157,9 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
           <ProductsManager list={rows} currency={s.currency} />
         </div>
       )}
-      {tab === "settings" && <SettingsModule s={s} />}
+      {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} />}
+      {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} />}
+      {tab === "settings" && actor.role === "super" && <SettingsModule s={s} staff={staff} audit={audit} />}
     </AdminShell>
   );
 }

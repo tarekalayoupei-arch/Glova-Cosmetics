@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Note, OrderLine, OrderStatus } from "@/lib/operations";
 import type { MouseEvent } from "react";
-import { addOrderNote, setOrderStatus } from "./actions";
+import { addOrderNote, setOrderStatus, setShipment } from "./actions";
 import ExportCsv from "./ExportCsv";
 import { whatsappNumber } from "@/lib/phone";
 
@@ -54,7 +54,7 @@ function useCopiedEmail() {
 
 export type OrderView = {
   id: number; name: string; email: string; address: string; phone: string; total: number; createdAt: string;
-  payment: "card" | "cod"; status: OrderStatus; promo: string; notes: Note[]; items: OrderLine[];
+  payment: "card" | "cod"; status: OrderStatus; promo: string; notes: Note[]; items: OrderLine[]; courier?: string; awb?: string;
 };
 
 const STATUS_AR: Record<OrderStatus, string> = { new: "قيد المراجعة", confirmed: "مؤكّد", packing: "يتم التجهيز", out: "في الطريق إليك", delivered: "تم التسليم", cancelled: "ملغى" };
@@ -73,7 +73,7 @@ function printDocument(title: string, body: string) {
   win.print();
 }
 
-export default function OrdersModule({ orders, currency, statuses }: { orders: OrderView[]; currency: string; statuses: { id: OrderStatus; label: string }[] }) {
+export default function OrdersModule({ orders, currency, statuses, costs = {}, canViewProfit = false }: { orders: OrderView[]; currency: string; statuses: { id: OrderStatus; label: string }[]; costs?: Record<number, number>; canViewProfit?: boolean }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [payment, setPayment] = useState("all");
@@ -103,13 +103,14 @@ export default function OrdersModule({ orders, currency, statuses }: { orders: O
     // The customer's number is enough to open WhatsApp; it may sit in the address of older orders.
     const digits = whatsappNumber(order.phone || order.address);
     if (!digits) return "";
-    const text = `Hello ${order.name}, this is Glova Cosmetics. Your order #${order.id} is now: ${statusLabel(order.status)}. Total: ${money(order.total)}. Thank you for shopping with us!\nمرحباً ${order.name}، معك Glova Cosmetics. طلبك رقم ${order.id} أصبح الآن: ${STATUS_AR[order.status]}. الإجمالي: ${money(order.total)}. شكراً لتسوّقك معنا!`;
+    const dispatch = order.courier || order.awb ? ` Your Glova Cosmetics order #${order.id} is on the way via ${order.courier || "our delivery partner"}, Tracking: ${order.awb || "to be assigned"}.` : "";
+    const text = `Hello ${order.name}, this is Glova Cosmetics. Your order #${order.id} is now: ${statusLabel(order.status)}. Total: ${money(order.total)}. Thank you for shopping with us!${dispatch}\nمرحباً ${order.name}، معك Glova Cosmetics. طلبك رقم ${order.id} أصبح الآن: ${STATUS_AR[order.status]}. الإجمالي: ${money(order.total)}. شكراً لتسوّقك معنا!`;
     return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
   }
 
   function printOrder(order: OrderView, kind: "invoice" | "slip") {
     const linesTotal = order.items.reduce((sum, line) => sum + line.price * line.qty, 0);
-    const head = `<h1>Glova Cosmetics</h1><div class="meta"><strong>${kind === "invoice" ? "Tax invoice" : "Packing slip"} · Order #${order.id}</strong><br>${date(order.createdAt)} · ${statusLabel(order.status)} · ${order.payment === "card" ? "Card / Apple Pay" : "Cash on Delivery"}${order.promo ? ` · Promo ${order.promo}` : ""}<br><br><strong>${order.name}</strong><br>${order.address.replace("[Card Payment - Pending]", "").replace(" · Phone:", "<br>Phone:")}</div>`;
+    const head = `<h1>Glova Cosmetics</h1><div class="meta"><strong>${kind === "invoice" ? "Tax invoice" : "Packing slip"} · Order #${order.id}</strong><br>${date(order.createdAt)} · ${statusLabel(order.status)} · ${order.payment === "card" ? "Card / Apple Pay" : "Cash on Delivery"}${order.promo ? ` · Promo ${order.promo}` : ""}<br><br><strong>${order.name}</strong><br>${order.address.replace("[Card Payment - Pending]", "").replace(" · Phone:", "<br>Phone:")}${kind === "slip" && (order.courier || order.awb) ? `<br><strong>Courier:</strong> ${order.courier || "—"}<br><strong>AWB / Tracking:</strong> ${order.awb || "—"}` : ""}</div>`;
     const rows = order.items.map((line) => `<tr><td>${line.brand} ${line.name}${line.size ? ` · ${line.size}` : ""}</td><td>${line.qty}</td><td>${money(line.price)}</td><td>${money(line.price * line.qty)}</td></tr>`).join("");
     const totals = kind === "invoice"
       ? `<div class="total">Items: ${money(linesTotal)}<br>Delivery: ${money(order.total - linesTotal)}<br><strong>Total: ${money(order.total)}</strong></div>`
@@ -153,7 +154,7 @@ export default function OrdersModule({ orders, currency, statuses }: { orders: O
         </form>
       )}
       <div className={`${panel} overflow-x-auto`}>
-        <table className="w-full min-w-[1120px] text-left text-[13px]">
+        <table className="w-full min-w-[1450px] text-left text-[13px]">
           <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
             <tr>
               <th className="w-10 px-3 py-2"><input type="checkbox" aria-label="Select all shown orders" checked={shown.length > 0 && shown.every((order) => selected.includes(order.id))} onChange={() => setSelected(shown.every((order) => selected.includes(order.id)) ? [] : shown.map((order) => order.id))} className="accent-[#9a5d52]" /></th>
@@ -168,7 +169,7 @@ export default function OrdersModule({ orders, currency, statuses }: { orders: O
                 <td className="px-3 py-[var(--cell)]"><p className="font-semibold">#{order.id}</p><p className="text-xs text-[#6b5a56]">{date(order.createdAt)}</p><p className="text-xs text-[#6b5a56]">{order.items.reduce((sum, line) => sum + line.qty, 0)} items{order.promo ? ` · ${order.promo}` : ""}</p></td>
                 <td className="px-3 py-[var(--cell)]"><p className="font-medium">{order.name}</p><p className="text-xs text-[#6b5a56]">{order.email}</p><p className="text-xs text-[#6b5a56]">{order.phone || "—"}</p></td>
                 <td className="px-3 py-[var(--cell)]"><span className={`rounded-full px-2.5 py-1 text-xs font-medium ${order.payment === "card" ? "bg-[#2e1520] text-white" : "bg-[#e9d9d2] text-[#2e1520]"}`}>{order.payment === "card" ? "Card / Apple Pay" : "Cash on Delivery"}</span></td>
-                <td className="px-3 py-[var(--cell)] font-semibold tabular-nums">{money(order.total)}</td>
+                <td className="px-3 py-[var(--cell)] font-semibold tabular-nums">{money(order.total)}{canViewProfit && <span className="mt-1 block text-[10px] font-normal text-[#1d5634]">Net {currency}{(order.items.reduce((sum, line) => sum + (line.price - (costs[line.id] ?? 0)) * line.qty, 0) / 100).toFixed(2)} · Margin {order.items.reduce((sum, line) => sum + line.price * line.qty, 0) > 0 ? Math.round(order.items.reduce((sum, line) => sum + (line.price - (costs[line.id] ?? 0)) * line.qty, 0) / order.items.reduce((sum, line) => sum + line.price * line.qty, 0) * 100) : 0}%</span>}</td>
                 <td className="px-3 py-[var(--cell)]">
                   <form action={setOrderStatus} className="flex items-center gap-2">
                     <input type="hidden" name="id" value={order.id} />
@@ -176,6 +177,12 @@ export default function OrdersModule({ orders, currency, statuses }: { orders: O
                       {statuses.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
                     </select>
                     <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${order.status === "delivered" ? "bg-[#1d5634]" : order.status === "cancelled" ? "bg-[#9a9a9a]" : "bg-[#9a5d52]"}`} aria-hidden="true" />
+                  </form>
+                  <form action={setShipment} className="mt-2 space-y-1.5 rounded-lg bg-[#fdf0eb] p-2">
+                    <input type="hidden" name="id" value={order.id} />
+                    <select name="courier" defaultValue={order.courier || ""} aria-label={`Courier for order ${order.id}`} className={`${input} w-full py-1.5 text-xs`}><option value="">Courier partner</option>{["In-House Dubai Driver", "Quiqup", "Aramex", "Jeebly", "Fetchr / SMSA", "Other"].map((courier) => <option key={courier}>{courier}</option>)}</select>
+                    <input name="awb" defaultValue={order.awb || ""} placeholder="AWB / Tracking Number" aria-label={`Tracking number for order ${order.id}`} className={`${input} w-full py-1.5 text-xs`} />
+                    <button className="rounded-full bg-[#2e1520] px-3 py-1 text-[10px] text-white">Save shipment</button>
                   </form>
                 </td>
                 <td className="px-3 py-[var(--cell)]">

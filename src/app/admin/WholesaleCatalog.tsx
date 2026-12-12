@@ -1,0 +1,18 @@
+"use client";
+
+export type WholesaleItem = { id: number; name: string; brand: string; size: string; image: string; price: number; wholesalePrice?: number | null; wholesaleMoq?: number | null };
+const money = (currency: string, fils: number) => `${currency}${(fils / 100).toFixed(2)}`;
+
+export function WholesalePrintButton({ items, currency }: { items: WholesaleItem[]; currency: string }) {
+  function print() {
+    const win = window.open("", "_blank", "width=1100,height=850"); if (!win) return;
+    const rows = items.map((item) => `<tr><td><img src="${new URL(item.image, window.location.origin)}" style="width:54px;height:54px;object-fit:contain"></td><td><b>${item.brand}</b><br>${item.name}</td><td>${item.size || `SKU-${item.id}`}</td><td>${money(currency, item.price)}</td><td>${item.wholesalePrice != null ? money(currency, item.wholesalePrice) : "On request"}</td><td>${item.wholesaleMoq ? `${item.wholesaleMoq} pcs` : "—"}</td></tr>`).join("");
+    win.document.write(`<!doctype html><html><head><title>Glova B2B Wholesale Rate Card</title><style>body{font-family:Arial,sans-serif;color:#2e1520;padding:34px}h1{color:#9a5d52;margin-bottom:4px}p{color:#6b5a56}table{width:100%;border-collapse:collapse;margin-top:24px;font-size:12px}th,td{padding:10px;border-bottom:1px solid #dfc1b5;text-align:left}th{color:#9a5d52;text-transform:uppercase;font-size:10px}@media print{body{padding:10mm}}</style></head><body><h1>Glova Cosmetics</h1><h2>B2B Wholesale Rate Card</h2><p>Authentic Korean Beauty · Ready stock in Dubai, UAE<br>For salons, clinics, pharmacies and retail partners. Internal cost prices are never included.</p><table><thead><tr><th>Image</th><th>Brand / Product</th><th>SKU / Size</th><th>Retail</th><th>Wholesale</th><th>MOQ</th></tr></thead><tbody>${rows}</tbody></table><p>Wholesale orders are subject to stock confirmation and UAE delivery terms.</p></body></html>`);
+    win.document.close(); win.focus(); win.print();
+  }
+  return <button type="button" onClick={print} className="rounded-full border border-[#9a5d52] px-4 py-2 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Print / Export Wholesale Price List</button>;
+}
+
+export default function WholesaleCatalog({ items, currency }: { items: WholesaleItem[]; currency: string }) {
+  return <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-5 shadow-xs"><div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="font-serif text-3xl italic text-[#9a5d52]">B2B Wholesale Rate Card</h1><p className="mt-1 text-xs text-[#6b5a56]">Salons, clinics, pharmacies and UAE retail partners · no internal cost data.</p></div><WholesalePrintButton items={items} currency={currency} /></div><div className="mt-5 overflow-x-auto"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-[#f7f1ee] text-[#9a5d52]"><tr><th className="p-2">Product</th><th className="p-2">SKU / Size</th><th className="p-2">Retail</th><th className="p-2">Wholesale</th><th className="p-2">MOQ</th></tr></thead><tbody>{items.map((item) => <tr key={item.id} className="border-t border-[#f1e4df]"><td className="p-2"><div className="flex items-center gap-2"><img src={item.image} alt="" className="h-11 w-11 object-contain" /><span><b>{item.brand}</b><br />{item.name}</span></div></td><td className="p-2">{item.size || `SKU-${item.id}`}</td><td className="p-2">{money(currency, item.price)}</td><td className="p-2">{item.wholesalePrice != null ? money(currency, item.wholesalePrice) : "On request"}</td><td className="p-2">{item.wholesaleMoq ? `${item.wholesaleMoq} pcs` : "—"}</td></tr>)}</tbody></table></div></section>;
+}

@@ -14,7 +14,7 @@ function Card({ label, value, note }: { label: string; value: string; note: stri
 const panel = "rounded-2xl border border-[#dfc1b5]/60 bg-white p-5 shadow-xs";
 const input = "w-full rounded-lg border border-[#dfc1b5] bg-white px-3 py-2 text-sm";
 
-export default function Overview({ stats, currency }: { stats: Dashboard; currency: string }) {
+export default function Overview({ stats, currency, canViewProfit = true }: { stats: Dashboard; currency: string; canViewProfit?: boolean }) {
   const money = (fils: number) => `${currency}${Math.round(fils / 100).toLocaleString("en-US")}`;
   const sold = stats.card + stats.cod;
   return (
@@ -23,12 +23,13 @@ export default function Overview({ stats, currency }: { stats: Dashboard; curren
         <h1 className="font-serif text-4xl italic text-[#9a5d52]">Overview</h1>
         <p className="mt-1 text-sm text-[#6b5a56]">Live figures from your orders, enquiries and stock.</p>
       </div>
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-5">
+      <div className={`grid grid-cols-2 gap-4 ${canViewProfit ? "xl:grid-cols-6" : "xl:grid-cols-5"}`}>
         <Card label="Total revenue" value={money(stats.revenue)} note={`${stats.orders} active orders`} />
         <Card label="Avg. order value" value={money(stats.aov)} note="Per active order" />
         <Card label="Fulfillment rate" value={`${stats.fulfillment}%`} note="Delivered of active orders" />
         <Card label="Active SKUs" value={String(stats.skus)} note="Products visible in the shop" />
         <Card label="Unread leads" value={String(stats.newLeads)} note="New B2B and customer leads" />
+        {canViewProfit && <Card label="Estimated Net Profit" value={money(stats.netProfit)} note="After product cost, before overheads" />}
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className={panel} aria-labelledby="top-sellers">

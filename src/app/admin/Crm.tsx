@@ -5,6 +5,8 @@ import type { LeadStage, Note } from "@/lib/operations";
 import type { MouseEvent } from "react";
 import { addLeadNote, deleteEnquiry, setLeadStage } from "./actions";
 import ExportCsv from "./ExportCsv";
+import { WholesalePrintButton } from "./WholesaleCatalog";
+import type { WholesaleItem } from "./WholesaleCatalog";
 import { whatsappNumber } from "@/lib/phone";
 
 /** Copies text to the clipboard; falls back to a temporary field where the Clipboard API is missing. */
@@ -65,7 +67,7 @@ const panel = "rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs";
 const input = "rounded-lg border border-[#dfc1b5] bg-white px-3 py-2 text-sm outline-none focus:border-[#9a5d52]";
 const action = "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium";
 
-export default function Crm({ customers, leads, currency, stages }: { customers: CustomerView[]; leads: LeadView[]; currency: string; stages: { id: LeadStage; label: string }[] }) {
+export default function Crm({ customers, leads, currency, stages, wholesaleItems = [] }: { customers: CustomerView[]; leads: LeadView[]; currency: string; stages: { id: LeadStage; label: string }[]; wholesaleItems?: WholesaleItem[] }) {
   const [customerQuery, setCustomerQuery] = useState("");
   const [leadQuery, setLeadQuery] = useState("");
   const [stage, setStage] = useState("all");
@@ -100,6 +102,8 @@ export default function Crm({ customers, leads, currency, stages }: { customers:
         <h1 className="font-serif text-4xl italic text-[#9a5d52]">CRM & Leads</h1>
         <p className="mt-1 text-sm text-[#6b5a56]">Every customer is built automatically from their orders and enquiries.</p>
       </div>
+
+      <div className="flex justify-end"><WholesalePrintButton items={wholesaleItems} currency={currency} /></div>
 
       <section className={panel} aria-labelledby="customers-title">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f1e4df] p-4">

@@ -5,8 +5,9 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 import { bulkProducts, quickEditProduct } from "./actions";
 import ExportCsv from "./ExportCsv";
+import { WholesalePrintButton } from "./WholesaleCatalog";
 
-export type ProductRow = { id: number; name: string; nameAr: string; brand: string; category: string; size: string; description: string; price: number; stock: number | null; visible: boolean; featured: boolean; badge: string; image: string };
+export type ProductRow = { id: number; name: string; nameAr: string; brand: string; category: string; size: string; description: string; price: number; stock: number | null; visible: boolean; featured: boolean; badge: string; image: string; costPrice?: number | null; wholesalePrice?: number | null; wholesaleMoq?: number | null };
 
 function Saving() {
   const { pending } = useFormStatus();
@@ -64,7 +65,7 @@ export default function ProductsManager({ list, currency }: { list: ProductRow[]
           <h2 id="catalog-title" className="font-serif text-2xl italic text-[#9a5d52]">Catalog & inventory</h2>
           <p className="text-xs text-[#6b5a56]">{list.length} products · edit price, stock, badge, visibility and the featured star directly in the table.</p>
         </div>
-        <ExportCsv filename="glova-catalog.csv" rows={csv} label="Export catalog CSV" />
+        <div className="flex flex-wrap gap-2"><WholesalePrintButton items={list} currency={currency} /><ExportCsv filename="glova-catalog.csv" rows={csv} label="Export catalog CSV" /></div>
       </div>
       <div className="flex flex-wrap items-center gap-2 p-3">
         <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, Arabic name, brand…" aria-label="Search products" className={`${input} min-w-52 flex-1 py-2`} />
@@ -98,15 +99,15 @@ export default function ProductsManager({ list, currency }: { list: ProductRow[]
         </div>
       )}
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[1180px] text-left text-[13px]">
+        <table className="w-full min-w-[1760px] text-left text-[13px]">
           <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
             <tr>
               <th className="w-10 px-3 py-2"><input type="checkbox" aria-label="Select all shown products" checked={shown.length > 0 && shown.every((product) => selected.includes(product.id))} onChange={() => setSelected(shown.every((product) => selected.includes(product.id)) ? [] : shown.map((product) => product.id))} className="accent-[#9a5d52]" /></th>
-              <th className="px-3 py-2 font-semibold">Product</th><th className="px-3 py-2 font-semibold">Brand · category</th><th className="px-3 py-2 font-semibold">Price ({currency.trim()})</th><th className="px-3 py-2 font-semibold">Stock</th><th className="px-3 py-2 font-semibold">Badge</th><th className="px-3 py-2 font-semibold">Visible</th><th className="px-3 py-2 font-semibold">Featured</th><th className="px-3 py-2 font-semibold">Edit</th>
+              <th className="px-3 py-2 font-semibold">Product</th><th className="px-3 py-2 font-semibold">Brand · category</th><th className="px-3 py-2 font-semibold">Retail Price ({currency.trim()})</th><th className="px-3 py-2 font-semibold">Cost Price</th><th className="px-3 py-2 font-semibold">Net Profit</th><th className="px-3 py-2 font-semibold">Margin</th><th className="px-3 py-2 font-semibold">Wholesale Price</th><th className="px-3 py-2 font-semibold">Wholesale MOQ</th><th className="px-3 py-2 font-semibold">Stock</th><th className="px-3 py-2 font-semibold">Badge</th><th className="px-3 py-2 font-semibold">Visible</th><th className="px-3 py-2 font-semibold">Featured</th><th className="px-3 py-2 font-semibold">Edit</th>
             </tr>
           </thead>
           <tbody>
-            {shown.length === 0 && <tr><td colSpan={9} className="px-3 py-10 text-center text-[#6b5a56]">No products match.</td></tr>}
+            {shown.length === 0 && <tr><td colSpan={14} className="px-3 py-10 text-center text-[#6b5a56]">No products match.</td></tr>}
             {shown.map((product) => (
               <tr key={product.id} className="border-t border-[#f1e4df]">
                 <td className="px-3 py-[var(--cell)]"><input type="checkbox" aria-label={`Select ${product.name}`} checked={selected.includes(product.id)} onChange={() => toggle(product.id)} className="accent-[#9a5d52]" /></td>
@@ -118,6 +119,11 @@ export default function ProductsManager({ list, currency }: { list: ProductRow[]
                 </td>
                 <td className="px-3 py-[var(--cell)] text-xs text-[#6b5a56]">{product.brand || "—"}<br />{product.category}</td>
                 <td className="px-3 py-[var(--cell)]"><Quick id={product.id} field="price"><input name="value" type="number" step="0.01" min="0" defaultValue={(product.price / 100).toFixed(2)} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Price of ${product.name}`} className={`${input} w-24`} /></Quick></td>
+                <td className="px-3 py-[var(--cell)]"><Quick id={product.id} field="costPrice"><input name="value" type="number" step="0.01" min="0" defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-24`} /></Quick></td>
+                <td className="px-3 py-[var(--cell)] text-xs font-semibold text-[#1d5634]">{product.costPrice != null ? `${currency}${((product.price - product.costPrice) / 100).toFixed(2)}` : "—"}</td>
+                <td className="px-3 py-[var(--cell)] text-xs">{product.costPrice != null && product.price > 0 ? `${Math.round((product.price - product.costPrice) / product.price * 100)}%` : "—"}</td>
+                <td className="px-3 py-[var(--cell)]"><Quick id={product.id} field="wholesalePrice"><input name="value" type="number" step="0.01" min="0" defaultValue={product.wholesalePrice != null ? (product.wholesalePrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale price of ${product.name}`} className={`${input} w-24`} /></Quick></td>
+                <td className="px-3 py-[var(--cell)]"><Quick id={product.id} field="wholesaleMoq"><input name="value" type="number" min="0" step="1" defaultValue={product.wholesaleMoq ?? ""} placeholder="12 pcs" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale MOQ of ${product.name}`} className={`${input} w-20`} /></Quick></td>
                 <td className="px-3 py-[var(--cell)]"><Quick id={product.id} field="stock"><input name="value" type="number" min="0" step="1" defaultValue={product.stock ?? ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Stock of ${product.name}`} className={`${input} w-20 ${product.stock === 0 ? "bg-[#fdecea]" : product.stock !== null && product.stock <= 5 ? "bg-[#fbf3dd]" : ""}`} /></Quick></td>
                 <td className="px-3 py-[var(--cell)]"><Quick id={product.id} field="badge"><input name="value" maxLength={40} defaultValue={product.badge} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Badge of ${product.name}`} className={`${input} w-32`} /></Quick></td>
                 <td className="px-3 py-[var(--cell)]"><Quick id={product.id} field="visible"><input type="checkbox" name="value" value="true" defaultChecked={product.visible} onChange={(event) => event.currentTarget.form?.requestSubmit()} aria-label={`${product.name} visible in shop`} className="h-4 w-4 accent-[#9a5d52]" /></Quick></td>

@@ -26,12 +26,13 @@ import WarehouseInventory from "./WarehouseInventory";
 import WholesaleCatalog from "./WholesaleCatalog";
 import SubscribersManager from "./SubscribersManager";
 import ProductGallery from "./ProductGallery";
+import TeamManager from "./TeamManager";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Glova Admin", robots: { index: false, follow: false } };
 
 const inp = "w-full border border-[#dfc1b5] rounded-lg px-3 py-2 text-sm bg-white";
-const TABS = ["overview", "orders", "crm", "products", "promotions", "subscribers", "settings"];
+const TABS = ["overview", "orders", "crm", "products", "warehouse", "wholesale", "promotions", "subscribers", "team", "settings"];
 
 export default async function Admin({ searchParams }: { searchParams: Promise<{ tab?: string; saved?: string; edit?: string; login?: string }> }) {
   const params = await searchParams;
@@ -59,7 +60,8 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   // Old links keep working: policies now live in System Settings and enquiries in CRM & Leads.
   const requested = params.tab ?? (actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview");
   const candidate = requested === "policies" ? "settings" : requested === "enquiries" ? "crm" : TABS.includes(requested) ? requested : "overview";
-  const tab = canAccess(actor.role, candidate) ? candidate : actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview";
+  const allowed = candidate === "warehouse" ? actor.role !== "b2b" : candidate === "wholesale" ? actor.role !== "warehouse" : candidate === "team" ? actor.role === "super" : canAccess(actor.role, candidate);
+  const tab = allowed ? candidate : actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview";
   const editId = params.edit ? Number(params.edit) : undefined;
   const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit] = await Promise.all([
     getSettings(),
@@ -159,6 +161,9 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
       )}
       {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} />}
       {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} />}
+      {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} />}
+      {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} />}
+      {tab === "team" && actor.role === "super" && <TeamManager staff={staff} audit={audit} />}
       {tab === "settings" && actor.role === "super" && <SettingsModule s={s} staff={staff} audit={audit} />}
     </AdminShell>
   );

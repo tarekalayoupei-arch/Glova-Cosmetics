@@ -6,13 +6,16 @@ import type { AdminRole } from "@/lib/team";
 import { logout } from "./actions";
 
 export type SearchItem = { type: "Order" | "Product" | "Customer" | "Lead"; label: string; hint: string; href: string };
-export type Tab = "overview" | "orders" | "crm" | "products" | "promotions" | "subscribers" | "settings";
+export type Tab = "overview" | "orders" | "crm" | "products" | "warehouse" | "wholesale" | "promotions" | "subscribers" | "team" | "settings";
 
 const NAV: { id: Tab; label: string; icon: string }[] = [
   { id: "overview", label: "Overview", icon: "M3 12l9-8 9 8v8a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" },
   { id: "orders", label: "Orders", icon: "M4 8h16v12H4zM4 8l2-4h12l2 4M10 12h4" },
   { id: "crm", label: "CRM & Leads", icon: "M12 11a3.5 3.5 0 1 0-3.5-3.5A3.5 3.5 0 0 0 12 11zm-7 9a7 7 0 0 1 14 0" },
   { id: "products", label: "Products", icon: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12v9M4 7.5l8 4.5 8-4.5" },
+  { id: "warehouse", label: "Warehouse Inventory", icon: "M3 9h18v11H3zM7 9V5h10v4M7 13h4M7 16h7" },
+  { id: "wholesale", label: "Wholesale Catalog", icon: "M4 6h16M4 12h16M4 18h10M17 16l3 3-3 3" },
+  { id: "team", label: "Team & Audit", icon: "M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8M17 11h5M19 8v6" },
   { id: "promotions", label: "Promotions", icon: "M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2 8 12.7 4 8.8 9.5 8z" },
   { id: "subscribers", label: "Subscribers", icon: "M3 6h18v12H3zM3 7l9 6 9-6" },
   { id: "settings", label: "System Settings", icon: "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6" },
@@ -50,7 +53,7 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
     return () => cancelAnimationFrame(frame);
   }, [open]);
 
-  const allowedTabs = NAV.filter((item) => actor.role === "super" || (actor.role === "warehouse" ? ["orders", "products"].includes(item.id) : ["crm", "subscribers", "products"].includes(item.id)));
+  const allowedTabs = NAV.filter((item) => actor.role === "super" || (actor.role === "warehouse" ? ["orders", "products", "warehouse"].includes(item.id) : ["crm", "subscribers", "products", "wholesale"].includes(item.id)));
   const allowedTypes = actor.role === "super" ? ["Order", "Product", "Customer", "Lead"] : actor.role === "warehouse" ? ["Order", "Product"] : ["Customer", "Lead", "Product"];
   const filteredIndex = index.filter((item) => allowedTypes.includes(item.type));
   const results = useMemo(() => {

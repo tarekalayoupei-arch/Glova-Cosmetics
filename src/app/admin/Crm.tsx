@@ -2,9 +2,55 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { LeadStage, Note } from "@/lib/operations";
+import type { MouseEvent } from "react";
 import { addLeadNote, deleteEnquiry, setLeadStage } from "./actions";
 import ExportCsv from "./ExportCsv";
 import { whatsappNumber } from "@/lib/phone";
+
+/** Copies text to the clipboard; falls back to a temporary field where the Clipboard API is missing. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* Fall through to the older method. */
+  }
+  try {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    document.body.appendChild(field);
+    field.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(field);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Copies the e-mail when its button is clicked and shows "Copied email" briefly beside it. */
+function useCopiedEmail() {
+  const [copied, setCopied] = useState<number | null>(null);
+  useEffect(() => {
+    if (copied === null) return;
+    const timer = window.setTimeout(() => setCopied(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return {
+    copied,
+    copy: (id: number, email: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+      // Row clicks must not be triggered, and the address is copied in case Zoho asks for a login first.
+      event.stopPropagation();
+      setCopied(id);
+      void copyText(email);
+    },
+  };
+}
 
 export type LeadView = { id: number; name: string; email: string; phone: string; type: string; subject: string; message: string; company: string; createdAt: string; stage: LeadStage; notes: Note[] };
 export type CustomerView = { key: string; email: string; name: string; phone: string; spend: number; orders: number; lastOrder: string; tags: string[] };
@@ -25,6 +71,7 @@ export default function Crm({ customers, leads, currency, stages }: { customers:
   const [stage, setStage] = useState("all");
   const [notesFor, setNotesFor] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
+  const { copied, copy: copyEmail } = useCopiedEmail();
 
   useEffect(() => {
     setLeadQuery(new URLSearchParams(window.location.search).get("q") ?? "");
@@ -167,10 +214,11 @@ export default function Crm({ customers, leads, currency, stages }: { customers:
                       <div className="flex flex-wrap justify-end gap-2">
                         {digits ? <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Message this person on WhatsApp" className={`${action} border border-[#2f6b4a] text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white`}>WhatsApp</a> : <span title="No phone number was provided with this enquiry" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>WhatsApp</span>}
                         {lead.email.trim() ? (
-                          <a href={`https://mail.zoho.com/zm/#compose?to=${encodeURIComponent(lead.email.trim())}&subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Compose in Zoho Mail" className={`${action} border border-[#9a5d52] text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white`}>Email</a>
+                          <a href={`https://mail.zoho.com/zm/#mail/compose?to=${encodeURIComponent(lead.email.trim())}&subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} target="_blank" rel="noopener noreferrer" onClick={copyEmail(lead.id, lead.email.trim())} title="Compose in Zoho Mail — the e-mail address is copied as well" className={`${action} border border-[#9a5d52] text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white`}>Email</a>
                         ) : (
                           <span title="No e-mail address was provided with this enquiry" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>Email</span>
                         )}
+                          {copied === lead.id && <span role="status" className="rounded-full bg-[#2e1520] px-2 py-0.5 text-[10px] font-medium text-white">Copied email</span>}
                         <form action={deleteEnquiry}><input type="hidden" name="id" value={lead.id} /><button className={`${action} px-2 text-[#b2453a] underline underline-offset-4`}>Delete</button></form>
                       </div>
                     </td>

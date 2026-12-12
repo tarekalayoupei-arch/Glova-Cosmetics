@@ -2,9 +2,55 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { Note, OrderLine, OrderStatus } from "@/lib/operations";
+import type { MouseEvent } from "react";
 import { addOrderNote, setOrderStatus } from "./actions";
 import ExportCsv from "./ExportCsv";
 import { whatsappNumber } from "@/lib/phone";
+
+/** Copies text to the clipboard; falls back to a temporary field where the Clipboard API is missing. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* Fall through to the older method. */
+  }
+  try {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    document.body.appendChild(field);
+    field.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(field);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Copies the e-mail when its button is clicked and shows "Copied email" briefly beside it. */
+function useCopiedEmail() {
+  const [copied, setCopied] = useState<number | null>(null);
+  useEffect(() => {
+    if (copied === null) return;
+    const timer = window.setTimeout(() => setCopied(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return {
+    copied,
+    copy: (id: number, email: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+      // Row clicks must not be triggered, and the address is copied in case Zoho asks for a login first.
+      event.stopPropagation();
+      setCopied(id);
+      void copyText(email);
+    },
+  };
+}
 
 export type OrderView = {
   id: number; name: string; email: string; address: string; phone: string; total: number; createdAt: string;
@@ -34,6 +80,7 @@ export default function OrdersModule({ orders, currency, statuses }: { orders: O
   const [selected, setSelected] = useState<number[]>([]);
   const [invoice, setInvoice] = useState<OrderView | null>(null);
   const [notesFor, setNotesFor] = useState<number | null>(null);
+  const { copied, copy: copyEmail } = useCopiedEmail();
 
   // A search result from the global search ("?q=#12") opens with that order in the filter.
   useEffect(() => {
@@ -154,10 +201,11 @@ export default function OrdersModule({ orders, currency, statuses }: { orders: O
                       <span title="No phone number was provided with this order" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">WhatsApp</span>
                     )}
                     {order.email.trim() ? (
-                      <a href={`https://mail.zoho.com/zm/#compose?to=${encodeURIComponent(order.email.trim())}&subject=${encodeURIComponent(`Glova Cosmetics order #${order.id}`)}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Compose in Zoho Mail" className="rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Email</a>
+                      <a href={`https://mail.zoho.com/zm/#mail/compose?to=${encodeURIComponent(order.email.trim())}&subject=${encodeURIComponent(`Glova Cosmetics order #${order.id}`)}`} target="_blank" rel="noopener noreferrer" onClick={copyEmail(order.id, order.email.trim())} title="Compose in Zoho Mail — the e-mail address is copied as well" className="rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Email</a>
                     ) : (
                       <span title="No e-mail address was provided with this order" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">Email</span>
                     )}
+                      {copied === order.id && <span role="status" className="rounded-full bg-[#2e1520] px-2 py-0.5 text-[10px] font-medium text-white">Copied email</span>}
                     <button type="button" onClick={() => setInvoice(order)} className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs font-medium transition hover:border-[#9a5d52] hover:text-[#9a5d52]">Invoice</button>
                   </div>
                 </td>

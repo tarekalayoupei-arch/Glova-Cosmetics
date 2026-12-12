@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { enquiries, products, subscribers } from "@/db/schema";
 import { closeAdminSession, isAdmin, openAdminSession } from "@/lib/admin-auth";
 import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@/lib/settings";
+import { sendTestAlert } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
 import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo } from "@/lib/operations";
 
@@ -22,6 +23,9 @@ export async function logout() {
   redirect("/admin");
 }
 
+/** Settings that are on/off switches in System Settings. */
+const SWITCH_KEYS = ["enableOrdering", "enableCardPayment", "emailAlertsEnabled", "alertOnNewOrder", "alertOnWholesale", "alertOnBrandSupply", "alertOnContact"] as const;
+
 /** The eight footer policy fields, editable in the dedicated Policies tab. */
 const POLICY_KEYS = [
   "shippingPolicy", "shippingPolicyAr", "returnPolicy", "returnPolicyAr", "privacyPolicy", "privacyPolicyAr", "termsPolicy", "termsPolicyAr",
@@ -36,8 +40,10 @@ export async function updateSettings(fd: FormData) {
     if (k === "enableOrdering" || k === "enableCardPayment") continue;
     if (fd.has(k)) s[k] = String(fd.get(k) ?? "");
   }
-  if (fd.has("enableOrderingPresent")) s.enableOrdering = fd.get("enableOrdering") === "on" ? "true" : "false";
-  if (fd.has("enableCardPaymentPresent")) s.enableCardPayment = fd.get("enableCardPayment") === "on" ? "true" : "false";
+  // Every switch is a checkbox: an unchecked box sends nothing, so each one arrives with a "*Present" marker.
+  for (const key of SWITCH_KEYS) {
+    if (fd.has(`${key}Present`)) s[key] = fd.get(key) === "on" ? "true" : "false";
+  }
   await saveSettings(s);
   revalidatePath("/", "layout");
   redirect("/admin?tab=settings&saved=1");
@@ -304,4 +310,25 @@ export async function saveGallery(fd: FormData) {
   }
   revalidatePath("/", "layout");
   revalidatePath("/admin", "page");
+}
+
+/** Pauses or re-activates one promo code. The wanted state is sent by the button, so a double click cannot undo itself. */
+export async function togglePromoAction(fd: FormData) {
+  await guard();
+  const code = String(fd.get("code") ?? "");
+  const active = fd.get("active") === "true";
+  const list = await getPromos();
+  const promo = list.find((item) => item.code === code);
+  if (promo) {
+    promo.active = active;
+    await savePromos(list);
+  }
+  revalidatePath("/", "layout");
+  revalidatePath("/admin", "page");
+}
+
+/** Sends a sample alert to the saved notification recipient. */
+export async function sendTestEmail(): Promise<{ ok: boolean; message: string }> {
+  await guard();
+  return sendTestAlert();
 }

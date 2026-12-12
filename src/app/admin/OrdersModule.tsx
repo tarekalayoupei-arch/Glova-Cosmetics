@@ -27,7 +27,7 @@ function printDocument(title: string, body: string) {
   win.print();
 }
 
-export default function OrdersModule({ orders, currency, whatsapp, statuses }: { orders: OrderView[]; currency: string; whatsapp: string; statuses: { id: OrderStatus; label: string }[] }) {
+export default function OrdersModule({ orders, currency, statuses }: { orders: OrderView[]; currency: string; statuses: { id: OrderStatus; label: string }[] }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [payment, setPayment] = useState("all");
@@ -53,8 +53,9 @@ export default function OrdersModule({ orders, currency, whatsapp, statuses }: {
   const toggle = (id: number) => setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
 
   function whatsappHref(order: OrderView) {
-    const digits = whatsappNumber(order.phone);
-    if (!whatsapp || !digits) return "";
+    // The customer's number is enough to open WhatsApp; it may sit in the address of older orders.
+    const digits = whatsappNumber(order.phone || order.address);
+    if (!digits) return "";
     const text = `Hello ${order.name}, this is Glova Cosmetics. Your order #${order.id} is now: ${statusLabel(order.status)}. Total: ${money(order.total)}. Thank you for shopping with us!\nمرحباً ${order.name}، معك Glova Cosmetics. طلبك رقم ${order.id} أصبح الآن: ${STATUS_AR[order.status]}. الإجمالي: ${money(order.total)}. شكراً لتسوّقك معنا!`;
     return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
   }
@@ -147,7 +148,12 @@ export default function OrdersModule({ orders, currency, whatsapp, statuses }: {
                 </td>
                 <td className="px-3 py-[var(--cell)]">
                   <div className="flex flex-wrap gap-2">
-                    {whatsappHref(order) ? <a href={whatsappHref(order)} target="_blank" rel="noopener noreferrer" className="rounded-full border border-[#2f6b4a] px-3 py-1.5 text-xs font-medium text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white">WhatsApp</a> : <span title="No phone number" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">WhatsApp</span>}
+                    {whatsappHref(order) ? (
+                      <a href={whatsappHref(order)} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Message this customer on WhatsApp" className="rounded-full border border-[#2f6b4a] px-3 py-1.5 text-xs font-medium text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white">WhatsApp</a>
+                    ) : (
+                      <span title="No phone number was provided with this order" className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs text-[#9a8a85]">WhatsApp</span>
+                    )}
+                    <a href={`mailto:${order.email}?subject=${encodeURIComponent(`Glova Cosmetics order #${order.id}`)}`} onClick={(event) => event.stopPropagation()} title="Send an e-mail to this customer" className="rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white">Email</a>
                     <button type="button" onClick={() => setInvoice(order)} className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs font-medium transition hover:border-[#9a5d52] hover:text-[#9a5d52]">Invoice</button>
                   </div>
                 </td>

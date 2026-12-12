@@ -19,7 +19,7 @@ const panel = "rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs";
 const input = "rounded-lg border border-[#dfc1b5] bg-white px-3 py-2 text-sm outline-none focus:border-[#9a5d52]";
 const action = "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium";
 
-export default function Crm({ customers, leads, currency, whatsapp, stages }: { customers: CustomerView[]; leads: LeadView[]; currency: string; whatsapp: string; stages: { id: LeadStage; label: string }[] }) {
+export default function Crm({ customers, leads, currency, stages }: { customers: CustomerView[]; leads: LeadView[]; currency: string; stages: { id: LeadStage; label: string }[] }) {
   const [customerQuery, setCustomerQuery] = useState("");
   const [leadQuery, setLeadQuery] = useState("");
   const [stage, setStage] = useState("all");
@@ -165,8 +165,8 @@ export default function Crm({ customers, leads, currency, whatsapp, stages }: { 
                     </td>
                     <td className="px-3 py-[var(--cell)] pr-5">
                       <div className="flex flex-wrap justify-end gap-2">
-                        {whatsapp && digits ? <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" className={`${action} border border-[#2f6b4a] text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white`}>WhatsApp</a> : <span title="No phone number" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>WhatsApp</span>}
-                        <a href={`mailto:${lead.email}?subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} className={`${action} border border-[#9a5d52] text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white`}>Email</a>
+                        {digits ? <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} title="Message this person on WhatsApp" className={`${action} border border-[#2f6b4a] text-[#2f6b4a] transition hover:bg-[#2f6b4a] hover:text-white`}>WhatsApp</a> : <span title="No phone number was provided with this enquiry" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>WhatsApp</span>}
+                        <a href={`mailto:${lead.email}?subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} onClick={(event) => event.stopPropagation()} title="Send an e-mail" className={`${action} border border-[#9a5d52] text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white`}>Email</a>
                         <form action={deleteEnquiry}><input type="hidden" name="id" value={lead.id} /><button className={`${action} px-2 text-[#b2453a] underline underline-offset-4`}>Delete</button></form>
                       </div>
                     </td>

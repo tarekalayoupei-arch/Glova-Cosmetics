@@ -24,12 +24,12 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
   const [term, setTerm] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Ctrl+F (Cmd+F on a Mac) or "/" opens the global search instead of the browser's find bar.
+  // Alt+Shift+S (or "/") opens the global search. Ctrl+F is left to the browser.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing = !!target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      if (event.altKey && event.shiftKey && (event.key.toLowerCase() === "s" || event.code === "KeyS")) {
         event.preventDefault();
         setOpen((value) => !value);
       } else if (event.key === "/" && !typing) {
@@ -88,7 +88,7 @@ export default function AdminShell({ brandName, tab, badges, index, children }: 
           <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-3 rounded-full border border-[#dfc1b5] bg-white px-4 py-2.5 text-start text-sm text-[#6b5a56] transition hover:border-[#9a5d52] lg:max-w-xl">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.8-3.8" /></svg>
             <span className="truncate">Search orders, products, customers, leads…</span>
-            <kbd className="ms-auto hidden rounded border border-[#dfc1b5] px-1.5 text-[11px] text-[#9a5d52] sm:block">Ctrl F</kbd>
+            <kbd className="ms-auto hidden rounded border border-[#dfc1b5] px-1.5 text-[11px] text-[#9a5d52] sm:block">Alt+Shift+S</kbd>
           </button>
           <div className="flex items-center gap-3 text-sm">
             <a href="/" target="_blank" rel="noreferrer" className="hidden text-[#9a5d52] underline underline-offset-4 lg:inline">View site ↗</a>

@@ -92,8 +92,8 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
     <AdminShell brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length }} index={index}>
       {params.saved && <div className="mb-4 rounded-xl border border-[#bfe0c8] bg-[#e9f6ee] px-4 py-3 text-sm text-[#1d5634]">Saved successfully ✓</div>}
       {tab === "overview" && <Overview stats={stats} currency={s.currency} />}
-      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} whatsapp={s.whatsapp} statuses={ORDER_STATUSES} />}
-      {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} whatsapp={s.whatsapp} stages={LEAD_STAGES} />}
+      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} />}
+      {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
         <SubscribersManager

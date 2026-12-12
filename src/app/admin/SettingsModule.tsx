@@ -5,8 +5,9 @@ import type { SiteSettings } from "@/lib/settings";
 import ImageInput from "./ImageInput";
 import { updatePolicies, updateSettings } from "./actions";
 import BrandsManager from "./BrandsManager";
+import TestEmailButton from "./TestEmailButton";
 
-type FieldType = "color" | "area" | "areaAr" | "image";
+type FieldType = "color" | "area" | "areaAr" | "image" | "email";
 const GROUPS: { id: string; title: string; text: string; fields: [keyof SiteSettings, string, FieldType?][] }[] = [
   { id: "brand", title: "Brand identity", text: "Company name, logo, colours and the announcement bar.", fields: [
     ["brandName", "Company name"], ["logoUrl", "Logo image", "image"], ["currency", "Currency prefix (e.g. AED )"], ["primaryColor", "Primary rose-bronze color", "color"], ["darkColor", "Dark plum/espresso color", "color"], ["bgColor", "Page background color", "color"], ["cardColor", "Card surface tint", "color"], ["borderColor", "Divider / border color", "color"], ["announcement", "Top metallic ribbon text"],
@@ -14,6 +15,12 @@ const GROUPS: { id: string; title: string; text: string; fields: [keyof SiteSett
   { id: "delivery", title: "Dynamic delivery controls & payment", text: "The bag charges the delivery fee below the free-delivery amount. Amounts are in AED.", fields: [
     ["freeShippingThreshold", "Free delivery from (AED)"], ["shippingFee", "Delivery fee (AED)"],
   ] },
+  {
+    id: "alerts",
+    title: "Email Notifications & Alerts",
+    text: "Choose what the team is told about and where the alerts go.",
+    fields: [["alertRecipientEmail", "Notification recipient e-mail", "email"]],
+  },
   { id: "hero", title: "Hero section", text: "The slider at the top of the home page.", fields: [
     ["heroImage", "Hero image 1", "image"], ["heroImage2", "Hero image 2 (optional)", "image"], ["heroImage3", "Hero image 3 (optional)", "image"], ["heroImage4", "Hero image 4 (optional)", "image"], ["heroImage5", "Hero image 5 (optional)", "image"], ["heroImage6", "Hero image 6 (optional)", "image"], ["heroImage7", "Hero image 7 (optional)", "image"], ["heroImage8", "Hero image 8 (optional)", "image"],
     ["heroEyebrow", "Small text above the headline"], ["heroEyebrowAr", "Small text above the headline (Arabic)"], ["heroTitle", "Headline on the image (English)"], ["heroTitleAr", "Headline on the image (Arabic)"], ["heroSubtitle", "Company description (English)", "area"], ["heroSubtitleAr", "Company description (Arabic)", "area"], ["heroButton", "Primary button text (English)"], ["heroButtonAr", "Primary button text (Arabic)"], ["heroSecondaryButton", "Secondary button text (English)"], ["heroSecondaryButtonAr", "Secondary button text (Arabic)"], ["shopTitle", "Catalog section title"],
@@ -48,6 +55,41 @@ const POLICIES: { title: string; en: keyof SiteSettings; ar: keyof SiteSettings 
 const inp = "w-full border border-[#dfc1b5] rounded-lg px-3 py-2 text-sm bg-white";
 const section = "rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs";
 
+/** The alert switches and the test button of the "Email Notifications & Alerts" card. */
+const ALERT_SWITCHES: [keyof SiteSettings, string][] = [
+  ["alertOnNewOrder", "Notify on new customer orders"],
+  ["alertOnWholesale", "Notify on Wholesale Buyer requests"],
+  ["alertOnBrandSupply", "Notify on Korean Brand Supplier applications"],
+  ["alertOnContact", "Notify on general contact / product enquiries"],
+];
+
+function AlertsPanel({ s }: { s: SiteSettings }) {
+  const toggle = "flex items-center gap-3 text-sm";
+  const savedRecipient = s.alertRecipientEmail.trim() || s.contactEmail.trim();
+  return (
+    <div className="space-y-3 rounded-xl border border-[#dfc1b5]/60 bg-[#fdf8f6] p-4 md:col-span-3">
+      <input type="hidden" name="emailAlertsEnabledPresent" value="1" />
+      {ALERT_SWITCHES.map(([key]) => (
+        <input key={key} type="hidden" name={`${key}Present`} value="1" />
+      ))}
+      <label className={toggle}>
+        <input type="checkbox" name="emailAlertsEnabled" defaultChecked={s.emailAlertsEnabled !== "false"} className="h-4 w-4 accent-[#9a5d52]" />
+        <span className="font-medium">Enable email notifications</span>
+      </label>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {ALERT_SWITCHES.map(([key, label]) => (
+          <label key={key} className={toggle}>
+            <input type="checkbox" name={key} defaultChecked={s[key] !== "false"} className="h-4 w-4 accent-[#9a5d52]" />
+            {label}
+          </label>
+        ))}
+      </div>
+      <TestEmailButton savedRecipient={savedRecipient} />
+      <p className="text-xs leading-5 text-[#6b5a56]">Alerts are sent with the Resend API. Add RESEND_API_KEY in your hosting dashboard to start sending. Click “Save all changes” to apply changes made on this card.</p>
+    </div>
+  );
+}
+
 export default function SettingsModule({ s }: { s: SiteSettings }) {
   const [preset, setPreset] = useState("");
   function applyAnnouncement(text: string) {
@@ -74,6 +116,7 @@ export default function SettingsModule({ s }: { s: SiteSettings }) {
               <span className="mt-1 block text-xs text-[#6b5a56]">{group.text}</span>
             </summary>
             <div className="grid gap-4 px-5 pb-5 md:grid-cols-3">
+              {group.id === "alerts" && <AlertsPanel s={s} />}
               {group.id === "delivery" && (
                 <>
                   <label className="flex items-center gap-3 text-sm"><input type="checkbox" name="enableOrdering" defaultChecked={s.enableOrdering === "true"} className="h-4 w-4 accent-[#9a5d52]" /><span>Enable ordering, prices & shopping bag</span></label>
@@ -92,6 +135,8 @@ export default function SettingsModule({ s }: { s: SiteSettings }) {
                       <input type="color" name={key} defaultValue={s[key]} className="h-10 w-12 rounded border border-[#dfc1b5]" />
                       <span className="font-mono text-xs text-[#9a5d52]">{s[key]}</span>
                     </div>
+                  ) : type === "email" ? (
+                    <input name={key} type="email" defaultValue={s[key]} placeholder={s.contactEmail} className={inp} />
                   ) : type === "image" ? (
                     <ImageInput name={key} defaultValue={s[key]} />
                   ) : (

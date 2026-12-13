@@ -53,6 +53,15 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     image: product.image,
     brand: { "@type": "Brand", name: product.brand },
     category: product.category,
+    // Google requires an offer for Product rich results. It mirrors the price and availability shown on the page.
+    // Prices are stored in fils, so the value is converted to AED; no reviews are invented.
+    offers: {
+      "@type": "Offer",
+      priceCurrency: "AED",
+      price: (product.price / 100).toFixed(2),
+      availability: product.stock === 0 ? "https://schema.org/OutOfStock" : "https://schema.org/InStock",
+      url: "https://glova.ae/products/" + product.id,
+    },
   };
 
   return (

@@ -39,15 +39,22 @@ function barcodeSvg(value: string) {
     for (let index = 0; index < 9; index++) { const width = pattern[index] === "1" ? 3 : 1; if (index % 2 === 0) bars.push(`<rect x="${x}" y="0" width="${width}" height="60" fill="#111"/>`); x += width; }
     x += 1;
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${x + 10} 60" width="${Math.min(720, x * 2)}" height="60" role="img" aria-label="Barcode ${text}">${bars.join("")}</svg>`;
+  const totalWidth = x + 10;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} 64" preserveAspectRatio="xMidYMid meet" style="width:100%;max-width:100%;height:64px;display:block" role="img" aria-label="Barcode ${text}">${bars.join("")}</svg>`;
 }
-function printDocument(title: string, body: string) {
-  const win = window.open("", "_blank", "width=900,height=900"); if (!win) return;
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:Arial,sans-serif;color:#2e1520;margin:36px}h1{color:#9a5d52}table{width:100%;border-collapse:collapse;margin-top:20px;font-size:12px}th,td{padding:8px;border-bottom:1px solid #dfc1b5;text-align:left}.meta{line-height:1.65}.total{text-align:right;font-size:15px;margin-top:16px}.barcode{margin-top:28px;padding:16px;border:1px solid #2e1520;text-align:center}@media print{body{margin:10mm}}</style></head><body>${body}</body></html>`);
-  win.document.close(); win.focus(); win.print();
+function printWindow(title: string, styles: string, body: string) {
+  const win = window.open("", "_blank", "width=900,height=900");
+  if (!win) return;
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>${styles}</style></head><body>${body}</body></html>`);
+  win.document.close();
+  win.focus();
+  win.print();
+}
+function escapeHtml(value: unknown) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] || char);
 }
 
-export default function OrdersModule({ orders, currency, statuses, costs = {}, canViewProfit = false, canDelete = false }: { orders: OrderView[]; currency: string; statuses: { id: OrderStatus; label: string }[]; costs?: Record<number, number>; canViewProfit?: boolean; canDelete?: boolean }) {
+export default function OrdersModule({ orders, currency, statuses, costs = {}, canViewProfit = false, canDelete = false, trn = "" }: { orders: OrderView[]; currency: string; statuses: { id: OrderStatus; label: string }[]; costs?: Record<number, number>; canViewProfit?: boolean; canDelete?: boolean; trn?: string }) {
   const [query, setQuery] = useState(""); const [status, setStatus] = useState("all"); const [payment, setPayment] = useState("all");
 const [invoice, setInvoice] = useState<OrderView | null>(null); const [notesFor, setNotesFor] = useState<number | null>(null);
   const router = useRouter();
@@ -110,14 +117,42 @@ const [invoice, setInvoice] = useState<OrderView | null>(null); const [notesFor,
     const text = `Hello ${order.name}, your Glova order #${order.id} is now: ${statusLabel(order.status)}. Total: ${money(order.total)}.${dispatch}\nمرحباً ${order.name}، حالة طلبك #${order.id}: ${STATUS_AR[order.status]}.`;
     return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
   }
-  function printOrder(order: OrderView, kind: "invoice" | "slip") {
+  function printBoxLabel(order: OrderView) {
     if (!verified(order)) return;
     const code = order.awb || `GLV-${order.id}`;
-    const rows = order.items.map((line) => `<tr><td>${line.brand} ${line.name}${line.size ? ` · ${line.size}` : ""}</td><td>${line.qty}</td><td>${packedQty(order.id, line.id)}</td><td>${money(line.price * line.qty)}</td></tr>`).join("");
-    const barcode = `<div class="barcode">${barcodeSvg(code)}<p><b>${code}</b><br>Order #${order.id}${order.courier ? ` · ${order.courier}` : ""}</p></div>`;
-    const head = `<h1>Glova Cosmetics</h1><h2>${kind === "invoice" ? "Tax invoice" : "Pick & Pack Barcode Slip"} · #${order.id}</h2><p class="meta">${date(order.createdAt)} · ${statusLabel(order.status)} · ${order.payment === "card" ? "Card" : "COD"}<br><b>${order.name}</b> · ${order.email} · ${order.phone}<br>${order.address}<br>Courier: ${order.courier || "—"} · AWB: ${order.awb || "—"}<br><b style="color:#1d5634">✓ Packed quantities verified</b></p>`;
-    const totals = kind === "invoice" ? `<p class="total"><b>Total: ${money(order.total)}</b></p>` : "";
-    printDocument(`${kind} #${order.id}`, `${head}<table><thead><tr><th>Product</th><th>Ordered</th><th>Packed</th><th>Line total</th></tr></thead><tbody>${rows}</tbody></table>${totals}${barcode}`);
+    const pieces = order.items.reduce((sum, line) => sum + line.qty, 0);
+    const address = escapeHtml(addressOnly(order.address));
+    const body = `<main class="label"><header><b>Glova Cosmetics</b><span>Dubai, UAE</span></header><div class="rule"></div><section class="meta"><strong>ORDER #${order.id}</strong><span>${date(order.createdAt)}</span></section><section class="recipient"><small>RECIPIENT</small><h2>${escapeHtml(order.name)}</h2><p>${escapeHtml(order.phone || "—")}</p><p>${address}</p></section><section class="shipping"><p><b>Courier:</b> ${escapeHtml(order.courier || "Glova delivery partner")}</p><p><b>Total pieces:</b> ${pieces}</p><p><b>Payment:</b> ${order.payment === "card" ? "PAID" : "COD"}</p></section><section class="barcode">${barcodeSvg(code)}<p>${escapeHtml(code)}</p></section></main>`;
+    const styles = `@page{size:100mm 150mm;margin:3mm}*{box-sizing:border-box}body{margin:0;width:94mm;height:144mm;overflow:hidden;page-break-inside:avoid;font-family:Arial,sans-serif;color:#111;font-size:9pt}.label{width:94mm;height:144mm;overflow:hidden;page-break-inside:avoid;display:flex;flex-direction:column}header{display:flex;justify-content:space-between;align-items:end;font-size:12pt}header span{font-size:8pt}.rule{border-bottom:2px solid #111;margin:2mm 0}.meta{display:flex;justify-content:space-between;font-size:10pt}.recipient{margin-top:3mm}.recipient small{font-size:7pt}.recipient h2{margin:1mm 0;font-size:14pt}.recipient p{margin:1mm 0;line-height:1.3}.shipping{margin-top:3mm;padding-top:2mm;border-top:1px solid #777}.shipping p{margin:1mm 0}.barcode{margin-top:auto;padding-top:2mm;width:100%;max-width:100%;overflow:hidden;text-align:center;page-break-inside:avoid}.barcode svg{width:100%!important;max-width:100%!important;height:15mm!important}.barcode p{margin:1mm 0 0;font-weight:bold;font-size:9pt;letter-spacing:.4px;overflow-wrap:anywhere}`;
+    printWindow(`Box label #${order.id}`, styles, body);
+  }
+
+  function printInvoice(order: OrderView) {
+    if (!verified(order)) return;
+    const merchandise = order.items.reduce((sum, line) => sum + line.price * line.qty, 0);
+    const shippingMatch = /Shipping:\s*AED\s*([\d.]+)/i.exec(order.address);
+    const discountMatch = /Discount:\s*AED\s*([\d.]+)/i.exec(order.address);
+    let shipping = shippingMatch ? Math.round(Number(shippingMatch[1]) * 100) : 0;
+    let discount = discountMatch ? Math.round(Number(discountMatch[1]) * 100) : 0;
+    if (!shippingMatch && !discountMatch) {
+      const adjustment = order.total - merchandise;
+      if (adjustment >= 0) shipping = adjustment;
+      else discount = -adjustment;
+    } else if (!shippingMatch) shipping = Math.max(0, order.total - merchandise + discount);
+    else if (!discountMatch) discount = Math.max(0, merchandise + shipping - order.total);
+    const subtotalEx = merchandise / 1.05;
+    const shippingEx = shipping / 1.05;
+    const discountEx = discount / 1.05;
+    const vat = order.total - (subtotalEx + shippingEx - discountEx);
+    const address = escapeHtml(addressOnly(order.address));
+    const rows = order.items.map((line, index) => {
+      const gross = line.price * line.qty;
+      const lineEx = gross / 1.05;
+      return `<tr><td>${index + 1}</td><td>${escapeHtml(`${line.brand} ${line.name}`)}<small>${escapeHtml(line.size || `SKU-${line.id}`)}</small></td><td>${line.qty}</td><td>${money(line.price / 1.05)}</td><td>${money(gross - lineEx)}</td><td>${money(gross)}</td></tr>`;
+    }).join("");
+    const body = `<header class="head"><div><h1>Glova Cosmetics</h1><p>Glova Swiss General Trading L.L.C<br>Business Bay, Dubai, UAE${trn ? `<br>TRN: ${escapeHtml(trn)}` : ""}</p></div><div class="invoice-title"><h2>UAE TAX INVOICE</h2><p><b>Invoice #INV-${order.id}</b><br>Order #${order.id}<br>Invoice Date: ${date(order.createdAt)}<br>Payment Method: ${order.payment === "card" ? "Online Card" : "COD"}</p></div></header><section class="parties"><div><h3>BILL TO</h3><p><b>${escapeHtml(order.name)}</b><br>${escapeHtml(order.phone || "—")}<br>${escapeHtml(order.email)}</p></div><div><h3>SHIP TO</h3><p>${address}</p></div></section><table><thead><tr><th>#</th><th>Product Description & Size</th><th>Qty</th><th>Unit Price<br>(Excl. VAT)</th><th>VAT (5%)</th><th>Line Total<br>(Incl. VAT AED)</th></tr></thead><tbody>${rows}</tbody></table><section class="summary"><table><tr><td>Subtotal (Excl. VAT)</td><td>${money(subtotalEx)}</td></tr><tr><td>Shipping / Delivery Fee</td><td>${money(shippingEx)}</td></tr>${discount > 0 ? `<tr><td>Promo Discount ${escapeHtml(order.promo)}</td><td>−${money(discountEx)}</td></tr>` : ""}<tr><td>UAE VAT (5%)</td><td>${money(vat)}</td></tr><tr class="grand"><td>Grand Total (AED)</td><td>${money(order.total)}</td></tr></table></section><footer>Thank you for choosing Glova Cosmetics.<br>This is a computer-generated UAE VAT tax invoice. Prices above are shown in AED and include VAT where indicated.</footer>`;
+    const styles = `@page{size:A4;margin:14mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#2e1520;font-size:10pt}h1{font-family:Georgia,serif;font-style:italic;color:#9a5d52;margin:0;font-size:30px}p{margin:4px 0;line-height:1.5}.head{display:flex;justify-content:space-between;border-bottom:2px solid #9a5d52;padding-bottom:18px}.invoice-title{text-align:right}.invoice-title h2{font-size:19px;letter-spacing:1px}.parties{display:grid;grid-template-columns:1fr 1fr;gap:25px;margin:22px 0}.parties>div{padding:12px;background:#fdf0eb;border:1px solid #dfc1b5;border-radius:8px}.parties h3{margin:0 0 8px;color:#9a5d52;font-size:10px;letter-spacing:1px}table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid #dfc1b5;text-align:left;vertical-align:top}th{background:#f7f1ee;color:#9a5d52;font-size:9px;text-transform:uppercase}td small{display:block;color:#6b5a56;margin-top:3px}tr{page-break-inside:avoid}.summary{display:flex;justify-content:flex-end;margin-top:22px}.summary table{width:78mm}.summary td{padding:7px}.summary td:last-child{text-align:right}.grand td{font-size:14px;font-weight:bold;border-top:2px solid #2e1520;border-bottom:2px solid #2e1520}footer{margin-top:35px;padding-top:12px;border-top:1px solid #dfc1b5;text-align:center;color:#6b5a56;font-size:9px;line-height:1.6}`;
+    printWindow(`UAE Tax Invoice INV-${order.id}`, styles, body);
   }
   const csv = [["Order", "Date", "Customer", "Email", "Phone", "Payment", "Status", "Courier", "AWB", "Total AED"], ...shown.map((order) => [order.id, date(order.createdAt), order.name, order.email, order.phone, order.payment, order.status, order.courier || "", order.awb || "", (order.total / 100).toFixed(2)])];
 
@@ -144,6 +179,6 @@ const [invoice, setInvoice] = useState<OrderView | null>(null); const [notesFor,
     {preview && <div className="pointer-events-none fixed z-[65] h-[180px] w-[180px] overflow-hidden rounded-xl border border-[#dfc1b5] bg-white shadow-2xl" style={{ left: preview.x, top: preview.y }}><img src={preview.src} alt="Product preview" className="h-full w-full object-contain p-2" /></div>}
     {zoomImage && <div className="fixed inset-0 z-[70] flex items-center justify-center bg-white/95 p-5" onClick={() => setZoomImage("")}><img src={zoomImage} alt="Full-size product inspection" onClick={(event) => event.stopPropagation()} className="max-h-[90vh] max-w-[90vw] rounded-xl border border-[#dfc1b5] bg-white object-contain shadow-2xl" /></div>}
 
-    {invoice && <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#2e1520]/60 p-4" onClick={() => setInvoice(null)}><section role="dialog" aria-modal="true" aria-label={`Invoice and barcode slip ${invoice.id}`} className="w-full max-w-3xl rounded-2xl bg-white p-6" onClick={(event) => event.stopPropagation()}><div className="flex items-center justify-between"><div><h2 className="font-serif text-2xl italic text-[#9a5d52]">Invoice & Barcode Slip · #{invoice.id}</h2><p className="mt-1 text-sm font-medium text-[#1d5634]">✓ Verified — all packed quantities match.</p></div><button onClick={() => setInvoice(null)} className="h-9 w-9 rounded-full border border-[#dfc1b5] text-xl">×</button></div><div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-xl bg-[#fdf0eb] p-4 text-sm leading-6"><b>{invoice.name}</b><br />{invoice.email}<br />{invoice.phone}<br />Total: {money(invoice.total)}<br />Courier: {invoice.courier || "—"}<br />AWB: {invoice.awb || "—"}</div><div className="rounded-xl border border-[#2e1520] p-3 text-center" dangerouslySetInnerHTML={{ __html: `${barcodeSvg(invoice.awb || `GLV-${invoice.id}`)}<p class="mt-2 text-xs font-semibold">${invoice.awb || `GLV-${invoice.id}`}</p>` }} /></div><div className="mt-4 space-y-1 text-xs">{invoice.items.map((line) => <p key={line.id} className="flex justify-between border-b border-[#f1e4df] py-2"><span>{line.brand} {line.name} · {line.size}</span><b>{line.qty} / {packedQty(invoice.id, line.id)} verified</b></p>)}</div><div className="mt-5 flex flex-wrap gap-3"><button onClick={() => printOrder(invoice, "invoice")} className="rounded-full bg-[#2e1520] px-5 py-2.5 text-xs text-white">Print Invoice</button><button onClick={() => printOrder(invoice, "slip")} className="rounded-full border border-[#9a5d52] px-5 py-2.5 text-xs text-[#9a5d52]">Print Barcode Packing Slip</button></div></section></div>}
+    {invoice && <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#2e1520]/60 p-4" onClick={() => setInvoice(null)}><section role="dialog" aria-modal="true" aria-label={`Invoice and barcode slip ${invoice.id}`} className="w-full max-w-3xl rounded-2xl bg-white p-6" onClick={(event) => event.stopPropagation()}><div className="flex items-center justify-between"><div><h2 className="font-serif text-2xl italic text-[#9a5d52]">Invoice & Barcode Slip · #{invoice.id}</h2><p className="mt-1 text-sm font-medium text-[#1d5634]">✓ Verified — all packed quantities match.</p></div><button onClick={() => setInvoice(null)} className="h-9 w-9 rounded-full border border-[#dfc1b5] text-xl">×</button></div><div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-xl bg-[#fdf0eb] p-4 text-sm leading-6"><b>{invoice.name}</b><br />{invoice.email}<br />{invoice.phone}<br />Total: {money(invoice.total)}<br />Courier: {invoice.courier || "—"}<br />AWB: {invoice.awb || "—"}</div><div className="rounded-xl border border-[#2e1520] p-3 text-center" dangerouslySetInnerHTML={{ __html: `${barcodeSvg(invoice.awb || `GLV-${invoice.id}`)}<p class="mt-2 text-xs font-semibold">${invoice.awb || `GLV-${invoice.id}`}</p>` }} /></div><div className="mt-4 space-y-1 text-xs">{invoice.items.map((line) => <p key={line.id} className="flex justify-between border-b border-[#f1e4df] py-2"><span>{line.brand} {line.name} · {line.size}</span><b>{line.qty} / {packedQty(invoice.id, line.id)} verified</b></p>)}</div><div className="mt-5 flex flex-wrap gap-3"><button onClick={() => printInvoice(invoice)} className="rounded-full bg-[#2e1520] px-5 py-2.5 text-xs text-white">Print Invoice</button><button onClick={() => printBoxLabel(invoice)} className="rounded-full border border-[#9a5d52] px-5 py-2.5 text-xs text-[#9a5d52]">Print Box Label</button></div></section></div>}
   </div>;
 }

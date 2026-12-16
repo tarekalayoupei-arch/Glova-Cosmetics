@@ -3,12 +3,13 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { enquiries, products, subscribers } from "@/db/schema";
+import { enquiries, orders, products, subscribers } from "@/db/schema";
 import { closeAdminSession, getAdminActor, openAdminSession, openStaffSession } from "@/lib/admin-auth";
 import type { AdminRole } from "@/lib/team";
 import { removeStaffAccount, saveStaffAccount, setStaffActive } from "@/lib/team";
 import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@/lib/settings";
-import { sendTestAlert } from "@/lib/notify";
+import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
+import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
 import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit } from "@/lib/operations";
 
@@ -16,6 +17,44 @@ async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
   const actor = await getAdminActor();
   if (!actor || !roles.includes(actor.role)) redirect(actor ? "/admin" : "/admin?login=invalid");
   return actor;
+}
+
+async function deliverCustomerNotification(id: number, status: CustomerOrderStatus, courier: string, awb: string, force = false): Promise<CustomerNotifyResult> {
+  const meta = await getOrderMeta();
+  const current = meta[id];
+  if (!force && current?.customerNotifiedStatus === status && current.customerNotifiedAt && !current.customerNotifyError) {
+    return { ok: true, sentAt: current.customerNotifiedAt, status };
+  }
+  const [order] = await db.select({ id: orders.id, email: orders.email, name: orders.name }).from(orders).where(eq(orders.id, id)).limit(1);
+  if (!order) return { ok: false, error: "Order not found.", status };
+  const result = await notifyCustomerOrderStatus(order, status, courier, awb);
+  meta[id] = {
+    ...current,
+    customerNotifiedStatus: status,
+    customerNotifiedAt: result.sentAt || current?.customerNotifiedAt,
+    customerNotifyError: result.error || "",
+  };
+  await saveOrderMeta(meta);
+  return result;
+}
+
+export async function getCustomerNotificationMeta(id: number) {
+  await guard(["super", "warehouse"]);
+  const meta = await getOrderMeta();
+  return {
+    status: meta[id]?.customerNotifiedStatus || "",
+    at: meta[id]?.customerNotifiedAt || "",
+    error: meta[id]?.customerNotifyError || "",
+  };
+}
+
+export async function resendCustomerNotification(id: number) {
+  await guard(["super", "warehouse"]);
+  const meta = await getOrderMeta();
+  const status: CustomerOrderStatus = (meta[id]?.customerNotifiedStatus || meta[id]?.status) === "out" ? "out" : "packing";
+  const result = await deliverCustomerNotification(id, status, meta[id]?.courier || "", meta[id]?.awb || "", true);
+  revalidatePath("/admin", "page");
+  return result;
 }
 
 export async function login(fd: FormData) {
@@ -183,13 +222,32 @@ export async function setOrderStatus(fd: FormData) {
   if (!targets.length && Number(fd.get("id"))) targets.push(Number(fd.get("id")));
   if (STATUS_IDS.includes(status)) {
     const meta = await getOrderMeta();
+    const transitions: { id: number; previous?: OrderStatus; courier: string; awb: string }[] = [];
     for (const id of targets) {
+      transitions.push({ id, previous: meta[id]?.status, courier: meta[id]?.courier || "", awb: meta[id]?.awb || "" });
       meta[id] = { ...meta[id], status: status as OrderStatus, payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [] };
     }
     await saveOrderMeta(meta);
     await recordAudit(actor.name, "Order status", `${targets.map((id) => `#${id}`).join(", ")} → ${status}`);
+    if (status === "packing" || status === "out") {
+      for (const transition of transitions) {
+        const readyToShip = status === "packing" || (!!transition.courier && !!transition.awb);
+        if (readyToShip && transition.previous !== status) await deliverCustomerNotification(transition.id, status, transition.courier, transition.awb);
+      }
+    }
   }
   revalidatePath("/admin", "page");
+}
+
+export async function advanceOrderAndNotify(id: number, status: "packing" | "out") {
+  const fd = new FormData(); fd.set("id", String(id)); fd.set("status", status);
+  await setOrderStatus(fd);
+  const meta = await getOrderMeta();
+  return {
+    status: meta[id]?.customerNotifiedStatus || "",
+    at: meta[id]?.customerNotifiedAt || "",
+    error: meta[id]?.customerNotifyError || "",
+  };
 }
 
 export async function addOrderNote(fd: FormData) {
@@ -365,9 +423,14 @@ export async function setShipment(fd: FormData) {
   const courier = String(fd.get("courier") || "").slice(0, 80);
   const awb = String(fd.get("awb") || "").trim().slice(0, 100);
   const meta = await getOrderMeta();
-  meta[id] = { ...meta[id], status: meta[id]?.status ?? "new", payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [], courier, awb };
+  const previous = meta[id];
+  const complete = !!courier && !!awb && previous?.status !== "cancelled";
+  meta[id] = { ...meta[id], status: complete ? "out" : meta[id]?.status ?? "new", payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [], courier, awb };
   await saveOrderMeta(meta);
   await recordAudit(actor.name, "Shipment", `Order #${id}: ${courier} ${awb}`);
+  if (complete && (previous?.status !== "out" || previous?.courier !== courier || previous?.awb !== awb || !previous?.customerNotifiedAt || previous?.customerNotifyError)) {
+    await deliverCustomerNotification(id, "out", courier, awb, previous?.courier !== courier || previous?.awb !== awb);
+  }
   revalidatePath("/admin", "page");
 }
 

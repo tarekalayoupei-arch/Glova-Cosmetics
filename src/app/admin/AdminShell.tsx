@@ -89,17 +89,17 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
   const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: badges.stock };
 
   return (
-    <div className={`min-h-screen bg-[#f7f1ee] text-[#2e1520] ${pinned ? "lg:grid lg:grid-cols-[256px_minmax(0,1fr)]" : ""}`} style={{ "--cell": "0.8rem" } as CSSProperties}>
-      <aside aria-hidden={!pinned && !sidebarOpen} className={`bg-[#2e1520] text-[#f1e2dc] ${pinned ? "fixed inset-y-0 left-0 z-50 flex w-72 flex-col lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto" : `fixed inset-y-0 left-0 z-50 flex w-72 flex-col transition-transform duration-300 ${sidebarOpen ? "visible translate-x-0" : "invisible -translate-x-full"}`}`}>
-        <div className="px-5 pb-2 pt-6">
-          <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-[#c9a19a]">Glova Control Center</p><p className="mt-1 font-serif text-2xl italic">{brandName}</p></div><button type="button" onClick={togglePin} aria-pressed={pinned} className={`rounded-lg border px-2.5 py-1.5 text-[10px] ${pinned ? "border-[#dfc1b5] bg-[#dfc1b5] text-[#2e1520]" : "border-white/20 text-[#dfc1b5]"}`}>📌 {pinned ? "Pinned" : "Pin Open"}</button></div>
+    <div className={`min-h-screen bg-[#f7f1ee] text-[#2e1520] ${pinned ? "lg:grid lg:grid-cols-[192px_minmax(0,1fr)]" : ""}`} style={{ "--cell": "0.8rem" } as CSSProperties}>
+      <aside aria-hidden={!pinned && !sidebarOpen} className={`bg-[#fdfaf8] text-[#2e1520] border-r border-[#e8d8d2] ${pinned ? "fixed inset-y-0 left-0 z-50 flex w-48 flex-col lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto" : `fixed inset-y-0 left-0 z-50 flex w-48 flex-col transition-transform duration-300 ${sidebarOpen ? "visible translate-x-0" : "invisible -translate-x-full"}`}`}>
+        <div className="px-3 pb-2 pt-4">
+          <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-[#9a5d52]">Glova Control Center</p><p className="mt-1 font-serif text-xl italic">{brandName}</p></div><button type="button" onClick={togglePin} aria-pressed={pinned} className={`rounded-lg border px-2.5 py-1.5 text-[10px] ${pinned ? "border-[#9a5d52] bg-[#9a5d52] text-white" : "border-[#e8d8d2] text-[#9a5d52]"}`}>📌 {pinned ? "Pinned" : "Pin Open"}</button></div>
         </div>
         <nav aria-label="Admin sections" className="flex flex-col gap-1 overflow-y-auto px-3 py-5">
           {allowedTabs.map((item) => {
             const active = tab === item.id;
             const count = counters[item.id];
             return (
-              <a key={item.id} href={`/admin?tab=${item.id}`} aria-current={active ? "page" : undefined} onClick={() => { if (!pinned) setSidebarOpen(false); }} className={`flex shrink-0 items-center gap-3 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm transition lg:justify-start ${active ? "bg-[#9a5d52] font-medium text-white" : "text-[#e6d3cc] hover:bg-white/10 hover:text-white"}`}>
+              <a key={item.id} href={`/admin?tab=${item.id}`} aria-current={active ? "page" : undefined} onClick={() => { if (!pinned) setSidebarOpen(false); }} className={`flex shrink-0 items-center gap-3 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs transition lg:justify-start ${active ? "border-s-2 border-[#9a5d52] bg-[#fdf0eb] font-semibold text-[#9a5d52]" : "text-[#6b5a56] hover:bg-[#fdf0eb] hover:text-[#9a5d52]"}`}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={item.icon} /></svg>
                 <span className="flex-1">{item.label}</span>
                 {!!count && <span className="rounded-full bg-[#e3b3a8] px-2 py-0.5 text-[11px] font-semibold leading-4 text-[#2e1520]">{count}</span>}
@@ -107,9 +107,9 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
             );
           })}
         </nav>
-        <div className="mt-auto hidden items-center justify-between gap-2 px-5 pb-5 pt-3 text-xs lg:flex">
-          <a href="/" target="_blank" rel="noreferrer" className="text-[#dfc1b5] underline underline-offset-4">View site ↗</a>
-          <form action={logout}><button className="text-[#dfc1b5] underline underline-offset-4">Logout</button></form>
+        <div className="mt-auto hidden items-center justify-between gap-2 px-3 pb-4 pt-3 text-xs lg:flex">
+          <a href="/" target="_blank" rel="noreferrer" className="text-[#9a5d52] underline underline-offset-4">View site ↗</a>
+          <form action={logout}><button className="text-[#9a5d52] underline underline-offset-4">Logout</button></form>
         </div>
       </aside>
 
@@ -130,8 +130,6 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
 
         <main className="mx-auto max-w-[1500px] px-4 py-6 lg:px-8 lg:py-8">{children}</main>
       </div>
-
-      {sidebarOpen && !pinned && <button type="button" aria-label="Close navigation sidebar" onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-40 bg-[#2e1520]/45 backdrop-blur-sm" />}
 
       {open && (
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#2e1520]/60 p-4 backdrop-blur-sm" onClick={() => setOpen(false)}>

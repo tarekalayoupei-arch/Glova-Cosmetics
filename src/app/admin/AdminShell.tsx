@@ -29,6 +29,7 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
   const [pinned, setPinned] = useState(false);
   const [term, setTerm] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const hoverTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     try {
@@ -37,19 +38,23 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
       setSidebarOpen(saved);
     } catch { /* The sidebar remains closed when storage is unavailable. */ }
   }, []);
-  function togglePin() {
+  function toggleSidebar() {
     const next = !pinned;
     setPinned(next);
     setSidebarOpen(next);
     try { localStorage.setItem("glova_admin_sidebar_pinned", String(next)); } catch { /* Optional preference. */ }
   }
-  function toggleSidebar() {
-    if (pinned) {
-      setPinned(false);
-      setSidebarOpen(false);
-      try { localStorage.setItem("glova_admin_sidebar_pinned", "false"); } catch { /* Optional preference. */ }
-    } else setSidebarOpen((value) => !value);
+  function hoverOpen() {
+    if (pinned) return;
+    window.clearTimeout(hoverTimer.current);
+    setSidebarOpen(true);
   }
+  function hoverClose() {
+    if (pinned) return;
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => setSidebarOpen(false), 160);
+  }
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
 
   // Alt+Shift+S (or "/") opens the global search. Ctrl+F is left to the browser.
   useEffect(() => {
@@ -90,10 +95,9 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
 
   return (
     <div className={`min-h-screen bg-[#f7f1ee] text-[#2e1520] ${pinned ? "lg:grid lg:grid-cols-[192px_minmax(0,1fr)]" : ""}`} style={{ "--cell": "0.8rem" } as CSSProperties}>
-      <aside aria-hidden={!pinned && !sidebarOpen} className={`bg-[#fdfaf8] text-[#2e1520] border-r border-[#e8d8d2] ${pinned ? "fixed inset-y-0 left-0 z-50 flex w-48 flex-col lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto" : `fixed inset-y-0 left-0 z-50 flex w-48 flex-col transition-transform duration-300 ${sidebarOpen ? "visible translate-x-0" : "invisible -translate-x-full"}`}`}>
-        <div className="px-3 pb-2 pt-4">
-          <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-[#9a5d52]">Glova Control Center</p><p className="mt-1 font-serif text-xl italic">{brandName}</p></div><button type="button" onClick={togglePin} aria-pressed={pinned} className={`rounded-lg border px-2.5 py-1.5 text-[10px] ${pinned ? "border-[#9a5d52] bg-[#9a5d52] text-white" : "border-[#e8d8d2] text-[#9a5d52]"}`}>📌 {pinned ? "Pinned" : "Pin Open"}</button></div>
-        </div>
+      {!pinned && <div aria-hidden="true" onMouseEnter={hoverOpen} onMouseLeave={hoverClose} className="fixed inset-y-0 left-0 z-40 w-2" />}
+      <aside onMouseEnter={hoverOpen} onMouseLeave={hoverClose} aria-hidden={!pinned && !sidebarOpen} className={`bg-[#fdfaf8] text-[#2e1520] border-r border-[#e8d8d2] ${pinned ? "fixed inset-y-0 left-0 z-50 flex w-48 flex-col lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto" : `fixed inset-y-0 left-0 z-50 flex w-48 flex-col transition-transform duration-300 ${sidebarOpen ? "visible translate-x-0" : "invisible -translate-x-full"}`}`}>
+        <div className="px-3 pb-2 pt-4"><p className="font-serif text-xl italic text-[#2e1520]">Glova Control</p></div>
         <nav aria-label="Admin sections" className="flex flex-col gap-1 overflow-y-auto px-3 py-5">
           {allowedTabs.map((item) => {
             const active = tab === item.id;
@@ -115,7 +119,7 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
 
       <div className="min-w-0">
         <header className="sticky top-0 z-30 flex flex-wrap items-center gap-3 border-b border-[#dfc1b5]/60 bg-[#f7f1ee]/95 px-4 py-3 backdrop-blur lg:px-8">
-          <button type="button" onClick={toggleSidebar} aria-label={pinned || sidebarOpen ? "Close navigation sidebar" : "Open navigation sidebar"} aria-expanded={pinned || sidebarOpen} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#dfc1b5] bg-white text-xl text-[#2e1520] shadow-sm transition hover:border-[#9a5d52]">☰</button>
+          <button type="button" onMouseEnter={hoverOpen} onMouseLeave={hoverClose} onClick={toggleSidebar} aria-label={pinned || sidebarOpen ? "Close navigation sidebar" : "Open navigation sidebar"} aria-expanded={pinned || sidebarOpen} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#dfc1b5] bg-white text-xl text-[#2e1520] shadow-sm transition hover:border-[#9a5d52]">☰</button>
           <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-3 rounded-full border border-[#dfc1b5] bg-white px-4 py-2.5 text-start text-sm text-[#6b5a56] transition hover:border-[#9a5d52] lg:max-w-xl">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.8-3.8" /></svg>
             <span className="truncate">Search orders, products, customers, leads…</span>

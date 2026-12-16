@@ -44,6 +44,9 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   } as CSSProperties;
   /** Same rule as the homepage: the env flag or the dashboard switch turns ordering on. */
   const orderingActive = orderRequestsEnabled() || settings.enableOrdering === "true";
+  // The delivery rate given to Google follows the fee set in the admin; AED 20 when it is not set.
+  const configuredFee = Number(String(settings.shippingFee ?? "").replace(/,/g, ""));
+  const shippingFee = Number.isFinite(configuredFee) && configuredFee >= 0 ? String(configuredFee) : "20";
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -61,6 +64,25 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
       price: (product.price / 100).toFixed(2),
       availability: product.stock === 0 ? "https://schema.org/OutOfStock" : "https://schema.org/InStock",
       url: "https://glova.ae/products/" + product.id,
+      // Delivery and return terms for Google Shopping. Keep these in line with the store policy text.
+      shippingDetails: {
+        "@type": "OfferShippingDetails",
+        shippingRate: { "@type": "MonetaryAmount", value: shippingFee, currency: "AED" },
+        shippingDestination: { "@type": "DefinedRegion", addressCountry: "AE" },
+        deliveryTime: {
+          "@type": "ShippingDeliveryTime",
+          handlingTime: { "@type": "QuantitativeValue", minValue: 0, maxValue: 1, unitCode: "DAY" },
+          transitTime: { "@type": "QuantitativeValue", minValue: 1, maxValue: 2, unitCode: "DAY" },
+        },
+      },
+      hasMerchantReturnPolicy: {
+        "@type": "MerchantReturnPolicy",
+        applicableCountry: "AE",
+        returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
+        merchantReturnDays: 14,
+        returnMethod: "https://schema.org/ReturnByMail",
+        returnFees: "https://schema.org/FreeReturn",
+      },
     },
   };
 

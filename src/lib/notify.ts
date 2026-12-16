@@ -1,7 +1,7 @@
 import { getSettings, type SiteSettings } from "./settings";
 
 export type AlertKind = "order" | "wholesale" | "brand_supply" | "contact";
-export type AlertResult = { ok: boolean; reason?: "disabled" | "no_key" | "no_recipient" | "failed" };
+export type AlertResult = { ok: boolean; reason?: "disabled" | "no_key" | "no_recipient" | "failed"; message?: string };
 
 /** The admin checkbox that belongs to each kind of alert. */
 const SWITCH: Record<AlertKind, keyof SiteSettings> = {
@@ -16,6 +16,25 @@ export function alertRecipient(settings: SiteSettings): string {
   return process.env.ADMIN_ALERT_EMAIL?.trim() || settings.alertRecipientEmail?.trim() || settings.contactEmail?.trim() || "";
 }
 
+async function resendErrorMessage(response: Response): Promise<string> {
+  const fallback = `Resend request failed (HTTP ${response.status}).`;
+  try {
+    const text = await response.text();
+    if (!text) return fallback;
+    try {
+      const data = JSON.parse(text) as { message?: string; error?: string | { message?: string } };
+      if (data.message) return data.message;
+      if (typeof data.error === "string") return data.error;
+      if (data.error?.message) return data.error.message;
+      return text;
+    } catch {
+      return text;
+    }
+  } catch {
+    return fallback;
+  }
+}
+
 async function deliver(to: string, subject: string, lines: string[]): Promise<AlertResult> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) return { ok: false, reason: "no_key" };
@@ -24,14 +43,14 @@ async function deliver(to: string, subject: string, lines: string[]): Promise<Al
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        from: process.env.RESEND_FROM?.trim() || "Glova Cosmetics <onboarding@resend.dev>",
+        from: process.env.RESEND_FROM_EMAIL || process.env.RESEND_FROM || "Glova Cosmetics <orders@glova.ae>",
         to: [to],
         subject,
         text: lines.filter(Boolean).join("\n"),
       }),
       cache: "no-store",
     });
-    return response.ok ? { ok: true } : { ok: false, reason: "failed" };
+    return response.ok ? { ok: true } : { ok: false, reason: "failed", message: await resendErrorMessage(response) };
   } catch {
     return { ok: false, reason: "failed" }; // An alert problem must never stop an order or an enquiry.
   }
@@ -71,7 +90,7 @@ export async function sendTestAlert(): Promise<{ ok: boolean; message: string }>
   ]);
   return result.ok
     ? { ok: true, message: `Test e-mail sent to ${to}.` }
-    : { ok: false, message: "The e-mail service did not accept the test. Check RESEND_API_KEY and the sender address in Resend." };
+    : { ok: false, message: result.message || "The e-mail service did not accept the test. Check RESEND_API_KEY and the sender address in Resend." };
 }
 
 export type CustomerOrderStatus = "packing" | "out";
@@ -98,7 +117,7 @@ export async function notifyCustomerOrderStatus(order: CustomerOrder, newStatus:
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        from: process.env.RESEND_FROM?.trim() || "Glova Cosmetics <onboarding@resend.dev>",
+        from: process.env.RESEND_FROM_EMAIL || process.env.RESEND_FROM || "Glova Cosmetics <orders@glova.ae>",
         to: [email],
         subject: `Glova order #${order.id} — ${packed ? "Packed and ready for courier" : `Shipped via ${courier || "our delivery partner"}`}`,
         html,
@@ -106,7 +125,7 @@ export async function notifyCustomerOrderStatus(order: CustomerOrder, newStatus:
       }),
       cache: "no-store",
     });
-    return response.ok ? { ok: true, sentAt: new Date().toISOString(), status: newStatus } : { ok: false, error: `Resend rejected the customer email (HTTP ${response.status}).`, status: newStatus };
+    return response.ok ? { ok: true, sentAt: new Date().toISOString(), status: newStatus } : { ok: false, error: await resendErrorMessage(response), status: newStatus };
   } catch {
     return { ok: false, error: "The email service could not be reached.", status: newStatus };
   }

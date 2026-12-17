@@ -133,6 +133,7 @@ export default function PartnerContent({ s, initialType }: { s: SiteSettings; in
   const searchParams = useSearchParams();
   const mode = searchParams ? (searchParams.get("type") === "general" ? "general" : "wholesale") : initialType;
   const pick = (en: string, ar: string) => (lang === "ar" && ar.trim() ? ar : en);
+  if (s.featurePartnerPage === "false") return <main id="main-content" className="mx-auto max-w-3xl px-5 py-20 text-center"><h1 className="font-serif text-4xl italic text-[var(--primary)]">{lang === "ar" ? "هذه الصفحة غير متاحة حالياً" : "This page is currently unavailable"}</h1><p className="mt-4 text-sm text-[#6b5a56]">{lang === "ar" ? "تم إيقاف صفحة الشراكة مؤقتاً من لوحة التحكم." : "The partner page has been temporarily disabled in Master Control Panel."}</p></main>;
 
   return (
     <main id="main-content" className="mx-auto max-w-6xl px-5 py-14 sm:px-6 md:py-20">

@@ -11,7 +11,7 @@ import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@
 import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
 import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
-import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit } from "@/lib/operations";
+import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf } from "@/lib/operations";
 
 async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
   const actor = await getAdminActor();
@@ -25,8 +25,16 @@ async function deliverCustomerNotification(id: number, status: CustomerOrderStat
   if (!force && current?.customerNotifiedStatus === status && current.customerNotifiedAt && !current.customerNotifyError) {
     return { ok: true, sentAt: current.customerNotifiedAt, status };
   }
-  const [order] = await db.select({ id: orders.id, email: orders.email, name: orders.name }).from(orders).where(eq(orders.id, id)).limit(1);
-  if (!order) return { ok: false, error: "Order not found.", status };
+  const [record] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
+  if (!record) return { ok: false, error: "Order not found.", status };
+  const order = {
+    ...record,
+    createdAt: record.createdAt.toISOString(),
+    phone: phoneOf(record.address),
+    payment: current?.payment ?? "cod",
+    promo: current?.promo ?? "",
+    items: orderLines(record),
+  };
   const result = await notifyCustomerOrderStatus(order, status, courier, awb);
   meta[id] = {
     ...current,

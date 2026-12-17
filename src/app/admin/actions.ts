@@ -7,7 +7,7 @@ import { enquiries, orders, products, subscribers } from "@/db/schema";
 import { closeAdminSession, getAdminActor, openAdminSession, openStaffSession } from "@/lib/admin-auth";
 import type { AdminRole } from "@/lib/team";
 import { removeStaffAccount, saveStaffAccount, setStaffActive } from "@/lib/team";
-import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@/lib/settings";
+import { DEFAULT_MAINTENANCE_MESSAGE, defaultSettings, getSettings, saveSettings, type SiteSettings, type TextSettingKey } from "@/lib/settings";
 import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
 import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
@@ -88,7 +88,7 @@ export async function updateSettings(fd: FormData) {
   await guard(["super"]);
   // Start from what is stored and only overwrite fields this form actually sent.
   const s = await getSettings();
-  for (const k of Object.keys(defaultSettings) as (keyof SiteSettings)[]) {
+  for (const k of Object.keys(defaultSettings) as TextSettingKey[]) {
     // Both switches are checkboxes: an unchecked box sends nothing, so they are saved below.
     if (k === "enableOrdering" || k === "enableCardPayment") continue;
     if (fd.has(k)) s[k] = String(fd.get(k) ?? "");
@@ -97,6 +97,9 @@ export async function updateSettings(fd: FormData) {
   for (const key of SWITCH_KEYS) {
     if (fd.has(`${key}Present`)) s[key] = fd.get(key) === "on" ? "true" : "false";
   }
+  // Maintenance mode is a real boolean. Only forms that send its marker (System Settings) can change it.
+  if (fd.has("maintenanceModePresent")) s.maintenanceMode = fd.get("maintenanceMode") === "on";
+  if (fd.has("maintenanceMessage")) s.maintenanceMessage = String(fd.get("maintenanceMessage") ?? "").trim() || DEFAULT_MAINTENANCE_MESSAGE;
   await saveSettings(s);
   revalidatePath("/", "layout");
   redirect("/admin?tab=settings&saved=1");

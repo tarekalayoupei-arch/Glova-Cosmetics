@@ -5,14 +5,14 @@ import type { StaffView } from "@/lib/team";
 import type { AuditEntry } from "@/lib/operations";
 import TeamManager from "./TeamManager";
 import FeatureBreaker from "./FeatureBreaker";
-import type { SiteSettings } from "@/lib/settings";
+import type { SiteSettings, TextSettingKey } from "@/lib/settings";
 import ImageInput from "./ImageInput";
 import { updatePolicies, updateSettings } from "./actions";
 import BrandsManager from "./BrandsManager";
 import TestEmailButton from "./TestEmailButton";
 
 type FieldType = "color" | "area" | "areaAr" | "image" | "email";
-const GROUPS: { id: string; title: string; text: string; fields: [keyof SiteSettings, string, FieldType?][] }[] = [
+const GROUPS: { id: string; title: string; text: string; fields: [TextSettingKey, string, FieldType?][] }[] = [
   { id: "brand", title: "Brand identity", text: "Company name, logo, colours and the announcement bar.", fields: [
     ["brandName", "Company name"], ["logoUrl", "Logo image", "image"], ["currency", "Currency prefix (e.g. AED )"], ["primaryColor", "Primary rose-bronze color", "color"], ["darkColor", "Dark plum/espresso color", "color"], ["bgColor", "Page background color", "color"], ["cardColor", "Card surface tint", "color"], ["borderColor", "Divider / border color", "color"], ["announcement", "Top metallic ribbon text"],
   ] },
@@ -49,7 +49,7 @@ const ANNOUNCEMENTS = [
   "100% AUTHENTIC KOREAN SKINCARE · SHIPPED FROM DUBAI",
 ];
 
-const POLICIES: { title: string; en: keyof SiteSettings; ar: keyof SiteSettings }[] = [
+const POLICIES: { title: string; en: TextSettingKey; ar: TextSettingKey }[] = [
   { title: "UAE Delivery & Shipping", en: "shippingPolicy", ar: "shippingPolicyAr" },
   { title: "Return Policy", en: "returnPolicy", ar: "returnPolicyAr" },
   { title: "Privacy Policy", en: "privacyPolicy", ar: "privacyPolicyAr" },

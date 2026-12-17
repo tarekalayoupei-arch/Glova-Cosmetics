@@ -69,6 +69,7 @@ export type SiteHeaderProps = {
   savedActive?: boolean;
   /** Hide the catalogue links, e.g. on the admin-facing product pages. */
   compact?: boolean;
+  arabicEnabled?: boolean;
 };
 
 export default function SiteHeader({
@@ -82,6 +83,7 @@ export default function SiteHeader({
   onSaved,
   savedActive = false,
   compact = false,
+  arabicEnabled = true,
 }: SiteHeaderProps) {
   const { t, toggle, lang } = useLang();
   const [savedCount, setSavedCount] = useState(0);
@@ -254,6 +256,7 @@ export default function SiteHeader({
             <button
               type="button"
               onClick={toggle}
+              hidden={!arabicEnabled}
               aria-label={t("lang.aria")}
               className="ms-1 rounded-full border border-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white sm:px-4 md:ms-0 md:px-3 lg:ms-1 lg:px-4"
               lang={lang === "en" ? "ar" : "en"}
@@ -368,6 +371,7 @@ export default function SiteHeader({
             <button
               type="button"
               onClick={toggle}
+              hidden={!arabicEnabled}
               className="w-full rounded-full bg-[var(--dark)] px-6 py-3 text-sm text-white transition hover:opacity-90"
               lang={lang === "en" ? "ar" : "en"}
             >

@@ -36,7 +36,7 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
   type Social = { href: string; label: string; icon: ReactNode };
   const socials: Social[] = [];
   if (s.instagram) socials.push({ href: s.instagram, label: "Instagram", icon: <InstagramIcon /> });
-  if (whatsappDigits) socials.push({ href: `https://wa.me/${whatsappDigits}`, label: "WhatsApp", icon: <WhatsAppIcon /> });
+  if (whatsappDigits && s.featureWhatsApp !== "false") socials.push({ href: `https://wa.me/${whatsappDigits}`, label: "WhatsApp", icon: <WhatsAppIcon /> });
   if (s.tiktok) socials.push({ href: s.tiktok, label: "TikTok", icon: <TikTokIcon /> });
 
   const policies: Record<PolicyId, { key: TKey; en: string; ar: string }> = {
@@ -157,7 +157,7 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
             )}
           </address>
 
-          <div className="mt-8 border-t border-[#fdf0eb]/15 pt-6">
+          {s.featureNewsletter !== "false" && <div className="mt-8 border-t border-[#fdf0eb]/15 pt-6">
             <h3 className="font-serif text-xl italic text-[#fdf0eb]">{pick(s.newsletterTitle, s.newsletterTitleAr)}</h3>
             <p className="mt-1.5 text-xs leading-6 text-[#fdf0eb]/65">{pick(s.newsletterText, s.newsletterTextAr)}</p>
             <form onSubmit={subscribe} className="mt-4 flex overflow-hidden rounded-full border border-[#fdf0eb]/25 bg-white/5 focus-within:border-[#dfc1b5]">
@@ -181,7 +181,7 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
             <p role="status" className={`mt-2 min-h-5 text-xs ${status?.ok ? "text-[#dfc1b5]" : "text-rose-200"}`}>
               {status?.text}
             </p>
-          </div>
+          </div>}
         </div>
       </div>
 

@@ -139,8 +139,6 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
   const [promoCode, setPromoCode] = useState("");
   const [promoNote, setPromoNote] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
-  /** Prices, Add to Bag and the shopping bag are on when the env flag or the dashboard setting is on. */
-  const orderingActive = canOrder || s.enableOrdering === "true";
   /** Product just added to the bag: its card button shows "✓ Added" for a moment. */
   const [addedId, setAddedId] = useState<number | null>(null);
   const addedTimer = useRef<number | undefined>(undefined);
@@ -149,9 +147,22 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
   const searchRef = useRef<HTMLInputElement>(null);
 
   const fmt = (amount: number) => `${s.currency}${(amount / 100).toFixed(2)}`;
-  /** The card option is shown unless it was switched off in the dashboard. */
-  const cardVisible = s.enableCardPayment !== "false";
-  const payByCard = cardVisible && payment === "card";
+  /** Master feature breakers: all default to enabled for backward compatibility. */
+  const cardVisible = s.enableCardPayment !== "false" && s.featureStripe !== "false";
+  const codVisible = s.featureCod !== "false";
+  const orderingActive = s.featureCheckout !== "false" && (cardVisible || codVisible) && (canOrder || s.enableOrdering === "true");
+  const payByCard = cardVisible && (!codVisible || payment === "card");
+  const stockLabel = (stock: number | null) => {
+    if (stock === 0) return t("avail.out");
+    if (stock === null) return t("avail.request");
+    if (stock <= 10 && s.featureLowStockCounter !== "false") return lang === "ar" ? `متبقي ${stock} قطع فقط` : `Only ${stock} left in stock`;
+    return lang === "ar" ? "متوفر" : "In Stock";
+  };
+  useEffect(() => {
+    if (!codVisible && cardVisible) setPayment("card");
+    else if (!cardVisible && codVisible) setPayment("cod");
+    if (s.featurePromoCodes === "false") setPromoCode("");
+  }, [cardVisible, codVisible, s.featurePromoCodes]);
 
   useEffect(() => {
     if (!orderingActive) return;
@@ -353,6 +364,7 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
 
   /** Checks the typed promo code and keeps it when it is active and valid for this bag. */
   function applyPromo() {
+    if (s.featurePromoCodes === "false") return;
     const code = promoInput.trim().toUpperCase();
     if (!code) {
       setPromoCode("");
@@ -425,6 +437,7 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
         brandName={s.brandName}
         logoUrl={s.logoUrl}
         announcement={s.announcement}
+        arabicEnabled={s.featureArabic !== "false"}
         canOrder={orderingActive}
         bagCount={count}
         onOpenBag={() => setOpen(true)}
@@ -454,7 +467,7 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
                   <a href="#shop" className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[var(--primary)] px-4 py-2.5 text-[11px] font-medium text-white shadow-lg shadow-black/20 transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
                     {pick(s.heroButton, s.heroButtonAr)}<span aria-hidden="true" className="hidden sm:inline-block rtl:-scale-x-100">→</span>
                   </a>
-                  {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr) && (
+                  {s.featurePartnerPage !== "false" && pick(s.heroSecondaryButton, s.heroSecondaryButtonAr) && (
                     <a href={NAV_TARGETS["nav.partner"]} className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#fdf0eb]/70 px-4 py-2.5 text-[11px] font-medium text-[#fdf0eb] backdrop-blur-sm transition hover:bg-[#fdf0eb] hover:text-[var(--dark)] sm:px-6 sm:py-3 sm:text-xs">
                       {pick(s.heroSecondaryButton, s.heroSecondaryButtonAr)}<span aria-hidden="true" className="hidden sm:inline rtl:-scale-x-100">→</span>
                     </a>
@@ -539,11 +552,10 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
                   <p className="mt-1.5 line-clamp-2 min-h-[2rem] text-xs font-light leading-4 text-[#2e1520]/70">{productDescription(p, lang)}</p>
                   <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>
                     {p.size && <span dir="auto">{productSize(p, lang)}</span>}
-                    {p.size && <span aria-hidden="true">·</span>}
-                    <span aria-hidden="true">★</span>
-                    <span className="text-[var(--dark)]">{p.rating.toFixed(1)}</span>
+                    {p.size && s.featureRatings !== "false" && <span aria-hidden="true">·</span>}
+                    {s.featureRatings !== "false" && <><span aria-hidden="true">★</span><span className="text-[var(--dark)]">{p.rating.toFixed(1)}</span></>}
                   </p>
-                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{p.stock === 0 ? t("avail.out") : p.stock !== null ? t("avail.in").replace("{n}", String(p.stock)) : t("avail.request")}</p>
+                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{stockLabel(p.stock)}</p>
                   <div className="mt-auto pt-3">
                     {orderingActive ? <>
                       <span className="block text-sm font-semibold tabular-nums sm:text-base" dir="ltr">{fmt(p.price)}</span>
@@ -566,7 +578,7 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
           </>)}
         </section>
 
-        <section id="brands" className="border-y border-[var(--line)]/60 bg-white/35 py-14 md:py-16">
+        {s.featureBrands !== "false" && <section id="brands" className="border-y border-[var(--line)]/60 bg-white/35 py-14 md:py-16">
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <SectionHeading title={pick(s.brandsTitle, t("brands.title"))} eyebrow={t("brands.eyebrow")}><p className="max-w-xs text-xs font-light leading-6 text-[var(--dark)]/70">{t("brands.text")}</p></SectionHeading>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
@@ -584,7 +596,7 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
             </div>
             <p className="mt-6 text-center text-[10px] font-light leading-5 text-[var(--primary)]">{t("footer.trademark")}</p>
           </div>
-        </section>
+        </section>}
       </main>
 
       <SiteFooter s={s} />
@@ -632,10 +644,10 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
               {checkout && !!lines.length && (
                 <form id="order-form" onSubmit={placeOrder} className="mt-5 space-y-3 border-t border-[var(--line)] pt-5">
                   <button type="button" onClick={() => setCheckout(false)} className="mb-2 text-xs text-[var(--primary)]">{t("bag.back")}</button>
-                  {cardVisible && (
+                  {(cardVisible || codVisible) && (
                     <fieldset className="space-y-2">
                       <legend className="mb-2 text-xs font-medium">{t("payment.title")}</legend>
-                      <label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "card" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
+                      {cardVisible && <><label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "card" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
                         <input type="radio" name="payment" value="card" checked={payment === "card"} onChange={() => { setPayment("card"); setCardNotice(false); }} className="h-4 w-4 accent-[#9a5d52]" />
                         <span className="flex-1 font-medium">{t("payment.card")}</span>
                         <CardBadges />
@@ -647,11 +659,11 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
                           <path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7" />
                         </svg>
                         <span>{t("payment.secure")}</span>
-                      </p>
-                      <label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "cod" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
+                      </p></>}
+                      {codVisible && <label className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white p-3 text-xs transition ${payment === "cod" ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)]"}`}>
                         <input type="radio" name="payment" value="cod" checked={payment === "cod"} onChange={() => { setPayment("cod"); setCardNotice(false); }} className="h-4 w-4 accent-[#9a5d52]" />
                         <span className="flex-1 font-medium">{t("payment.cod")}</span>
-                      </label>
+                      </label>}
                     </fieldset>
                   )}
                   {cardNotice && (
@@ -676,7 +688,7 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
             {!!lines.length && (
               <div className="border-t border-[var(--line)] pt-4">
                 <div className="mb-4 space-y-1.5 text-sm">
-                  {promos.length > 0 && (
+                  {promos.length > 0 && s.featurePromoCodes !== "false" && (
                     <div className="flex items-center gap-2">
                       <input value={promoInput} onChange={(event) => setPromoInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); applyPromo(); } }} placeholder={t("bag.promoPlaceholder")} aria-label={t("bag.promoPlaceholder")} className="min-w-0 flex-1 rounded-full border border-[var(--line)] bg-white px-4 py-2.5 text-xs uppercase" />
                       <button type="button" onClick={applyPromo} className="rounded-full border border-[var(--primary)] px-4 py-2.5 text-xs font-medium text-[var(--primary)] transition hover:bg-[var(--primary)] hover:text-white">{t("bag.promoApply")}</button>

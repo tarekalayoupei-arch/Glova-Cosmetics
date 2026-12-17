@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { enquiries, orders, settings } from "@/db/schema";
+import { enquiries, orders, products, settings } from "@/db/schema";
 
 /**
  * CRM and ERP data (promo codes, order status and notes, lead stages and notes) is stored in
@@ -213,7 +213,7 @@ export function dashboard(
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([id, qty]) => ({ qty, name: catalog.find((item) => item.id === id)?.name ?? `Product #${id}` })),
-    lowStock: catalog.filter((item) => item.stock !== null && item.stock <= 5).sort((a, b) => (a.stock ?? 0) - (b.stock ?? 0)),
+    lowStock: catalog.filter((item) => item.stock !== null && item.stock <= 10).sort((a, b) => (a.stock ?? 0) - (b.stock ?? 0)),
   };
 }
 export type Dashboard = ReturnType<typeof dashboard>;
@@ -289,4 +289,23 @@ export async function recordAudit(actor: string, action: string, detail: string)
     entries.unshift({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, actor, action, detail: detail.slice(0, 300), at: new Date().toISOString() });
     await writeRow(AUDIT_ROW, { entries: entries.slice(0, 50) });
   } catch { /* Auditing never blocks the operation. */ }
+}
+
+
+/* ------------------------------------------------------ unlimited WMS batches (JSON settings, no migration) */
+const WAREHOUSE_ROW = 40;
+export type WarehouseBatch = {
+  id: string; productId: number; barcode: string; title: string; image: string;
+  boxes: number; unitsPerBox: number; looseUnits: number; expiry: string; costPrice: number | null;
+};
+export const warehouseUnits = (batch: Pick<WarehouseBatch, "boxes" | "unitsPerBox" | "looseUnits">) => Math.max(0, batch.boxes) * Math.max(1, batch.unitsPerBox) + Math.max(0, batch.looseUnits);
+export async function getWarehouseBatches(): Promise<WarehouseBatch[]> {
+  const row = await readRow<{ batches: WarehouseBatch[] }>(WAREHOUSE_ROW, { batches: [] });
+  return Array.isArray(row.batches) ? row.batches : [];
+}
+export async function saveWarehouseBatches(batches: WarehouseBatch[]) { await writeRow(WAREHOUSE_ROW, { batches }); }
+export async function syncWarehouseStock(productId: number, batches: WarehouseBatch[]) {
+  if (!productId) return;
+  const stock = batches.filter((batch) => batch.productId === productId).reduce((sum, batch) => sum + warehouseUnits(batch), 0);
+  await db.update(products).set({ stock }).where(eq(products.id, productId));
 }

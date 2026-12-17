@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import type { Product } from "@/lib/products";
 import type { SiteSettings } from "@/lib/settings";
 import type { Lang } from "@/lib/i18n";
-import { availabilityText, categoryLabel, howToUse, keyIngredients, productRef, skinTypes } from "@/lib/product-details";
+import { categoryLabel, howToUse, keyIngredients, productRef, skinTypes } from "@/lib/product-details";
 import { useLang } from "@/app/LanguageProvider";
 import Modal from "@/app/Modal";
 import EnquiryForm from "./EnquiryForm";
@@ -163,9 +163,8 @@ export default function ProductView({
 }) {
   const { t, lang } = useLang();
   /** Same rule as the homepage: the env flag or the dashboard switch turns ordering on. */
-  const orderingActive = canOrder || settings.enableOrdering === "true";
-  const availability = availabilityText(product);
-  const availabilityLabel = t(availability.key).replace("{n}", String(availability.count ?? ""));
+  const orderingActive = settings.featureCheckout !== "false" && (canOrder || settings.enableOrdering === "true");
+  const availabilityLabel = product.stock === 0 ? t("avail.out") : product.stock === null ? t("avail.request") : product.stock <= 10 && settings.featureLowStockCounter !== "false" ? (lang === "ar" ? `متبقي ${product.stock} قطع فقط` : `Only ${product.stock} left in stock`) : (lang === "ar" ? "متوفر" : "In Stock");
   const ingredients = keyIngredients(product);
   const inStock = product.stock !== 0;
 
@@ -245,10 +244,10 @@ export default function ProductView({
           {/* Product names stay in their original Latin form, as on the packaging. */}
           <h1 className="mt-2 font-serif text-4xl italic leading-tight sm:text-5xl" dir="auto">{productName(product, lang)}</h1>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-            <span className="text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", product.rating.toFixed(1))}>
+            {settings.featureRatings !== "false" && <span className="text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", product.rating.toFixed(1))}>
               {"★".repeat(Math.round(product.rating))}
               <span className="ms-2 text-[var(--dark)]">{product.rating.toFixed(1)}</span>
-            </span>
+            </span>}
             <span className="text-xs text-[var(--dark)]/60">
               {t("product.ref")}: <span dir="ltr">{productRef(product.id)}</span>
             </span>
@@ -330,7 +329,7 @@ export default function ProductView({
         </div>
       </section>
 
-      <RelatedProducts items={related} currency={settings.currency} canOrder={orderingActive} />
+      <RelatedProducts items={related} currency={settings.currency} canOrder={orderingActive} showRatings={settings.featureRatings !== "false"} />
 
       <Modal
         open={modal !== null}

@@ -27,11 +27,13 @@ export default function ProductHeader({
   logoUrl,
   announcement,
   orderingActive,
+  arabicEnabled = true,
 }: {
   brandName: string;
   logoUrl?: string;
   announcement?: string;
   orderingActive: boolean;
+  arabicEnabled?: boolean;
 }) {
   const [bagCount, setBagCount] = useState(0);
 
@@ -52,6 +54,7 @@ export default function ProductHeader({
       logoUrl={logoUrl}
       announcement={announcement}
       canOrder={orderingActive}
+      arabicEnabled={arabicEnabled}
       bagCount={bagCount}
       onOpenBag={() => window.location.assign("/#bag")}
     />

@@ -1,4 +1,6 @@
 import { getSettings, type SiteSettings } from "./settings";
+import { generateOrderInvoicePdfBase64 } from "./invoice-pdf";
+import type { InvoiceOrder } from "./invoice-pdf";
 
 export type AlertKind = "order" | "wholesale" | "brand_supply" | "contact";
 export type AlertResult = { ok: boolean; reason?: "disabled" | "no_key" | "no_recipient" | "failed"; message?: string };
@@ -95,7 +97,7 @@ export async function sendTestAlert(): Promise<{ ok: boolean; message: string }>
 
 export type CustomerOrderStatus = "packing" | "out";
 export type CustomerNotifyResult = { ok: boolean; error?: string; sentAt?: string; status: CustomerOrderStatus };
-type CustomerOrder = { id: number; email: string; name?: string | null };
+type CustomerOrder = InvoiceOrder & { name?: string | null };
 const htmlEscape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] || char);
 
 /** Sends the customer-facing packed/shipped HTML update directly to the order email. */
@@ -111,6 +113,10 @@ export async function notifyCustomerOrderStatus(order: CustomerOrder, newStatus:
     ? `Your Glova Cosmetics order <strong>#${htmlEscape(order.id)}</strong> has been carefully packed at our Business Bay, Dubai warehouse and is ready for courier handover.`
     : `Your Glova Cosmetics order <strong>#${htmlEscape(order.id)}</strong> is on the way to you.`;
   const tracking = !packed ? `<div style="margin-top:20px;padding:18px;border-radius:14px;background:#fdf0eb;border:1px solid #dfc1b5"><p style="margin:0 0 8px;color:#6b5a56;font-size:13px">Courier Partner</p><strong style="display:block;font-size:18px;color:#2e1520">${htmlEscape(courier || "Glova delivery partner")}</strong><p style="margin:14px 0 6px;color:#6b5a56;font-size:13px">AWB Tracking Number</p><strong style="display:block;font-size:20px;letter-spacing:1px;color:#9a5d52">${htmlEscape(awb || "Assigned shortly")}</strong></div>` : "";
+  const shouldAttachInvoice = newStatus === "out" || order.payment === "card";
+  const attachments = shouldAttachInvoice
+    ? [{ filename: `Glova-Invoice-#${order.id}.pdf`, content: generateOrderInvoicePdfBase64(order, await getSettings()) }]
+    : [];
   const html = `<!doctype html><html><body style="margin:0;background:#fdfaf8;font-family:Arial,sans-serif;color:#2e1520"><div style="max-width:600px;margin:auto;padding:30px 18px"><div style="background:#fff;border:1px solid #e8d8d2;border-radius:22px;padding:32px"><p style="color:#9a5d52;font-size:12px;letter-spacing:3px;text-transform:uppercase">Glova Cosmetics</p><h1 style="font-family:Georgia,serif;font-style:italic;font-weight:400;color:#9a5d52;font-size:30px;margin:12px 0 20px">${title}</h1><p style="font-size:15px;line-height:1.8">Dear ${htmlEscape(order.name || "Glova customer")},</p><p style="font-size:15px;line-height:1.8">${body}</p>${tracking}<p style="margin-top:24px;font-size:13px;line-height:1.7;color:#6b5a56">Thank you for choosing authentic Korean beauty with Glova Cosmetics.<br>Business Bay, Dubai, UAE · glova.ae</p></div></div></body></html>`;
   try {
     const response = await fetch("https://api.resend.com/emails", {
@@ -122,6 +128,7 @@ export async function notifyCustomerOrderStatus(order: CustomerOrder, newStatus:
         subject: `Glova order #${order.id} — ${packed ? "Packed and ready for courier" : `Shipped via ${courier || "our delivery partner"}`}`,
         html,
         text: `${title}\nOrder #${order.id}\n${packed ? "Packed at our Business Bay, Dubai warehouse and ready for courier handover." : `On the way via ${courier || "our delivery partner"}. AWB: ${awb || "Assigned shortly"}`}`,
+        ...(attachments.length ? { attachments } : {}),
       }),
       cache: "no-store",
     });

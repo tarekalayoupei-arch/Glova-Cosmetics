@@ -1,4 +1,9 @@
 import { eq } from "drizzle-orm";
+import { warehouseUnits } from "@/lib/warehouse-utils";
+import type { WarehouseBatch } from "@/lib/warehouse-utils";
+
+export { warehouseUnits } from "@/lib/warehouse-utils";
+export type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { db } from "@/db";
 import { enquiries, orders, products, settings } from "@/db/schema";
 
@@ -294,11 +299,7 @@ export async function recordAudit(actor: string, action: string, detail: string)
 
 /* ------------------------------------------------------ unlimited WMS batches (JSON settings, no migration) */
 const WAREHOUSE_ROW = 40;
-export type WarehouseBatch = {
-  id: string; productId: number; barcode: string; title: string; image: string;
-  boxes: number; unitsPerBox: number; looseUnits: number; expiry: string; costPrice: number | null;
-};
-export const warehouseUnits = (batch: Pick<WarehouseBatch, "boxes" | "unitsPerBox" | "looseUnits">) => Math.max(0, batch.boxes) * Math.max(1, batch.unitsPerBox) + Math.max(0, batch.looseUnits);
+
 export async function getWarehouseBatches(): Promise<WarehouseBatch[]> {
   const row = await readRow<{ batches: WarehouseBatch[] }>(WAREHOUSE_ROW, { batches: [] });
   return Array.isArray(row.batches) ? row.batches : [];

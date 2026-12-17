@@ -19,6 +19,11 @@ type BiText = Record<Lang, string>;
 const STUDIO_LABEL: BiText = { en: "Studio image", ar: "صورة المنتج" };
 const LIFESTYLE_LABEL: BiText = { en: "Lifestyle image", ar: "صورة الاستخدام" };
 
+function youtubeEmbed(url: string) {
+  const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([\w-]{6,})/i);
+  return match ? `https://www.youtube.com/embed/${match[1]}?autoplay=1&mute=1&rel=0` : "";
+}
+
 function Gallery({
   product,
   lang,
@@ -32,58 +37,46 @@ function Gallery({
   onToggleWishlist: () => void;
   wishlistLabel: string;
 }) {
+  const entries = product.gallery ?? [product.image];
+  const videoEntry = entries.find((src) => src.startsWith("video:"));
+  const videoUrl = videoEntry?.slice(6) || "";
   const images = [
-    // Every photo saved for the product, starting with the main photo.
-    ...(product.gallery ?? [product.image]).map((src) => ({ src, fit: "contain" as const, label: STUDIO_LABEL[lang] })),
+    ...entries.filter((src) => !src.startsWith("video:")).map((src) => ({ src, fit: "contain" as const, label: STUDIO_LABEL[lang] })),
     ...(product.lifestyleImage ? [{ src: product.lifestyleImage, fit: "cover" as const, label: LIFESTYLE_LABEL[lang] }] : []),
   ];
   const [active, setActive] = useState(0);
+  const [playVideo, setPlayVideo] = useState(false);
   const current = images[active] ?? images[0];
+  const hasMultipleMedia = images.length > 1 || Boolean(videoUrl);
+  const embedUrl = videoUrl ? youtubeEmbed(videoUrl) : "";
+
+  useEffect(() => { setActive(0); setPlayVideo(false); }, [product.id]);
 
   return (
-    // self-start + sticky: the frame keeps its own height instead of stretching to the text column.
-    <div className="self-start md:sticky md:top-28">
-      {/* White studio frame: the photo fills it and the wishlist button sits in the top-end corner. */}
-      <div className="group relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border border-[#dfc1b5]/60 bg-white p-6 shadow-xs">
-        {product.badge && (
-          <span className="absolute start-4 top-4 z-10 rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] uppercase tracking-wider text-white rtl:tracking-normal">{productBadge(product, lang)}</span>
-        )}
-        <button
-          type="button"
-          onClick={onToggleWishlist}
-          aria-pressed={saved}
-          aria-label={wishlistLabel}
-          title={wishlistLabel}
-          className={`absolute end-4 top-4 z-10 flex h-10 w-10 items-center justify-center rounded-full border shadow-sm transition hover:scale-105 ${saved ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[#dfc1b5]/60 bg-white/90 text-[var(--primary)]"}`}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill={saved ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 20.3l-1.2-1.1C6.1 15 3 12.2 3 8.8 3 6.6 4.7 5 6.9 5c1.2 0 2.4.6 3.1 1.5L12 8.6l2-2.1C14.7 5.6 15.9 5 17.1 5 19.3 5 21 6.6 21 8.8c0 3.4-3.1 6.2-7.8 10.4L12 20.3z" />
-          </svg>
-        </button>
-        <img
-          key={current.src}
-          src={current.src}
-          alt={`${product.brand} ${productName(product, lang)}`}
-          fetchPriority="high"
-          className={`${current.fit === "contain" ? "h-full w-full object-contain" : "h-full w-full object-cover"} transition duration-700 ease-out group-hover:scale-105`}
-        />
-      </div>
-      {images.length > 1 && (
-        <div className="mt-3 flex gap-3">
-          {images.map((image, i) => (
-            <button
-              key={image.src}
-              type="button"
-              onClick={() => setActive(i)}
-              aria-label={`${image.label} ${i + 1}`}
-              aria-current={i === active ? "true" : undefined}
-              className={`h-20 w-20 overflow-hidden rounded-xl border bg-white transition ${i === active ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)] opacity-75 hover:opacity-100"}`}
-            >
-              <img src={image.src} alt="" className={image.fit === "contain" ? "h-full w-full object-contain p-2" : "h-full w-full object-cover"} />
-            </button>
-          ))}
+    <div className="self-start lg:col-span-5 lg:sticky lg:top-24">
+      <div className={hasMultipleMedia ? "flex gap-3" : ""}>
+        <div className="group relative flex aspect-square flex-1 items-center justify-center overflow-hidden rounded-2xl border border-[#e8d8d2] bg-white shadow-xs">
+          {product.badge && <span className="absolute start-4 top-4 z-10 rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] uppercase tracking-wider text-white rtl:tracking-normal">{productBadge(product, lang)}</span>}
+          <button type="button" onClick={onToggleWishlist} aria-pressed={saved} aria-label={wishlistLabel} title={wishlistLabel} className={`absolute end-4 top-4 z-20 flex h-10 w-10 items-center justify-center rounded-full border bg-white/90 shadow-sm transition hover:scale-105 ${saved ? "border-[var(--primary)] text-[var(--primary)]" : "border-[#dfc1b5]/60 text-[var(--primary)]"}`}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill={saved ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true"><path d="M12 20.3l-1.2-1.1C6.1 15 3 12.2 3 8.8 3 6.6 4.7 5 6.9 5c1.2 0 2.4.6 3.1 1.5L12 8.6l2-2.1C14.7 5.6 15.9 5 17.1 5 19.3 5 21 6.6 21 8.8c0 3.4-3.1 6.2-7.8 10.4L12 20.3z" /></svg>
+          </button>
+          {playVideo && videoUrl ? (
+            embedUrl ? <iframe key={embedUrl} src={embedUrl} title={`${productName(product, lang)} video`} className="h-full w-full" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen /> : <video key={videoUrl} src={videoUrl} controls autoPlay muted loop playsInline className="h-full w-full bg-black object-contain" />
+          ) : current ? (
+            <img key={current.src} src={current.src} alt={`${product.brand} ${productName(product, lang)}`} fetchPriority="high" className={`${current.fit === "contain" ? "h-full w-full object-contain p-6" : "h-full w-full object-cover"} transition duration-700 ease-out group-hover:scale-105`} />
+          ) : null}
         </div>
-      )}
+        {hasMultipleMedia && (
+          <div className="flex gap-2 overflow-x-auto lg:w-20 lg:flex-col" aria-label="Product media thumbnails">
+            {images.map((image, index) => (
+              <button key={image.src} type="button" onClick={() => { setActive(index); setPlayVideo(false); }} aria-label={`${image.label} ${index + 1}`} aria-current={!playVideo && index === active ? "true" : undefined} className={`h-20 w-20 shrink-0 overflow-hidden rounded-xl border bg-white transition ${!playVideo && index === active ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--line)] opacity-75 hover:opacity-100"}`}>
+                <img src={image.src} alt="" className={image.fit === "contain" ? "h-full w-full object-contain p-2" : "h-full w-full object-cover"} />
+              </button>
+            ))}
+            {videoUrl && <button type="button" onClick={() => setPlayVideo(true)} aria-pressed={playVideo} className={`flex h-20 w-20 shrink-0 flex-col items-center justify-center rounded-xl border text-xs font-semibold transition ${playVideo ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-[#2e1520] text-white hover:bg-[#9a5d52]"}`}><span aria-hidden="true" className="text-xl">▶</span><span>Video</span></button>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -171,6 +164,7 @@ export default function ProductView({
   const [saved, setSaved] = useState(false);
   const [modal, setModal] = useState<"product" | "wholesale" | null>(null);
   const [pageUrl, setPageUrl] = useState("");
+  const [deliveryHours, setDeliveryHours] = useState(2);
   /** The bag never holds more than 99 of a product, or more than the recorded stock. */
   const maxQty = Math.max(1, Math.min(99, product.stock ?? 99));
   const [qty, setQty] = useState(1);
@@ -187,6 +181,10 @@ export default function ProductView({
       /* Storage may be unavailable. */
     }
   }, [product.id]);
+
+  useEffect(() => {
+    setDeliveryHours(new Date().getHours() < 16 ? 2 : 24);
+  }, []);
 
   // Keep the stepper inside the allowed range when the product changes.
   useEffect(() => {
@@ -236,97 +234,48 @@ export default function ProductView({
         <span aria-current="page" className="text-[var(--dark)]">{productName(product, lang)}</span>
       </nav>
 
-      <section className="grid items-start gap-8 md:grid-cols-2 lg:gap-14">
+      <section className="grid items-start gap-6 md:grid-cols-2 lg:grid-cols-12 lg:gap-7">
         <Gallery product={product} lang={lang} saved={saved} onToggleWishlist={toggleWishlist} wishlistLabel={wishlistLabel} />
 
-        <div>
-          <p className="text-[11px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{product.brand}</p>
-          {/* Product names stay in their original Latin form, as on the packaging. */}
-          <h1 className="mt-2 font-serif text-4xl italic leading-tight sm:text-5xl" dir="auto">{productName(product, lang)}</h1>
+        <div className="lg:col-span-4">
+          <p className="inline-flex rounded-full border border-[var(--line)] px-3 py-1 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{product.brand}</p>
+          <h1 className="mt-3 font-serif text-4xl italic leading-tight sm:text-5xl" dir="auto">{productName(product, lang)}</h1>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-            {settings.featureRatings !== "false" && <span className="text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", product.rating.toFixed(1))}>
-              {"★".repeat(Math.round(product.rating))}
-              <span className="ms-2 text-[var(--dark)]">{product.rating.toFixed(1)}</span>
-            </span>}
-            <span className="text-xs text-[var(--dark)]/60">
-              {t("product.ref")}: <span dir="ltr">{productRef(product.id)}</span>
-            </span>
+            {settings.featureRatings !== "false" && <span className="text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", product.rating.toFixed(1))}>{"★".repeat(Math.round(product.rating))}<span className="ms-2 text-[var(--dark)]">{product.rating.toFixed(1)}</span></span>}
+            <span className="text-xs text-[var(--dark)]/60">{t("product.ref")}: <span dir="ltr">{productRef(product.id)}</span></span>
           </div>
-
-          {/* Price sits right under the title and rating as soon as ordering is on. */}
-          {orderingActive && (
-            <p className="mt-4 text-2xl font-semibold tabular-nums text-[#2e1520] sm:text-3xl">
-              <span className="sr-only">{t("product.price")}: </span>
-              <span dir="ltr">
-                {settings.currency}
-                {(product.price / 100).toFixed(2)}
-              </span>
-            </p>
-          )}
-
-          {/* One compact strip replaces the four-row table: size, category, availability. */}
           <ul className="mt-4 flex flex-wrap gap-2 text-[11px] text-[var(--dark)]/80">
-            {product.size && (
-              <li className="rounded-full border border-[var(--line)] bg-white px-3 py-1">
-                <span dir="auto">{productSize(product, lang)}</span>
-              </li>
-            )}
+            {product.size && <li className="rounded-full border border-[var(--line)] bg-white px-3 py-1"><span dir="auto">{productSize(product, lang)}</span></li>}
             <li className="rounded-full border border-[var(--line)] bg-white px-3 py-1">{categoryLabel(product.category)[lang]}</li>
-            <li className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 ${inStock ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700"}`}>
-              <span className={`h-1.5 w-1.5 rounded-full ${inStock ? "bg-emerald-600" : "bg-rose-500"}`} aria-hidden="true" />
-              {availabilityLabel}
-            </li>
           </ul>
-
           <p className="mt-5 text-sm font-light leading-7" dir="auto">{productDescription(product, lang)}</p>
 
-          {/* Above the fold: delivery nudge, quantity, Add to Bag and Proceed to Order. */}
-          <div className="mt-6">
-            <ProductActions
-              product={product}
-              canOrder={orderingActive}
-              qty={qty}
-              maxQty={maxQty}
-              onQtyChange={setQty}
-              whatsappHref={whatsappHref}
-              onWholesale={() => setModal("wholesale")}
-            />
-          </div>
-
-          {orderingActive && <TrustStrip lang={lang} />}
-
-          {/* Secondary actions stay below the trust strip so the buy box stays uncluttered. */}
-          <ProductLinks
-            canOrder={orderingActive}
-            whatsappHref={whatsappHref}
-            onWholesale={() => setModal("wholesale")}
-            pageUrl={pageUrl}
-            amazonUrl={settings.amazonUrl}
-            carrefourUrl={settings.carrefourUrl}
-          />
+          {ingredients.length > 0 && <div className="mt-5 grid gap-2 sm:grid-cols-2"><h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--primary)] sm:col-span-2">{lang === "ar" ? "أبرز الفوائد" : "Key benefits"}</h2>{ingredients.slice(0, 4).map((item) => <div key={item.name.en} className="rounded-xl border border-[var(--line)]/60 bg-white/60 p-3 text-xs leading-5"><b className="text-[var(--dark)]">{item.name[lang]}</b><span className="mt-1 block text-[var(--dark)]/70">{item.benefit[lang]}</span></div>)}</div>}
 
           <div className="mt-6 border-t border-[var(--line)]">
-            <AccordionItem title={t("acc.howTo")} defaultOpen>
-              <p>{howToUse(product)[lang]}</p>
-            </AccordionItem>
-            <AccordionItem title={t("acc.skin")}>
-              <p>{skinTypes(product)[lang]}</p>
-            </AccordionItem>
+            <AccordionItem title={t("acc.howTo")} defaultOpen><p>{howToUse(product)[lang]}</p></AccordionItem>
             <AccordionItem title={t("acc.ingredients")}>
-              {ingredients.length > 0 && (
-                <ul className="mb-3 space-y-2.5">
-                  {ingredients.map((item) => (
-                    <li key={item.name.en}>
-                      <span className="font-medium">{item.name[lang]}</span>
-                      <span className="text-[var(--dark)]/75"> — {item.benefit[lang]}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {ingredients.length > 0 && <ul className="mb-3 space-y-2.5">{ingredients.map((item) => <li key={item.name.en}><span className="font-medium">{item.name[lang]}</span><span className="text-[var(--dark)]/75"> — {item.benefit[lang]}</span></li>)}</ul>}
               <p className="text-xs text-[var(--dark)]/60">{t("acc.note")}</p>
             </AccordionItem>
+            <AccordionItem title={lang === "ar" ? "الأصالة والتوصيل في الإمارات" : "Authenticity & UAE Delivery"}><p>{lang === "ar" ? "منتجات كورية أصلية من وكلاء رسميين، مخزنة في مستودعنا في دبي مع توصيل سريع داخل الإمارات وإرجاع سهل خلال 14 يوماً وفق السياسة." : "Authentic Korean beauty sourced through official agents and stocked in our Dubai warehouse, with fast UAE delivery and a 14-day easy return window under our policy."}</p></AccordionItem>
+            <AccordionItem title={t("acc.skin")}><p>{skinTypes(product)[lang]}</p></AccordionItem>
           </div>
         </div>
+
+        <aside className="rounded-2xl border border-[#e8d8d2] bg-[#fdfaf8] p-5 shadow-sm md:col-span-2 lg:col-span-3 lg:sticky lg:top-24">
+          {orderingActive && <div className="flex items-end justify-between gap-3"><p className="text-3xl font-semibold tabular-nums text-[#2e1520]" dir="ltr">{settings.currency}{(product.price / 100).toFixed(2)}</p><span className="pb-1 text-[10px] text-[var(--dark)]/60">{lang === "ar" ? "شامل الضريبة" : "Incl. VAT"}</span></div>}
+          <span className={`mt-3 inline-flex rounded-full px-3 py-1 text-[11px] font-medium ${inStock ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700"}`}>{availabilityLabel}</span>
+          <div className="mt-4 rounded-xl border border-[#dfc1b5]/60 bg-white/70 p-3 text-xs leading-5 text-[var(--dark)]/75"><b className="mb-1 block text-[var(--primary)]">{lang === "ar" ? "توصيل إماراتي سريع" : "UAE Express Delivery"}</b>{lang === "ar" ? `اطلب خلال ${deliveryHours} ساعة لتوصيل سريع في دبي والإمارات` : `Order within ${deliveryHours} hrs for fast Dubai & UAE delivery`}</div>
+          <div className="mt-5"><ProductActions product={product} canOrder={orderingActive} qty={qty} maxQty={maxQty} onQtyChange={setQty} whatsappHref={whatsappHref} onWholesale={() => setModal("wholesale")} /></div>
+          <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[var(--line)] pt-4">{([
+            { en: "100% Authentic K-Beauty", ar: "منتجات كورية أصلية 100%" },
+            { en: "Fast UAE Delivery", ar: "توصيل سريع داخل الإمارات" },
+            { en: "Cash on Delivery & Card", ar: "الدفع عند الاستلام أو بالبطاقة" },
+            { en: "14-Day Easy Returns", ar: "إرجاع سهل خلال 14 يوماً" },
+          ]).map((item) => <div key={item.en} className="rounded-lg bg-white/70 p-2.5 text-[10px] leading-4 text-[var(--dark)]/75"><span className="mb-1 block font-bold text-[#9a5d52]">✓</span>{lang === "ar" ? item.ar : item.en}</div>)}</div>
+          <div className="mt-4"><ProductLinks canOrder={orderingActive} whatsappHref={whatsappHref} onWholesale={() => setModal("wholesale")} pageUrl={pageUrl} amazonUrl={settings.amazonUrl} carrefourUrl={settings.carrefourUrl} /></div>
+        </aside>
       </section>
 
       <RelatedProducts items={related} currency={settings.currency} canOrder={orderingActive} showRatings={settings.featureRatings !== "false"} />

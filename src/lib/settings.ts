@@ -3,6 +3,10 @@ import { db } from "@/db";
 import { settings } from "@/db/schema";
 import { defaultPolicyText } from "@/lib/policy-defaults";
 
+/** Shown on the public maintenance screen until the owner writes their own message in System Settings. */
+export const DEFAULT_MAINTENANCE_MESSAGE =
+  "We are currently updating our store to serve you better. We will be back shortly. | نقوم حالياً بتحديث المتجر لخدمتكم بشكل أفضل. سنعود للعمل قريباً.";
+
 export const defaultSettings = {
   brandName: "Glova Cosmetics",
   logoUrl: "/images/glova-logo.png",
@@ -157,12 +161,31 @@ export const defaultSettings = {
   termsPolicyAr: defaultPolicyText("terms", "ar"),
 };
 
-export type SiteSettings = typeof defaultSettings;
+/** Text-valued settings: every key here holds a string (switches are saved as "true" / "false"). */
+export type TextSettingKey = keyof typeof defaultSettings;
+
+export type SiteSettings = typeof defaultSettings & {
+  /** Pauses the public storefront and shows the maintenance screen. Defaults to false. */
+  maintenanceMode?: boolean;
+  /** Message on the maintenance screen. Defaults to DEFAULT_MAINTENANCE_MESSAGE. */
+  maintenanceMessage?: string;
+};
+
+/** Fills in the maintenance fields so older saved settings keep working. */
+function withMaintenanceDefaults(data: Partial<SiteSettings> & Record<string, unknown>): SiteSettings {
+  const message = typeof data.maintenanceMessage === "string" ? data.maintenanceMessage.trim() : "";
+  return {
+    ...defaultSettings,
+    ...data,
+    maintenanceMode: data.maintenanceMode === true || String(data.maintenanceMode) === "true",
+    maintenanceMessage: message || DEFAULT_MAINTENANCE_MESSAGE,
+  } as SiteSettings;
+}
 
 export async function getSettings(): Promise<SiteSettings> {
   const [row] = await db.select().from(settings).where(eq(settings.id, 1));
-  if (!row) return defaultSettings;
-  return { ...defaultSettings, ...JSON.parse(row.data) };
+  if (!row) return withMaintenanceDefaults({});
+  return withMaintenanceDefaults(JSON.parse(row.data));
 }
 
 export async function saveSettings(s: SiteSettings) {

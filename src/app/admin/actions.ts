@@ -11,7 +11,8 @@ import { defaultSettings, getSettings, saveSettings, type SiteSettings } from "@
 import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
 import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
-import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf } from "@/lib/operations";
+import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, syncWarehouseStock, warehouseUnits } from "@/lib/operations";
+import type { WarehouseBatch } from "@/lib/operations";
 
 async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
   const actor = await getAdminActor();
@@ -25,6 +26,7 @@ async function deliverCustomerNotification(id: number, status: CustomerOrderStat
   if (!force && current?.customerNotifiedStatus === status && current.customerNotifiedAt && !current.customerNotifyError) {
     return { ok: true, sentAt: current.customerNotifiedAt, status };
   }
+  if ((await getSettings()).adminCustomerEmails === "false") return { ok: false, error: "Automatic customer status emails are disabled in Master Control Panel.", status };
   const [record] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
   if (!record) return { ok: false, error: "Order not found.", status };
   const order = {
@@ -75,7 +77,7 @@ export async function logout() {
 }
 
 /** Settings that are on/off switches in System Settings. */
-const SWITCH_KEYS = ["enableOrdering", "enableCardPayment", "emailAlertsEnabled", "alertOnNewOrder", "alertOnWholesale", "alertOnBrandSupply", "alertOnContact"] as const;
+const SWITCH_KEYS = ["enableOrdering", "enableCardPayment", "emailAlertsEnabled", "alertOnNewOrder", "alertOnWholesale", "alertOnBrandSupply", "alertOnContact", "featureCheckout", "featureStripe", "featureCod", "featurePromoCodes", "featureLowStockCounter", "featureBrands", "featurePartnerPage", "featureNewsletter", "featureWhatsApp", "featureRatings", "featureArabic", "adminStrictPrintLock", "adminCustomerEmails", "adminFefoAlerts", "adminLowStockBanner", "adminProfitDisplay", "adminBarcodeScan"] as const;
 
 /** The eight footer policy fields, editable in the dedicated Policies tab. */
 const POLICY_KEYS = [
@@ -469,4 +471,145 @@ export async function deleteStaff(fd: FormData) {
   await removeStaffAccount(id);
   await recordAudit(actor.name, "Team remove", id);
   revalidatePath("/admin", "page");
+}
+
+
+/* ------------------------------------------------------ full WMS inventory actions */
+const nonNegative = (value: FormDataEntryValue | null, fallback = 0) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, Math.round(number)) : fallback;
+};
+const barcodeKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+const newBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
+export async function saveWarehouseBatch(fd: FormData) {
+  await guard(["super", "warehouse"]);
+  const batches = await getWarehouseBatches();
+  const id = String(fd.get("batchId") || newBatchId());
+  const productId = nonNegative(fd.get("productId"));
+  const previous = batches.find((batch) => batch.id === id);
+  const batch: WarehouseBatch = {
+    id, productId,
+    barcode: String(fd.get("barcode") || previous?.barcode || (productId ? `GLV-${productId}` : newBatchId())).slice(0, 100),
+    title: String(fd.get("title") || previous?.title || "Untitled product").slice(0, 240),
+    image: String(fd.get("image") || previous?.image || ""),
+    boxes: nonNegative(fd.get("boxes")),
+    unitsPerBox: Math.max(1, nonNegative(fd.get("unitsPerBox"), 1)),
+    looseUnits: nonNegative(fd.get("looseUnits")),
+    expiry: String(fd.get("expiry") || "").slice(0, 10),
+    costPrice: String(fd.get("costPrice") || "") === "" ? null : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)),
+  };
+  const next = previous ? batches.map((item) => item.id === id ? batch : item) : [...batches, batch];
+  await saveWarehouseBatches(next);
+  if (productId) {
+    await syncWarehouseStock(productId, next);
+    const economics = await getProductEconomics();
+    economics[productId] = { ...economics[productId], costPrice: batch.costPrice };
+    await saveProductEconomics(economics);
+  }
+  if (previous?.productId && previous.productId !== productId) await syncWarehouseStock(previous.productId, next);
+  revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+}
+
+export async function deleteWarehouseBatch(fd: FormData) {
+  await guard(["super", "warehouse"]);
+  const id = String(fd.get("batchId") || "");
+  const batches = await getWarehouseBatches();
+  const previous = batches.find((batch) => batch.id === id);
+  const next = batches.filter((batch) => batch.id !== id);
+  await saveWarehouseBatches(next);
+  if (previous?.productId) await syncWarehouseStock(previous.productId, next);
+  revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+}
+
+export async function pullWarehouseProducts() {
+  await guard(["super", "warehouse"]);
+  const [products, batches, economics] = await Promise.all([getAllProducts(), getWarehouseBatches(), getProductEconomics()]);
+  const existingProducts = new Set(batches.map((batch) => batch.productId));
+  for (const product of products) {
+    if (existingProducts.has(product.id)) continue;
+    batches.push({ id: newBatchId(), productId: product.id, barcode: `GLV-${product.id}`, title: product.name, image: product.image, boxes: 0, unitsPerBox: 1, looseUnits: product.stock ?? 0, expiry: "", costPrice: economics[product.id]?.costPrice ?? null });
+  }
+  await saveWarehouseBatches(batches);
+  for (const product of products) await syncWarehouseStock(product.id, batches);
+  revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+}
+
+export async function quickWarehouseAdd(fd: FormData) {
+  await guard(["super", "warehouse"]);
+  const batches = await getWarehouseBatches();
+  const barcode = String(fd.get("barcode") || "").trim();
+  const title = String(fd.get("title") || "").trim();
+  const boxes = nonNegative(fd.get("boxes"));
+  const unitsPerBox = Math.max(1, nonNegative(fd.get("unitsPerBox"), 1));
+  const looseUnits = nonNegative(fd.get("looseUnits"));
+  const units = boxes * unitsPerBox + looseUnits;
+  const productId = nonNegative(fd.get("productId"));
+  const existing = batches.find((batch) => barcodeKey(batch.barcode) === barcodeKey(barcode) && barcodeKey(barcode));
+  if (existing) {
+    existing.looseUnits += units;
+    if (title) existing.title = title;
+  } else {
+    const product = productId ? (await getAllProducts()).find((item) => item.id === productId) : undefined;
+    batches.push({ id: newBatchId(), productId, barcode: barcode || `GLV-${productId || newBatchId()}`, title: title || product?.name || "New warehouse item", image: product?.image || "", boxes, unitsPerBox, looseUnits, expiry: String(fd.get("expiry") || ""), costPrice: String(fd.get("costPrice") || "") === "" ? product ? (await getProductEconomics())[productId]?.costPrice ?? null : null : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)) });
+  }
+  await saveWarehouseBatches(batches);
+  if (existing?.productId) await syncWarehouseStock(existing.productId, batches);
+  else if (productId) await syncWarehouseStock(productId, batches);
+  revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+}
+
+type InvoiceRow = { barcode: string; title: string; boxes: number; unitsPerBox: number; looseUnits: number; costPrice: number | null; expiry: string };
+function parseSupplierText(text: string): InvoiceRow[] {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return [];
+  const split = (line: string) => line.split(/	|\||;|,/).map((cell) => cell.trim().replace(/^"|"$/g, ""));
+  const first = split(lines[0]).map((cell) => cell.toLowerCase().replace(/[^a-z]/g, ""));
+  const hasHeader = first.some((cell) => ["barcode", "sku", "product", "productname", "name", "cost", "expiry", "boxes"].includes(cell));
+  const find = (names: string[]) => first.findIndex((cell) => names.includes(cell));
+  const indexes = hasHeader ? {
+    barcode: find(["barcode", "sku", "code", "itemcode"]), title: find(["product", "productname", "name", "title", "description"]),
+    boxes: find(["boxes", "box", "qty", "quantity", "units"]), unitsPerBox: find(["unitsperbox", "packsize", "perbox"]),
+    looseUnits: find(["loose", "looseunits", "unitsingle"]), costPrice: find(["cost", "costprice", "price", "unitcost"]), expiry: find(["expiry", "expirydate", "expiration", "exp"]),
+  } : { barcode: 0, title: 1, boxes: 2, unitsPerBox: -1, looseUnits: -1, costPrice: 3, expiry: 4 };
+  return lines.slice(hasHeader ? 1 : 0).map((line) => {
+    const cells = split(line); const get = (index: number) => index >= 0 ? cells[index] || "" : "";
+    return {
+      barcode: get(indexes.barcode), title: get(indexes.title), boxes: nonNegative(get(indexes.boxes)),
+      unitsPerBox: Math.max(1, nonNegative(get(indexes.unitsPerBox), 1)), looseUnits: nonNegative(get(indexes.looseUnits)),
+      costPrice: get(indexes.costPrice) ? Math.round(Number(get(indexes.costPrice).replace(/[^0-9.]/g, "")) * 100) || 0 : null,
+      expiry: get(indexes.expiry).slice(0, 10),
+    };
+  }).filter((row) => row.barcode || row.title);
+}
+
+export async function importSupplierInvoice(fd: FormData) {
+  await guard(["super", "warehouse"]);
+  const text = String(fd.get("invoiceText") || "").slice(0, 250000);
+  const rows = parseSupplierText(text);
+  const batches = await getWarehouseBatches();
+  const products = await getAllProducts();
+  let created = 0; let updated = 0; const touched = new Set<number>();
+  for (const row of rows) {
+    const key = barcodeKey(row.barcode);
+    const existing = batches.find((batch) => key && barcodeKey(batch.barcode) === key);
+    const product = products.find((item) => key === barcodeKey(`GLV-${item.id}`) || (row.title && item.name.toLowerCase() === row.title.toLowerCase()));
+    if (existing) {
+      existing.looseUnits += row.boxes * row.unitsPerBox + row.looseUnits;
+      if (row.costPrice !== null) existing.costPrice = row.costPrice;
+      if (row.expiry) existing.expiry = row.expiry;
+      if (row.title) existing.title = row.title;
+      if (existing.productId) touched.add(existing.productId);
+      updated++;
+    } else {
+      const productId = product?.id ?? 0;
+      batches.push({ id: newBatchId(), productId, barcode: row.barcode || (product ? `GLV-${product.id}` : newBatchId()), title: row.title || product?.name || "Supplier item", image: product?.image || "", boxes: row.boxes, unitsPerBox: row.unitsPerBox, looseUnits: row.looseUnits, expiry: row.expiry, costPrice: row.costPrice ?? (productId ? (await getProductEconomics())[productId]?.costPrice ?? null : null) });
+      if (productId) touched.add(productId);
+      created++;
+    }
+  }
+  await saveWarehouseBatches(batches);
+  for (const id of touched) await syncWarehouseStock(id, batches);
+  revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+  return { created, updated, total: rows.length };
 }

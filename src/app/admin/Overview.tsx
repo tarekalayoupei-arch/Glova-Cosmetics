@@ -64,7 +64,7 @@ export default function Overview({ stats, currency, canViewProfit = true }: { st
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 id="low-stock" className="font-serif text-2xl italic text-[#9a5d52]">Warehouse: low stock & out of stock</h2>
-            <p className="mt-1 text-xs text-[#6b5a56]">Products with 5 or fewer units. Type a new stock level and press Enter to restock.</p>
+            <p className="mt-1 text-xs text-[#6b5a56]">Products with 10 or fewer units. Type a new stock level and press Enter to restock.</p>
           </div>
           <span className="rounded-full bg-[#f3e7c9] px-3 py-1 text-xs font-medium text-[#5b4310]">{stats.lowStock.length} to review</span>
         </div>

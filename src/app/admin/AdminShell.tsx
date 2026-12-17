@@ -23,7 +23,7 @@ const NAV: { id: Tab; label: string; icon: string }[] = [
 
 const BADGE: Record<SearchItem["type"], string> = { Order: "bg-[#9a5d52]", Product: "bg-[#5b6b7a]", Customer: "bg-[#2f6b4a]", Lead: "bg-[#8a6d1f]" };
 
-export default function AdminShell({ brandName, tab, badges, index, children, actor }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole } }) {
+export default function AdminShell({ brandName, tab, badges, index, children, actor, lowStockAlert = true }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole }; lowStockAlert?: boolean }) {
   const [open, setOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -132,7 +132,7 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
           </div>
         </header>
 
-        <main className="mx-auto max-w-[1500px] px-4 py-6 lg:px-8 lg:py-8">{children}</main>
+        <main className="mx-auto max-w-[1500px] px-4 py-6 lg:px-8 lg:py-8">{lowStockAlert && badges.stock > 0 && <div role="alert" className="mb-4 rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-4 py-2.5 text-xs font-medium text-[#5b4310]">Low-stock alert: {badges.stock} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.</div>}{children}</main>
       </div>
 
       {open && (

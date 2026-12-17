@@ -8,7 +8,7 @@ import { getSettings } from "@/lib/settings";
 import { getAdminActor, isAdminConfigured } from "@/lib/admin-auth";
 import { canAccess } from "@/lib/team";
 import { listStaff } from "@/lib/team";
-import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES, getProductEconomics, getAuditLog, type ProductEconomics } from "@/lib/operations";
+import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES, getProductEconomics, getAuditLog, getWarehouseBatches, type ProductEconomics } from "@/lib/operations";
 import { deleteProduct, duplicateProduct, login, saveProduct } from "./actions";
 import AdminShell from "./AdminShell";
 import type { SearchItem } from "./AdminShell";
@@ -71,7 +71,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const allowed = candidate === "warehouse" ? actor.role !== "b2b" : candidate === "wholesale" ? actor.role !== "warehouse" : candidate === "team" ? actor.role === "super" : canAccess(actor.role, candidate);
   const tab = allowed ? candidate : actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview";
   const editId = params.edit ? Number(params.edit) : undefined;
-  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit] = await Promise.all([
+  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit, warehouseBatches] = await Promise.all([
     getSettings(),
     getAllProducts(),
     db.select().from(orders).orderBy(desc(orders.createdAt)),
@@ -81,9 +81,10 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
     getOrderMeta(),
     getLeadMeta(),
     getSubscriberMeta(),
-    actor.role === "b2b" ? getProductEconomics() : actor.role === "super" ? getProductEconomics() : Promise.resolve({} as Record<string, ProductEconomics>),
+    getProductEconomics(),
     actor.role === "super" ? listStaff() : Promise.resolve([]),
     actor.role === "super" ? getAuditLog() : Promise.resolve([]),
+    getWarehouseBatches(),
   ]);
 
   const stats = dashboard(orderRows, orderMeta, productList, enquiryRows, leadMeta, actor.role === "super" ? economics : {});
@@ -110,10 +111,10 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   ].sort((a, b) => a.label.localeCompare(b.label));
 
   return (
-    <AdminShell actor={actor} brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length }} index={index}>
+    <AdminShell lowStockAlert={s.adminLowStockBanner !== "false"} actor={actor} brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length }} index={index}>
       {params.saved && <div className="mb-4 rounded-xl border border-[#bfe0c8] bg-[#e9f6ee] px-4 py-3 text-sm text-[#1d5634]">Saved successfully ✓</div>}
-      {tab === "overview" && <Overview stats={stats} currency={s.currency} canViewProfit={actor.role === "super"} />}
-      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} canViewProfit={actor.role === "super"} canDelete={actor.role === "super"} />}
+      {tab === "overview" && <Overview stats={stats} currency={s.currency} canViewProfit={actor.role === "super" && s.adminProfitDisplay !== "false"} />}
+      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} canViewProfit={actor.role === "super" && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
       {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} wholesaleItems={wholesaleItems} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
@@ -164,12 +165,12 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
               </div>
             </form>
           </details>
-          <ProductsManager list={rows} currency={s.currency} />
+          <ProductsManager list={rows} currency={s.currency} lowStockAlert={s.adminLowStockBanner !== "false"} showProfit={s.adminProfitDisplay !== "false"} />
         </div>
       )}
-      {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} />}
+      {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
       {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} />}
-      {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} />}
+      {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
       {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} />}
       {tab === "team" && actor.role === "super" && <TeamManager staff={staff} audit={audit} />}
       {tab === "settings" && actor.role === "super" && <SettingsModule s={s} staff={staff} audit={audit} />}

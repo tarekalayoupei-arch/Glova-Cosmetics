@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { StaffView } from "@/lib/team";
 import type { AuditEntry } from "@/lib/operations";
 import TeamManager from "./TeamManager";
+import FeatureBreaker from "./FeatureBreaker";
 import type { SiteSettings } from "@/lib/settings";
 import ImageInput from "./ImageInput";
 import { updatePolicies, updateSettings } from "./actions";

@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { useFormStatus } from "react-dom";
-import { bulkProducts, quickEditProduct } from "./actions";
+import { bulkProducts, getProductVideoUrl, quickEditProduct } from "./actions";
 import ExportCsv from "./ExportCsv";
 import { WholesalePrintButton } from "./WholesaleCatalog";
 
@@ -44,6 +44,15 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
   const [category, setCategory] = useState("all");
   const [stock, setStock] = useState("all");
   const [selected, setSelected] = useState<number[]>([]);
+  const [videoUrls, setVideoUrls] = useState<Record<number, string>>({});
+
+  useEffect(() => {
+    let active = true;
+    Promise.all(list.map(async (product) => [product.id, await getProductVideoUrl(product.id)] as const)).then((entries) => {
+      if (active) setVideoUrls(Object.fromEntries(entries));
+    }).catch(() => { /* Video fields remain editable even if metadata cannot load. */ });
+    return () => { active = false; };
+  }, [list]);
 
   const brands = useMemo(() => [...new Set(list.map((product) => product.brand).filter(Boolean))].sort(), [list]);
   const categories = useMemo(() => [...new Set(list.map((product) => product.category))].sort(), [list]);
@@ -115,7 +124,8 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                 <td className="px-1.5 py-1.5">
                   <div className="flex items-center gap-2">
                     <img src={product.image} alt="" className="h-9 w-9 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1" />
-                    <div className="min-w-0"><p className="truncate font-medium">{product.name}</p>{product.nameAr && <p className="truncate text-xs text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}</div>
+                    <div className="min-w-0"><p className="truncate font-medium">{product.name}</p>{product.nameAr && <p className="truncate text-xs text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
+                    <Quick id={product.id} field="videoUrl"><input name="value" type="url" value={videoUrls[product.id] || ""} onChange={(event) => setVideoUrls((current) => ({ ...current, [product.id]: event.target.value }))} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} placeholder="Video URL (MP4 / YouTube)" aria-label={`Video URL for ${product.name}`} className={`${input} mt-1 w-full min-w-0 text-[10px]`} /></Quick></div>
                   </div>
                 </td>
                 <td className="px-1.5 py-1.5 text-xs text-[#6b5a56]">{product.brand || "—"}<br />{product.category}</td>

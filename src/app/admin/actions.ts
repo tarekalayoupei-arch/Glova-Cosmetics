@@ -169,11 +169,34 @@ export async function deleteProduct(fd: FormData) {
 }
 
 /** Inline edit from the catalog table and the low-stock monitor: one field of one product. */
+async function saveProductVideo(id: number, value: string) {
+  const galleries = await getGalleries();
+  const videos = (galleries[id] || []).filter((src) => src.startsWith("video:"));
+  const images = (galleries[id] || []).filter((src) => !src.startsWith("video:"));
+  const url = value.trim();
+  if (url && !/^https:\/\//i.test(url)) return;
+  galleries[id] = [...images, ...(url ? [`video:${url.slice(0, 500)}`] : [])];
+  if (videos.length && !url) galleries[id] = images;
+  await saveGalleries(galleries);
+}
+
+export async function getProductVideoUrl(id: number) {
+  await guard(["super"]);
+  const galleries = await getGalleries();
+  const entry = (galleries[id] || []).find((src) => src.startsWith("video:"));
+  return entry ? entry.slice(6) : "";
+}
+
 export async function quickEditProduct(fd: FormData) {
   const field = String(fd.get("field") ?? "");
   const actor = await guard(field === "stock" ? ["super", "warehouse"] : ["super"]);
   const id = Number(fd.get("id"));
   const value = String(fd.get("value") ?? "").trim();
+  if (field === "videoUrl") {
+    await saveProductVideo(id, value);
+    revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+    return;
+  }
   if (!id) return revalidatePath("/admin", "page");
   if (["costPrice", "wholesalePrice", "wholesaleMoq"].includes(field)) {
     const map = await getProductEconomics();
@@ -390,7 +413,8 @@ export async function saveGallery(fd: FormData) {
   }
   if (id) {
     const galleries = await getGalleries();
-    galleries[id] = images;
+    const videos = (galleries[id] || []).filter((src) => src.startsWith("video:"));
+    galleries[id] = [...images, ...videos];
     await saveGalleries(galleries);
     if (images[0]) await db.update(products).set({ image: images[0] }).where(eq(products.id, id));
   }

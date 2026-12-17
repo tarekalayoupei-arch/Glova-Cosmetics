@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { StaffView } from "@/lib/team";
 import type { AuditEntry } from "@/lib/operations";
 import TeamManager from "./TeamManager";
@@ -96,6 +96,9 @@ function AlertsPanel({ s }: { s: SiteSettings }) {
 
 export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteSettings; staff?: StaffView[]; audit?: AuditEntry[] }) {
   const [preset, setPreset] = useState("");
+  useEffect(() => {
+    document.querySelector("#master-feature-breaker > details")?.setAttribute("open", "");
+  }, []);
   function applyAnnouncement(text: string) {
     const field = document.getElementById("setting-announcement") as HTMLInputElement | null;
     if (field) {
@@ -109,6 +112,9 @@ export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteS
       <div>
         <h1 className="font-serif text-4xl italic text-[#9a5d52]">System Settings</h1>
         <p className="mt-1 text-sm text-[#6b5a56]">Open a section, change the fields, then save. Every section is saved together.</p>
+      </div>
+      <div id="master-feature-breaker" className="rounded-2xl border border-[#9a5d52]/30 bg-[#fdf8f6] p-1 shadow-sm">
+        <FeatureBreaker s={s} />
       </div>
       <form action={updateSettings} className="space-y-4">
         <input type="hidden" name="enableOrderingPresent" value="1" />

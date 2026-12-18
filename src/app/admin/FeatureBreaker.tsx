@@ -1,7 +1,6 @@
 "use client";
 
 import type { SiteSettings } from "@/lib/settings";
-import { updateSettings } from "./actions";
 
 const GROUPS: { title: string; fields: [keyof SiteSettings, string][] }[] = [
   { title: "Storefront Functions", fields: [
@@ -17,10 +16,11 @@ const GROUPS: { title: string; fields: [keyof SiteSettings, string][] }[] = [
   ] },
 ];
 
+/** Switch fields only. They live inside the System Settings form and are saved by its single “Save all changes” button. */
 export default function FeatureBreaker({ s }: { s: SiteSettings }) {
   return <details className="rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs">
     <summary className="cursor-pointer px-5 py-4"><span className="font-serif text-2xl italic text-[#9a5d52]">Enable &amp; Disable Functions (Master Control Panel)</span>{s.maintenanceMode === true && <span className="ms-3 rounded-full bg-[#2e1520] px-2.5 py-0.5 align-middle text-[10px] font-semibold uppercase tracking-wider text-white">Maintenance ON</span>}<span className="mt-1 block text-xs text-[#6b5a56]">Instant feature breakers. All functions default to ON for backward compatibility.</span></summary>
-    <form action={updateSettings} className="space-y-5 px-5 pb-5">
+    <div className="space-y-5 px-5 pb-5">
       {GROUPS.map((group) => <section key={group.title}><h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[#9a5d52]">{group.title}</h3><div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">{group.fields.map(([key, label]) => <label key={key} className="flex items-center justify-between gap-3 rounded-xl border border-[#f1e4df] bg-[#fdfaf8] px-3 py-2.5 text-xs"><span>{label}</span><input type="hidden" name={`${key}Present`} value="1" /><input type="checkbox" name={key} defaultChecked={s[key] !== "false"} className="h-4 w-4 accent-[#9a5d52]" /></label>)}</div></section>)}
       <section>
         <h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[#9a5d52]">System Settings</h3>
@@ -44,7 +44,7 @@ export default function FeatureBreaker({ s }: { s: SiteSettings }) {
           </label>
         </div>
       </section>
-      <button className="rounded-full bg-[#2e1520] px-6 py-2.5 text-xs font-medium text-white">Save Master Functions</button>
-    </form>
+      <p className="text-[11px] text-[#6b5a56]">These switches are saved together with every other setting when you click “Save all changes”.</p>
+    </div>
   </details>;
 }

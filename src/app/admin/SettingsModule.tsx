@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
 import type { StaffView } from "@/lib/team";
 import type { AuditEntry } from "@/lib/operations";
 import TeamManager from "./TeamManager";
@@ -94,8 +94,44 @@ function AlertsPanel({ s }: { s: SiteSettings }) {
   );
 }
 
+type SaveStatus = "idle" | "saving" | "saved" | "error";
+
+function Spinner() {
+  return <span aria-hidden="true" className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />;
+}
+
 export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteSettings; staff?: StaffView[]; audit?: AuditEntry[] }) {
   const [preset, setPreset] = useState("");
+  const [status, setStatus] = useState<SaveStatus>("idle");
+  const [errorText, setErrorText] = useState("");
+  const [, startTransition] = useTransition();
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+
+  /** One save for everything: the master switches, maintenance mode and every System Settings field. */
+  function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (status === "saving") return;
+    const data = new FormData(event.currentTarget);
+    if (timer.current) clearTimeout(timer.current);
+    setErrorText("");
+    setStatus("saving");
+    startTransition(async () => {
+      let next: SaveStatus = "saved";
+      try {
+        await updateSettings(data);
+      } catch (error) {
+        // A successful save ends with a redirect; only other failures count as errors.
+        const digest = typeof error === "object" && error && "digest" in error ? String((error as { digest?: unknown }).digest) : "";
+        if (!digest.startsWith("NEXT_REDIRECT")) {
+          next = "error";
+          setErrorText(error instanceof Error && error.message && !/server components render/i.test(error.message) ? error.message : "Your changes could not be saved. Please try again.");
+        }
+      }
+      setStatus(next);
+      timer.current = setTimeout(() => setStatus("idle"), next === "saved" ? 3000 : 6000);
+    });
+  }
   useEffect(() => {
     document.querySelector("#master-feature-breaker > details")?.setAttribute("open", "");
   }, []);
@@ -113,10 +149,10 @@ export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteS
         <h1 className="font-serif text-4xl italic text-[#9a5d52]">System Settings</h1>
         <p className="mt-1 text-sm text-[#6b5a56]">Open a section, change the fields, then save. Every section is saved together.</p>
       </div>
-      <div id="master-feature-breaker" className="rounded-2xl border border-[#9a5d52]/30 bg-[#fdf8f6] p-1 shadow-sm">
-        <FeatureBreaker s={s} />
-      </div>
-      <form action={updateSettings} className="space-y-4">
+      <form onSubmit={handleSave} className="space-y-4">
+        <div id="master-feature-breaker" className="rounded-2xl border border-[#9a5d52]/30 bg-[#fdf8f6] p-1 shadow-sm">
+          <FeatureBreaker s={s} />
+        </div>
         <input type="hidden" name="enableOrderingPresent" value="1" />
         <input type="hidden" name="enableCardPaymentPresent" value="1" />
         {GROUPS.map((group) => (
@@ -171,7 +207,15 @@ export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteS
             </div>
           </details>
         ))}
-        <button className="sticky bottom-4 rounded-full bg-[#2e1520] px-8 py-3 text-sm font-medium text-white shadow-lg transition hover:opacity-90">Save all changes</button>
+        <div className="sticky bottom-4 flex flex-wrap items-center gap-3">
+          <button type="submit" disabled={status === "saving"} aria-busy={status === "saving"} className="inline-flex items-center gap-2 rounded-full bg-[#2e1520] px-8 py-3 text-sm font-medium text-white shadow-lg transition hover:opacity-90 disabled:cursor-wait disabled:opacity-80">
+            {status === "saving" ? <><Spinner />Saving...</> : "Save all changes"}
+          </button>
+          <div aria-live="polite" role="status">
+            {status === "saved" && <span className="inline-flex items-center rounded-full border border-[#bfe0c8] bg-[#e9f6ee] px-4 py-2 text-sm font-semibold text-[#1d5634] shadow-lg">✓ Saved Successfully!</span>}
+          </div>
+          {status === "error" && <div role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-2 text-sm font-medium text-red-700 shadow-lg">✕ Save failed. {errorText}</div>}
+        </div>
       </form>
       <details className={section}>
         <summary className="cursor-pointer px-5 py-4">

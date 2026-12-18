@@ -17,7 +17,7 @@ const LEAD_META_ROW = 5;
 
 export type Promo = { code: string; type: "percent" | "fixed"; value: number; minOrder: number; active: boolean; uses: number };
 export type OrderStatus = "new" | "confirmed" | "packing" | "out" | "delivered" | "cancelled";
-export type LeadStage = "new" | "contacted" | "quoted" | "won" | "lost";
+export type LeadStage = "new" | "contacted" | "quoted" | "won" | "lost" | "ignored";
 export type Note = { text: string; at: string };
 export type OrderMeta = { status: OrderStatus; payment: "card" | "cod"; promo: string; notes: Note[]; courier?: string; awb?: string; customerNotifiedStatus?: string; customerNotifiedAt?: string; customerNotifyError?: string };
 export type LeadMeta = { stage: LeadStage; notes: Note[] };
@@ -39,6 +39,7 @@ export const LEAD_STAGES: { id: LeadStage; label: string }[] = [
   { id: "quoted", label: "Quote Sent" },
   { id: "won", label: "Closed Won" },
   { id: "lost", label: "Lost" },
+  { id: "ignored", label: "Ignored" },
 ];
 export const STATUS_IDS: readonly string[] = ORDER_STATUSES.map((item) => item.id);
 export const STAGE_IDS: readonly string[] = LEAD_STAGES.map((item) => item.id);

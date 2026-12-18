@@ -11,6 +11,27 @@ import ProductView from "./ProductView";
 
 export const dynamic = "force-dynamic";
 
+/** Public maintenance screen: branded, with the e-mail address only (no phone or WhatsApp). */
+function MaintenanceScreen({ message }: { message: string }) {
+  const parts = message.split("|").map((part) => part.trim()).filter(Boolean);
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-[#faf6f4] px-6 py-16 text-[#2e1520]">
+      <section className="w-full max-w-xl rounded-3xl border border-[#e8d8d2] bg-white px-8 py-12 text-center shadow-[0_24px_60px_rgba(46,21,32,0.08)] sm:px-12">
+        <h1 className="font-serif text-6xl italic leading-none text-[#2e1520] sm:text-7xl">Glova</h1>
+        <p className="mt-3 text-[11px] font-medium uppercase tracking-[0.2em] text-[#9a5d52]">Glova Swiss General Trading L.L.C · Dubai, UAE</p>
+        <div aria-hidden="true" className="mx-auto my-8 h-px w-16 bg-[#9a5d52]" />
+        <div className="space-y-4">
+          {parts.map((part) => {
+            const arabic = /[\u0600-\u06FF]/.test(part);
+            return <p key={part} dir={arabic ? "rtl" : "ltr"} lang={arabic ? "ar" : "en"} className="text-base leading-8 text-[#2e1520]/85">{part}</p>;
+          })}
+        </div>
+        <a href="mailto:info@glova.ae" className="mt-10 inline-block rounded-full bg-[#2e1520] px-7 py-3 text-sm font-medium text-white transition hover:bg-[#9a5d52]">info@glova.ae</a>
+      </section>
+    </main>
+  );
+}
+
 async function loadProduct(id: string) {
   const numericId = Number(id);
   if (!Number.isSafeInteger(numericId) || numericId <= 0) return undefined;
@@ -19,6 +40,7 @@ async function loadProduct(id: string) {
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
+  if ((await getSettings()).maintenanceMode === true) return { title: "Glova — Back soon" };
   const product = await loadProduct(id);
   if (!product) return { title: "Product not found" };
   const title = `${product.brand} ${product.name}`;
@@ -32,9 +54,11 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 
 export default async function ProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const settings = await getSettings();
+  if (settings.maintenanceMode === true) return <MaintenanceScreen message={settings.maintenanceMessage ?? ""} />;
   const product = await loadProduct(id);
   if (!product) notFound();
-  const [settings, related] = await Promise.all([getSettings(), getRelatedProducts(product)]);
+  const related = await getRelatedProducts(product);
   const vars = {
     "--primary": settings.primaryColor,
     "--dark": settings.darkColor,

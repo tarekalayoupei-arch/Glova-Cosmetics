@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { Product } from "@/lib/products";
 import type { SiteSettings } from "@/lib/settings";
 import type { Lang } from "@/lib/i18n";
@@ -10,7 +10,8 @@ import { categoryLabel, howToUse, keyIngredients, productRef, skinTypes } from "
 import { useLang } from "@/app/LanguageProvider";
 import Modal from "@/app/Modal";
 import EnquiryForm from "./EnquiryForm";
-import ProductActions, { ProductLinks } from "./ProductActions";
+import { WhatsAppIcon } from "@/app/SocialIcons";
+import { BAG_EVENT } from "./ProductHeader";
 import RelatedProducts from "./RelatedProducts";
 import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
 
@@ -143,6 +144,218 @@ function AccordionItem({ title, children, defaultOpen = false }: { title: string
   );
 }
 
+type Cart = Record<number, number>;
+
+function readCart(): Cart {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem("glova_cart") || "{}");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      const cart: Cart = {};
+      for (const [key, qty] of Object.entries(saved)) {
+        const id = Number(key);
+        if (Number.isInteger(id) && typeof qty === "number" && qty > 0) cart[id] = Math.min(99, qty);
+      }
+      return cart;
+    }
+  } catch {
+    /* Storage may be unavailable. */
+  }
+  return {};
+}
+
+const QTY_LABEL: BiText = { en: "Quantity", ar: "الكمية" };
+const QTY_DOWN: BiText = { en: "Decrease quantity", ar: "تقليل الكمية" };
+const QTY_UP: BiText = { en: "Increase quantity", ar: "زيادة الكمية" };
+const STOCK_LIMIT: BiText = {
+  en: "You already have all the available stock of this product in your bag.",
+  ar: "لديك بالفعل كل الكمية المتوفرة من هذا المنتج في السلة.",
+};
+const FREE_DELIVERY: BiText = {
+  en: "Free UAE delivery on orders over AED 200",
+  ar: "توصيل مجاني داخل الإمارات للطلبات فوق 200 درهم",
+};
+const PROCEED: BiText = { en: "Proceed to Order", ar: "اطلب الآن" };
+const STEP_BUTTON = "flex h-7 w-7 items-center justify-center rounded-lg text-base leading-none text-[#2e1520] transition hover:bg-[#f4e2db] hover:text-[#9a5d52] disabled:opacity-40 disabled:hover:bg-transparent";
+
+/** Buy box: delivery nudge, then stacked full-width Quantity bar, Add to Bag and Proceed to Order. */
+function BuyBox({
+  product,
+  canOrder,
+  qty,
+  maxQty,
+  onQtyChange,
+  whatsappHref,
+  onWholesale,
+}: {
+  product: Product;
+  canOrder: boolean;
+  qty: number;
+  maxQty: number;
+  onQtyChange: Dispatch<SetStateAction<number>>;
+  /** WhatsApp link with the product details ready to send. */
+  whatsappHref: string;
+  onWholesale: () => void;
+}) {
+  const { t, lang } = useLang();
+  const tx = (text: BiText) => text[lang];
+  const [notice, setNotice] = useState("");
+  const [added, setAdded] = useState(false);
+  const addedTimer = useRef<number | undefined>(undefined);
+  const outOfStock = product.stock === 0;
+
+  useEffect(() => () => window.clearTimeout(addedTimer.current), []);
+
+  function showAdded() {
+    window.clearTimeout(addedTimer.current);
+    setAdded(true);
+    addedTimer.current = window.setTimeout(() => setAdded(false), 1600);
+  }
+
+  /** Adds the chosen quantity to the bag shared with the homepage ("glova_cart"). */
+  function addQuantity() {
+    if (outOfStock) return;
+    const cart = readCart();
+    const inBag = cart[product.id] || 0;
+    const limit = product.stock === null ? 99 : Math.min(99, product.stock);
+    const next = Math.min(limit, inBag + qty);
+    if (next === inBag) {
+      setNotice(tx(STOCK_LIMIT));
+      return;
+    }
+    cart[product.id] = next;
+    try {
+      localStorage.setItem("glova_cart", JSON.stringify(cart));
+    } catch {
+      setNotice(t("product.saveUnavailable"));
+      return;
+    }
+    window.dispatchEvent(new Event(BAG_EVENT));
+    showAdded();
+    setNotice(t("product.added"));
+  }
+
+  /** Buy Now: put the chosen quantity in the bag and open the homepage bag on the payment step. */
+  function proceedToOrder() {
+    addQuantity();
+    window.location.assign("/?checkout=1");
+  }
+
+  return (
+    <div id="enquiry" className="scroll-mt-28 space-y-3">
+      {canOrder ? (
+        <>
+          <p className="flex items-center gap-2 text-xs text-[#9a5d52]">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="shrink-0" aria-hidden="true">
+              <rect x="3" y="7" width="10" height="9" rx="1" />
+              <path d="M13 10h3.6l2.9 3v3H13z" />
+              <circle cx="7" cy="17.5" r="1.5" />
+              <circle cx="16.5" cy="17.5" r="1.5" />
+            </svg>
+            {tx(FREE_DELIVERY)}
+          </p>
+          <div className="space-y-2.5">
+            <div className="h-10 w-full flex items-center justify-between px-4 rounded-xl border border-[#e8d8d2] bg-white" role="group" aria-label={tx(QTY_LABEL)}>
+              <span className="text-sm text-[#2e1520]/80">{tx(QTY_LABEL)}</span>
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => onQtyChange((value) => Math.max(1, value - 1))} disabled={outOfStock || qty <= 1} aria-label={tx(QTY_DOWN)} className={STEP_BUTTON}>
+                  −
+                </button>
+                <span className="w-6 text-center text-sm font-semibold tabular-nums" aria-live="polite">
+                  {qty}
+                </span>
+                <button type="button" onClick={() => onQtyChange((value) => Math.min(maxQty, value + 1))} disabled={outOfStock || qty >= maxQty} aria-label={tx(QTY_UP)} className={STEP_BUTTON}>
+                  +
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={addQuantity}
+              disabled={outOfStock}
+              className={`w-full h-11 rounded-xl text-white font-semibold flex items-center justify-center gap-2 whitespace-nowrap text-sm transition disabled:opacity-50 ${added ? "bg-[#7d4a41]" : "bg-[#9a5d52] hover:bg-[#85503f]"}`}
+            >
+              {added ? t("card.added") : t("card.add")}
+            </button>
+            <button
+              type="button"
+              onClick={proceedToOrder}
+              disabled={outOfStock}
+              className="w-full h-11 rounded-xl bg-[#2e1520] text-white font-semibold flex items-center justify-center gap-2 whitespace-nowrap text-sm transition hover:opacity-90 disabled:opacity-50"
+            >
+              {tx(PROCEED)}
+              <span aria-hidden="true" className="rtl:-scale-x-100">→</span>
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {whatsappHref && (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2.5 rounded-xl bg-[var(--primary)] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--dark)]"
+              >
+                <WhatsAppIcon className="h-5 w-5" />
+                {t("product.whatsapp")}
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={onWholesale}
+              aria-haspopup="dialog"
+              className={`flex items-center justify-center rounded-xl border border-[var(--dark)] px-6 py-3 text-sm font-semibold text-[var(--dark)] transition hover:bg-[var(--dark)] hover:text-white ${whatsappHref ? "" : "sm:col-span-2"}`}
+            >
+              {t("product.wholesale")}
+            </button>
+          </div>
+          {whatsappHref && <p className="text-[11px] text-[var(--dark)]/60">{t("product.waHint")}</p>}
+        </>
+      )}
+      {notice && (
+        <p role="status" className="rounded-xl bg-[var(--card)] px-4 py-3 text-xs">
+          {notice}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Secondary actions under the trust grid: Wholesale / Bulk Enquiry and Copy link, on one row. */
+function BuyLinks({ canOrder, onWholesale, pageUrl }: { canOrder: boolean; onWholesale: () => void; pageUrl: string }) {
+  const { t } = useLang();
+  const [notice, setNotice] = useState("");
+  const link = "text-xs text-[var(--dark)]/70 underline underline-offset-4 transition hover:text-[var(--primary)]";
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
+        {canOrder && (
+          <button type="button" onClick={onWholesale} aria-haspopup="dialog" className={link}>
+            {t("product.wholesale")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            navigator.clipboard?.writeText(pageUrl || window.location.href);
+            setNotice(t("product.copied"));
+          }}
+          className={link}
+        >
+          {t("product.copy")}
+        </button>
+      </div>
+      {notice && (
+        <p role="status" className="text-xs text-[var(--primary)]">
+          {notice}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function ProductView({
   product,
   related,
@@ -267,14 +480,14 @@ export default function ProductView({
           {orderingActive && <div className="flex items-end justify-between gap-3"><p className="text-3xl font-semibold tabular-nums text-[#2e1520]" dir="ltr">{settings.currency}{(product.price / 100).toFixed(2)}</p><span className="pb-1 text-[10px] text-[var(--dark)]/60">{lang === "ar" ? "شامل الضريبة" : "Incl. VAT"}</span></div>}
           <span className={`mt-3 inline-flex rounded-full px-3 py-1 text-[11px] font-medium ${inStock ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700"}`}>{availabilityLabel}</span>
           <div className="mt-4 rounded-xl border border-[#dfc1b5]/60 bg-white/70 p-3 text-xs leading-5 text-[var(--dark)]/75"><b className="mb-1 block text-[var(--primary)]">{lang === "ar" ? "توصيل إماراتي سريع" : "UAE Express Delivery"}</b>{lang === "ar" ? `اطلب خلال ${deliveryHours} ساعة لتوصيل سريع في دبي والإمارات` : `Order within ${deliveryHours} hrs for fast Dubai & UAE delivery`}</div>
-          <div className="mt-5"><ProductActions product={product} canOrder={orderingActive} qty={qty} maxQty={maxQty} onQtyChange={setQty} whatsappHref={whatsappHref} onWholesale={() => setModal("wholesale")} /></div>
+          <div className="mt-5"><BuyBox product={product} canOrder={orderingActive} qty={qty} maxQty={maxQty} onQtyChange={setQty} whatsappHref={whatsappHref} onWholesale={() => setModal("wholesale")} /></div>
           <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[var(--line)] pt-4">{([
             { en: "100% Authentic K-Beauty", ar: "منتجات كورية أصلية 100%" },
             { en: "Fast UAE Delivery", ar: "توصيل سريع داخل الإمارات" },
             { en: "Cash on Delivery & Card", ar: "الدفع عند الاستلام أو بالبطاقة" },
             { en: "14-Day Easy Returns", ar: "إرجاع سهل خلال 14 يوماً" },
           ]).map((item) => <div key={item.en} className="rounded-lg bg-white/70 p-2.5 text-[10px] leading-4 text-[var(--dark)]/75"><span className="mb-1 block font-bold text-[#9a5d52]">✓</span>{lang === "ar" ? item.ar : item.en}</div>)}</div>
-          <div className="mt-4"><ProductLinks canOrder={orderingActive} whatsappHref={whatsappHref} onWholesale={() => setModal("wholesale")} pageUrl={pageUrl} amazonUrl={settings.amazonUrl} carrefourUrl={settings.carrefourUrl} /></div>
+          <div className="mt-4"><BuyLinks canOrder={orderingActive} onWholesale={() => setModal("wholesale")} pageUrl={pageUrl} /></div>
         </aside>
       </section>
 

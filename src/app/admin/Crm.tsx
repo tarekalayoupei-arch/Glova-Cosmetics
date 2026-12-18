@@ -57,7 +57,7 @@ function useCopiedEmail() {
 export type LeadView = { id: number; name: string; email: string; phone: string; type: string; subject: string; message: string; company: string; createdAt: string; stage: LeadStage; notes: Note[] };
 export type CustomerView = { key: string; email: string; name: string; phone: string; spend: number; orders: number; lastOrder: string; tags: string[] };
 
-const STAGE_TONE: Record<LeadStage, string> = { new: "bg-[#9a5d52] text-white", contacted: "bg-[#dce8ef] text-[#1f4356]", quoted: "bg-[#f3e7c9] text-[#5b4310]", won: "bg-[#dcefe2] text-[#1d5634]", lost: "bg-[#ececec] text-[#5c5c5c]" };
+const STAGE_TONE: Record<LeadStage, string> = { new: "bg-[#9a5d52] text-white", contacted: "bg-[#dce8ef] text-[#1f4356]", quoted: "bg-[#f3e7c9] text-[#5b4310]", won: "bg-[#dcefe2] text-[#1d5634]", lost: "bg-[#ececec] text-[#5c5c5c]", ignored: "border border-stone-200 bg-stone-100 text-stone-500" };
 const TAG_TONE: Record<string, string> = { VIP: "bg-[#2e1520] text-[#f3e4de]", "Repeat Buyer": "bg-[#e9d9d2] text-[#2e1520]", "B2B Wholesale": "bg-[#dce8ef] text-[#1f4356]", New: "bg-[#dcefe2] text-[#1d5634]" };
 
 /** Column widths of the lead table. Fixed widths keep every control inside the table, however long the text is. */
@@ -141,7 +141,7 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
       <section className={panel} aria-labelledby="pipeline-title">
         <div className="border-b border-[#f1e4df] p-4">
           <h2 id="pipeline-title" className="font-serif text-2xl italic text-[#9a5d52]">B2B wholesale deal pipeline</h2>
-          <p className="text-xs text-[#6b5a56]">Move each enquiry from New Lead to Closed Won or Lost. Notes are only visible to the team.</p>
+          <p className="text-xs text-[#6b5a56]">Move each enquiry from New Lead to Closed Won, Lost or Ignored. Notes are only visible to the team.</p>
         </div>
         <div className="flex flex-wrap gap-2 p-3">
           <input value={leadQuery} onChange={(event) => setLeadQuery(event.target.value)} placeholder="Search company, name, e-mail or phone…" aria-label="Search leads" className={`${input} min-w-52 flex-1`} />

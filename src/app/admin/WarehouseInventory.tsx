@@ -172,8 +172,8 @@ function formulaCell(ref: string, style: number, formula: string, cachedValue: n
   return `<c r="${ref}" s="${style}"><f>${formula}</f><v>${Number.isFinite(cachedValue) ? cachedValue : 0}</v></c>`;
 }
 
-function isoToExcelSerial(expiry: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiry.trim());
+function parseExpiryYmd(expiry: string): { year: number; month: number; day: number; utc: number } | null {
+  const match = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(expiry.trim());
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -181,18 +181,56 @@ function isoToExcelSerial(expiry: string): number | null {
   const utc = Date.UTC(year, month - 1, day);
   const check = new Date(utc);
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
-  return Math.round(utc / 86400000) + 25569;
+  return { year, month, day, utc };
 }
 
-function fefoExcelStatus(expiry: string): { label: string; styleId: number } {
-  const trimmed = expiry.trim();
-  if (!trimmed) return { label: "No expiry", styleId: 17 };
-  const parsed = Date.parse(`${trimmed}T00:00:00`);
-  if (!Number.isFinite(parsed)) return { label: "No expiry", styleId: 17 };
-  const days = Math.floor((parsed - Date.now()) / 86400000);
-  if (days < 90) return { label: days < 0 ? "EXPIRED (< 3 months)" : "< 3 months", styleId: 14 };
-  if (days <= 240) return { label: "3–8 months", styleId: 15 };
-  return { label: "> 8 months", styleId: 16 };
+function addUtcMonthsClamped(year: number, monthZeroBased: number, day: number, monthsToAdd: number): number {
+  const totalMonths = year * 12 + monthZeroBased + monthsToAdd;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = totalMonths % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  return Date.UTC(targetYear, targetMonth, Math.min(day, maxDay));
+}
+
+function formatExpiryRemaining(expiry: string, referenceDate: Date = new Date()): string {
+  const parsed = parseExpiryYmd(expiry);
+  if (!parsed) return "No expiry";
+
+  const todayYear = referenceDate.getFullYear();
+  const todayMonth = referenceDate.getMonth() + 1;
+  const todayDay = referenceDate.getDate();
+  const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay);
+  const diffDays = Math.round((parsed.utc - todayUtc) / 86400000);
+
+  if (diffDays < 0) return `Expired (${Math.abs(diffDays)}d ago)`;
+  if (diffDays === 0) return "Expires today";
+  if (diffDays < 30) return `${diffDays}d left`;
+
+  let months = (parsed.year - todayYear) * 12 + (parsed.month - todayMonth);
+  while (months > 0 && addUtcMonthsClamped(todayYear, todayMonth - 1, todayDay, months) > parsed.utc) {
+    months -= 1;
+  }
+  if (months < 1) return `${diffDays}d left`;
+
+  const anchorUtc = addUtcMonthsClamped(todayYear, todayMonth - 1, todayDay, months);
+  const days = Math.round((parsed.utc - anchorUtc) / 86400000);
+  return days > 0 ? `${months}m ${days}d left` : `${months}m left`;
+}
+
+function isoToExcelSerial(expiry: string): number | null {
+  const parsed = parseExpiryYmd(expiry);
+  return parsed ? Math.round(parsed.utc / 86400000) + 25569 : null;
+}
+
+function fefoExcelStatus(expiry: string, referenceDate: Date = new Date()): { label: string; styleId: number } {
+  const parsed = parseExpiryYmd(expiry);
+  if (!parsed) return { label: "No expiry", styleId: 17 };
+  const label = formatExpiryRemaining(expiry, referenceDate);
+  const iso = `${String(parsed.year).padStart(4, "0")}-${String(parsed.month).padStart(2, "0")}-${String(parsed.day).padStart(2, "0")}`;
+  const days = Math.floor((Date.parse(`${iso}T00:00:00`) - referenceDate.getTime()) / 86400000);
+  if (days < 90) return { label, styleId: 14 };
+  if (days <= 240) return { label, styleId: 15 };
+  return { label, styleId: 16 };
 }
 
 async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
@@ -445,7 +483,7 @@ async function generateWarehouseXlsx(batches: WarehouseBatch[], products: Produc
     const barcodeStr = cleanBarcode(batch.barcode);
     const units = warehouseUnits(batch);
     const serialDate = batch.expiry ? isoToExcelSerial(batch.expiry) : null;
-    const fefo = fefoExcelStatus(batch.expiry);
+    const fefo = fefoExcelStatus(batch.expiry, now);
 
     const cells: string[] = [
       numCell(`A${rowNum}`, 6, index + 1),
@@ -1062,7 +1100,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                         }}
                         className={`${input} w-28`}
                       />
-                      <span className="mt-1 block text-[9px] font-medium">{tone.label}</span>
+                      <span className="mt-1 block text-[9px] font-medium">{formatExpiryRemaining(batch.expiry)}</span>
                     </td>
                     <td className="w-20 whitespace-nowrap px-2 py-1.5">
                       <input

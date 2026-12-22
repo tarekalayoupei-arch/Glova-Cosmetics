@@ -9,21 +9,45 @@ import type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { warehouseUnits, fefoExpiryTone } from "@/lib/warehouse-utils";
 import { deleteWarehouseBatch, duplicateWarehouseBatch, importSupplierInvoice, quickWarehouseAdd, saveWarehouseBatch } from "./actions";
 
-const input = "rounded-lg border border-[#dfc1b5] bg-white px-2 py-1.5 text-xs outline-none focus:border-[#9a5d52]";
+type WarehouseBatchRow = WarehouseBatch & { hidden?: boolean };
+
+const input = "rounded-lg border border-[#dfc1b5] bg-white px-2 py-1.5 text-xs outline-none focus:border-[#9a5d52] disabled:cursor-not-allowed disabled:bg-stone-100 disabled:text-stone-500";
 const quickLabel = "block truncate text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]";
 const btn = "rounded-full border border-[#9a5d52] px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white disabled:opacity-50";
 const TABLE_HEADERS = ["IMG", "PRODUCT TITLE", "BARCODE", "BOXES", "U/BOX", "LOOSE", "TOTAL", "EXPIRY", "COST AED", "STOCK VALUE", "ACTIONS"] as const;
 const QTY_FIELDS = ["boxes", "unitsPerBox", "looseUnits"] as const;
 const SAVE_DEBOUNCE_MS = 600;
+const HIDDEN_MARKER = "#wms-hidden";
+const ACTIVE_MARKER = "#wms-active";
 
 const stripGlvPrefix = (value: string) => value.replace(/^\s*GLV-/i, "");
 const cleanBarcode = (value: string) => stripGlvPrefix(value.trim()).trim();
+const cleanImageUrl = (value: string) => value.replace(/#wms-(?:hidden|active)$/i, "").trim();
 const normalizeCode = (value: string) => cleanBarcode(value).toLowerCase().replace(/[^a-z0-9]/g, "");
 const createClientBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 const stockValue = (batch: WarehouseBatch) => warehouseUnits(batch) * (batch.costPrice ?? 0);
 const money = (fils: number) => `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-function findMatchingWarehouseBatch(product: ProductRow, currentBatches: WarehouseBatch[]): WarehouseBatch | undefined {
+function normalizeBatch(raw: WarehouseBatch & { hidden?: boolean }): WarehouseBatchRow {
+  const rawImg = raw.image || "";
+  const hiddenByMarker = /#wms-hidden$/i.test(rawImg);
+  const activeByMarker = /#wms-active$/i.test(rawImg);
+  const hidden = typeof raw.hidden === "boolean"
+    ? raw.hidden
+    : hiddenByMarker
+      ? true
+      : activeByMarker
+        ? false
+        : false;
+  return {
+    ...raw,
+    barcode: cleanBarcode(raw.barcode),
+    image: cleanImageUrl(rawImg),
+    hidden,
+  };
+}
+
+function findMatchingWarehouseBatch(product: ProductRow, currentBatches: WarehouseBatchRow[]): WarehouseBatchRow | undefined {
   const defaultCode = normalizeCode(String(product.id));
   const lowerTitle = product.name.trim().toLowerCase();
   return currentBatches.find((batch) => {
@@ -390,10 +414,10 @@ function buildStylesXml(): string {
 </styleSheet>`;
 }
 
-async function generateWarehouseXlsx(batches: WarehouseBatch[], products: ProductRow[], includeCost: boolean): Promise<Uint8Array> {
+async function generateWarehouseXlsx(batches: WarehouseBatchRow[], products: ProductRow[], includeCost: boolean): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const productImageById = new Map<number, string>(products.map((product) => [product.id, product.image]));
-  const resolvedImages = batches.map((batch) => batch.image || productImageById.get(batch.productId) || "");
+  const resolvedImages = batches.map((batch) => cleanImageUrl(batch.image) || productImageById.get(batch.productId) || "");
 
   // Fetch & normalize unique product thumbnails to crisp 96x96 PNGs
   const uniqueSources = Array.from(new Set(resolvedImages.filter(Boolean)));
@@ -677,18 +701,21 @@ async function generateWarehouseXlsx(batches: WarehouseBatch[], products: Produc
   return buildZipArchive(zipEntries);
 }
 
-function batchToFormData(batch: WarehouseBatch) {
+function batchToFormData(batch: WarehouseBatchRow, fallbackImage = "") {
   const fd = new FormData();
+  const cleanImg = cleanImageUrl(batch.image) || cleanImageUrl(fallbackImage);
+  const persistedImage = batch.hidden ? `${cleanImg}${HIDDEN_MARKER}` : cleanImg || ACTIVE_MARKER;
   fd.set("batchId", batch.id);
   fd.set("productId", String(batch.productId));
   fd.set("barcode", cleanBarcode(batch.barcode));
   fd.set("title", batch.title);
-  fd.set("image", batch.image);
+  fd.set("image", persistedImage);
   fd.set("boxes", String(batch.boxes));
   fd.set("unitsPerBox", String(batch.unitsPerBox));
   fd.set("looseUnits", String(batch.looseUnits));
   fd.set("expiry", batch.expiry);
   fd.set("costPrice", batch.costPrice === null ? "" : String(batch.costPrice / 100));
+  fd.set("hidden", batch.hidden ? "true" : "false");
   return fd;
 }
 
@@ -697,7 +724,7 @@ type HoverPreview = { src: string; title: string; top: number; left: number };
 
 export default function WarehouseInventory({ list, initialBatches, economics, fefoAlerts = true, barcodeQuickScan = true, lowStockAlert = true }: { list: ProductRow[]; initialBatches: WarehouseBatch[]; economics: Record<string, ProductEconomics>; fefoAlerts?: boolean; barcodeQuickScan?: boolean; lowStockAlert?: boolean }) {
   const router = useRouter();
-  const [batches, setBatches] = useState<WarehouseBatch[]>(() => initialBatches.map((batch) => ({ ...batch, barcode: cleanBarcode(batch.barcode) })));
+  const [batches, setBatches] = useState<WarehouseBatchRow[]>(() => initialBatches.map((batch) => normalizeBatch(batch)));
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [sortSnapshot, setSortSnapshot] = useState<Record<string, { units: number; expiryKey: string }> | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -712,17 +739,21 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const [importingPicker, setImportingPicker] = useState(false);
   const [pullFeedback, setPullFeedback] = useState("");
   const [hoverPreview, setHoverPreview] = useState<HoverPreview | null>(null);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportQuery, setExportQuery] = useState("");
+  const [exportSelected, setExportSelected] = useState<Set<string>>(() => new Set());
   const [includeCost, setIncludeCost] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [importingInvoice, startTransition] = useTransition();
 
-  const batchesRef = useRef<WarehouseBatch[]>(batches);
+  const batchesRef = useRef<WarehouseBatchRow[]>(batches);
   const focusedIdRef = useRef<string | null>(null);
   const dirtyIdsRef = useRef<Set<string>>(new Set());
   const timersRef = useRef<Record<string, number>>({});
   const inFlightRef = useRef<Record<string, number>>({});
   const pullTimerRef = useRef<number | undefined>(undefined);
   const pickerSearchRef = useRef<HTMLInputElement | null>(null);
+  const exportSearchRef = useRef<HTMLInputElement | null>(null);
 
   const productById = useMemo(() => new Map<number, ProductRow>(list.map((product) => [product.id, product])), [list]);
   const brands = useMemo(() => [...new Set(list.map((product) => product.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [list]);
@@ -759,8 +790,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const batch = batchesRef.current.find((item) => item.id === id);
     if (!batch) return;
     dirtyIdsRef.current.delete(id);
+    const fallbackImage = productById.get(batch.productId)?.image || "";
     inFlightRef.current[id] = (inFlightRef.current[id] ?? 0) + 1;
-    void saveWarehouseBatch(batchToFormData(batch)).finally(() => {
+    void saveWarehouseBatch(batchToFormData(batch, fallbackImage)).finally(() => {
       window.setTimeout(() => {
         const remaining = (inFlightRef.current[id] ?? 1) - 1;
         if (remaining <= 0) delete inFlightRef.current[id];
@@ -777,12 +809,40 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     }, SAVE_DEBOUNCE_MS);
   }
 
-  function editBatch(id: string, patch: Partial<WarehouseBatch>) {
+  function editBatch(id: string, patch: Partial<WarehouseBatchRow>) {
+    const target = batchesRef.current.find((batch) => batch.id === id);
+    if (!target) return;
+    if (target.hidden && !("hidden" in patch)) return;
     const next = batchesRef.current.map((batch) => (batch.id === id ? { ...batch, ...patch } : batch));
     batchesRef.current = next;
     dirtyIdsRef.current.add(id);
     setBatches(next);
     scheduleSave(id);
+  }
+
+  function handleToggleHidden(id: string) {
+    clearDebounce(id);
+    if (focusedIdRef.current === id) {
+      focusedIdRef.current = null;
+      setFocusedId(null);
+      setSortSnapshot(null);
+    }
+    setDrafts((current) => {
+      const prefix = `${id}:`;
+      if (!Object.keys(current).some((key) => key.startsWith(prefix))) return current;
+      const cleaned: Record<string, string> = {};
+      for (const [key, val] of Object.entries(current)) {
+        if (!key.startsWith(prefix)) cleaned[key] = val;
+      }
+      return cleaned;
+    });
+    const next = batchesRef.current.map((batch) =>
+      batch.id === id ? { ...batch, hidden: !batch.hidden } : batch,
+    );
+    batchesRef.current = next;
+    dirtyIdsRef.current.add(id);
+    setBatches(next);
+    persistBatch(id);
   }
 
   function handleRowFocus(id: string) {
@@ -832,7 +892,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   }
 
   function applyServerBatches(serverBatches: WarehouseBatch[]) {
-    const normalized = serverBatches.map((batch) => ({ ...batch, barcode: cleanBarcode(batch.barcode) }));
+    const normalized = serverBatches.map((batch) => normalizeBatch(batch));
     const currentById = new Map(batchesRef.current.map((batch) => [batch.id, batch]));
     const merged = normalized.map((incoming) => {
       const local = currentById.get(incoming.id);
@@ -929,17 +989,18 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setPullFeedback("");
     window.clearTimeout(pullTimerRef.current);
 
-    const createdBatches: WarehouseBatch[] = selectedItems.map((item) => ({
+    const createdBatches: WarehouseBatchRow[] = selectedItems.map((item) => ({
       id: createClientBatchId(),
       productId: item.product.id,
       barcode: item.rawBarcode,
       title: item.product.name,
-      image: item.product.image || "",
+      image: cleanImageUrl(item.product.image || ""),
       boxes: 0,
       unitsPerBox: 1,
       looseUnits: item.inWarehouse ? 0 : Math.max(0, item.product.stock ?? 0),
       expiry: "",
       costPrice: item.costPrice,
+      hidden: false,
     }));
 
     for (const batch of createdBatches) {
@@ -986,10 +1047,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setHoverPreview({ src, title, top, left });
   }
 
-  function handleDuplicateBatch(source: WarehouseBatch) {
+  function handleDuplicateBatch(source: WarehouseBatchRow) {
     const cloneId = createClientBatchId();
-    const resolvedImage = source.image || productById.get(source.productId)?.image || "";
-    const clone: WarehouseBatch = {
+    const resolvedImage = cleanImageUrl(source.image) || productById.get(source.productId)?.image || "";
+    const clone: WarehouseBatchRow = {
       id: cloneId,
       productId: source.productId,
       barcode: cleanBarcode(source.barcode) || (source.productId ? String(source.productId) : cloneId),
@@ -1000,6 +1061,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       looseUnits: 0,
       expiry: "",
       costPrice: source.costPrice,
+      hidden: false,
     };
 
     const current = batchesRef.current;
@@ -1011,22 +1073,28 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setBatches(next);
 
     inFlightRef.current[cloneId] = (inFlightRef.current[cloneId] ?? 0) + 1;
-    void duplicateWarehouseBatch(source.id, cloneId)
-      .then((res) => {
-        if (!res.batch) {
-          const fd = batchToFormData(clone);
+    const persistPromise = source.hidden
+      ? (() => {
+          const fd = batchToFormData(clone, resolvedImage);
           fd.set("afterBatchId", source.id);
           return saveWarehouseBatch(fd);
-        }
-        return undefined;
-      })
-      .finally(() => {
-        window.setTimeout(() => {
-          const remaining = (inFlightRef.current[cloneId] ?? 1) - 1;
-          if (remaining <= 0) delete inFlightRef.current[cloneId];
-          else inFlightRef.current[cloneId] = remaining;
-        }, 0);
-      });
+        })()
+      : duplicateWarehouseBatch(source.id, cloneId).then((res) => {
+          if (!res.batch) {
+            const fd = batchToFormData(clone, resolvedImage);
+            fd.set("afterBatchId", source.id);
+            return saveWarehouseBatch(fd);
+          }
+          return undefined;
+        });
+
+    void persistPromise.finally(() => {
+      window.setTimeout(() => {
+        const remaining = (inFlightRef.current[cloneId] ?? 1) - 1;
+        if (remaining <= 0) delete inFlightRef.current[cloneId];
+        else inFlightRef.current[cloneId] = remaining;
+      }, 0);
+    });
 
     window.requestAnimationFrame(() => {
       const boxesInput = document.querySelector<HTMLInputElement>(`tr[data-batch-id="${cloneId}"] input[name="boxes"]`);
@@ -1073,6 +1141,19 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   }, [pickerOpen, importingPicker]);
 
   useEffect(() => {
+    if (!exportModalOpen) return;
+    const frame = window.requestAnimationFrame(() => exportSearchRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !exporting) setExportModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [exportModalOpen, exporting]);
+
+  useEffect(() => {
     if (!hoverPreview) return;
     const dismiss = () => setHoverPreview(null);
     window.addEventListener("scroll", dismiss, true);
@@ -1080,7 +1161,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   }, [hoverPreview]);
 
   useEffect(() => {
-    const normalized = initialBatches.map((batch) => ({ ...batch, barcode: cleanBarcode(batch.barcode) }));
+    const normalized = initialBatches.map((batch) => normalizeBatch(batch));
     setBatches((current) => {
       if (!current.length) {
         batchesRef.current = normalized;
@@ -1112,18 +1193,18 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const dirty = normalized.filter(
       (batch, index) =>
         Boolean(batch.barcode) &&
-        batch.barcode !== initialBatches[index].barcode &&
+        batch.barcode !== initialBatches[index].barcode.trim() &&
         focusedIdRef.current !== batch.id &&
         !dirtyIdsRef.current.has(batch.id),
     );
     if (!dirty.length) return;
     void (async () => {
       for (const batch of dirty) {
-        await saveWarehouseBatch(batchToFormData(batch));
+        await saveWarehouseBatch(batchToFormData(batch, productById.get(batch.productId)?.image || ""));
       }
       router.refresh();
     })();
-  }, [initialBatches, router]);
+  }, [initialBatches, productById, router]);
 
   const shown = useMemo(() => {
     const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -1133,14 +1214,15 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       if (brandFilter !== "all" && batchBrand !== brandFilter) return false;
       if (!tokens.length) return true;
       const totalQty = warehouseUnits(batch);
-      const haystack = `${batch.title} ${batchBrand} ${batch.barcode} ${totalQty} ${batch.expiry}`.toLowerCase();
+      const statusKeywords = batch.hidden ? "hidden locked" : "active";
+      const haystack = `${batch.title} ${batchBrand} ${batch.barcode} ${totalQty} ${batch.expiry} ${statusKeywords}`.toLowerCase();
       return tokens.every((token) => haystack.includes(token));
     });
 
     if (sortBy === "default") return filtered;
 
-    const getUnits = (batch: WarehouseBatch) => sortSnapshot?.[batch.id]?.units ?? warehouseUnits(batch);
-    const getExpiryKey = (batch: WarehouseBatch) => sortSnapshot?.[batch.id]?.expiryKey ?? (batch.expiry || "9999-99-99");
+    const getUnits = (batch: WarehouseBatchRow) => sortSnapshot?.[batch.id]?.units ?? warehouseUnits(batch);
+    const getExpiryKey = (batch: WarehouseBatchRow) => sortSnapshot?.[batch.id]?.expiryKey ?? (batch.expiry || "9999-99-99");
 
     return [...filtered].sort((a, b) => {
       if (sortBy === "stock-desc") return getUnits(b) - getUnits(a);
@@ -1153,8 +1235,100 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     });
   }, [batches, query, brandFilter, sortBy, focusedId, sortSnapshot, brandOf]);
 
-  const lowCount = batches.filter((batch) => warehouseUnits(batch) <= 10).length;
-  const totalStockValue = useMemo(() => batches.reduce((sum, batch) => sum + stockValue(batch), 0), [batches]);
+  const activeBatches = useMemo(() => batches.filter((batch) => !batch.hidden), [batches]);
+  const hiddenCount = batches.length - activeBatches.length;
+  const lowCount = useMemo(() => activeBatches.filter((batch) => warehouseUnits(batch) <= 10).length, [activeBatches]);
+  const totalStockValue = useMemo(() => activeBatches.reduce((sum, batch) => sum + stockValue(batch), 0), [activeBatches]);
+
+  const exportOrderedBatches = useMemo(() => {
+    if (sortBy === "default") return batches;
+    return [...batches].sort((a, b) => {
+      const unitsA = warehouseUnits(a);
+      const unitsB = warehouseUnits(b);
+      if (sortBy === "stock-desc") return unitsB - unitsA;
+      if (sortBy === "stock-asc") return unitsA - unitsB;
+      if (sortBy === "expiry-asc") {
+        const expA = a.expiry || "9999-99-99";
+        const expB = b.expiry || "9999-99-99";
+        const cmp = expA.localeCompare(expB);
+        return cmp !== 0 ? cmp : unitsB - unitsA;
+      }
+      return 0;
+    });
+  }, [batches, sortBy]);
+
+  const filteredExportBatches = useMemo(() => {
+    const tokens = exportQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return exportOrderedBatches;
+    return exportOrderedBatches.filter((batch) => {
+      const units = warehouseUnits(batch);
+      const statusText = `${batch.hidden ? "hidden locked" : "active"} ${units === 0 ? "out of stock zero" : "in stock"}`;
+      const haystack = `${batch.title} ${brandOf(batch)} ${batch.barcode} ${units} ${batch.expiry} ${statusText}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }, [exportOrderedBatches, exportQuery, brandOf]);
+
+  const selectedExportBatches = useMemo(
+    () => exportOrderedBatches.filter((batch) => exportSelected.has(batch.id)),
+    [exportOrderedBatches, exportSelected],
+  );
+  const selectedExportValue = useMemo(
+    () => selectedExportBatches.reduce((sum, batch) => sum + stockValue(batch), 0),
+    [selectedExportBatches],
+  );
+  const activeInStockCount = useMemo(
+    () => batches.filter((batch) => !batch.hidden && warehouseUnits(batch) > 0).length,
+    [batches],
+  );
+
+  function openExportModal() {
+    setHoverPreview(null);
+    setExportQuery("");
+    setExportSelected(
+      new Set(
+        batches
+          .filter((batch) => !batch.hidden && warehouseUnits(batch) > 0)
+          .map((batch) => batch.id),
+      ),
+    );
+    setExportModalOpen(true);
+  }
+
+  function closeExportModal() {
+    if (exporting) return;
+    setExportModalOpen(false);
+  }
+
+  function toggleExportBatch(id: string) {
+    setExportSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function selectActiveInStockOnly() {
+    const next = new Set<string>();
+    for (const batch of filteredExportBatches) {
+      if (!batch.hidden && warehouseUnits(batch) > 0) {
+        next.add(batch.id);
+      }
+    }
+    setExportSelected(next);
+  }
+
+  function selectAllExportBatches() {
+    const next = new Set<string>();
+    for (const batch of filteredExportBatches) {
+      next.add(batch.id);
+    }
+    setExportSelected(next);
+  }
+
+  function clearExportSelection() {
+    setExportSelected(new Set());
+  }
 
   function importInvoice() {
     const fd = new FormData();
@@ -1168,11 +1342,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     });
   }
 
-  async function exportExcel() {
-    if (exporting) return;
+  async function handleDownloadSelectedExcel() {
+    if (exporting || selectedExportBatches.length === 0) return;
     setExporting(true);
     try {
-      const xlsxBytes = await generateWarehouseXlsx(shown, list, includeCost);
+      const xlsxBytes = await generateWarehouseXlsx(selectedExportBatches, list, includeCost);
       const copy = new Uint8Array(xlsxBytes.byteLength);
       copy.set(xlsxBytes);
       const blob = new Blob([copy], {
@@ -1185,6 +1359,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       anchor.download = `glova-warehouse-inventory-${dateStamp}.xlsx`;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setExportModalOpen(false);
     } finally {
       setExporting(false);
     }
@@ -1200,13 +1375,16 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         <div className="rounded-xl border border-[#dfc1b5]/60 bg-white px-4 py-1.5 text-end shadow-xs">
           <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">Total Warehouse Value</span>
           <strong className="tabular-nums text-sm text-[#2e1520]">{money(totalStockValue)}</strong>
+          {hiddenCount > 0 && (
+            <span className="block text-[9px] text-[#6b5a56]">{hiddenCount} hidden/locked excluded</span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={includeCost} onChange={(event) => setIncludeCost(event.target.checked)} />
             Include Purchase/Cost Prices in Export
           </label>
-          <button type="button" disabled={exporting} onClick={() => void exportExcel()} className={btn}>
+          <button type="button" disabled={exporting} onClick={openExportModal} className={btn}>
             {exporting ? "Generating Excel…" : "Export Excel (.xlsx)"}
           </button>
         </div>
@@ -1407,12 +1585,17 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
             </thead>
             <tbody>
               {shown.map((batch) => {
+                const isHidden = Boolean(batch.hidden);
                 const tone = fefoExpiryTone(batch.expiry, fefoAlerts);
-                const imgSrc = batch.image || productById.get(batch.productId)?.image || "";
+                const imgSrc = cleanImageUrl(batch.image) || productById.get(batch.productId)?.image || "";
                 const costDraftKey = `${batch.id}:costPrice`;
                 const costDisplay = costDraftKey in drafts ? drafts[costDraftKey] : batch.costPrice == null ? "" : (batch.costPrice / 100).toFixed(2);
                 return (
-                  <tr key={batch.id} data-batch-id={batch.id} className={`border-t align-middle ${tone.className}`}>
+                  <tr
+                    key={batch.id}
+                    data-batch-id={batch.id}
+                    className={`border-t align-middle transition-opacity ${isHidden ? "border-stone-200 bg-stone-50 opacity-60" : tone.className}`}
+                  >
                     <td className="w-20 min-w-[80px] px-2 py-1.5">
                       {imgSrc ? (
                         <div
@@ -1435,6 +1618,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     <td className="w-full px-2 py-1.5">
                       <input
                         name="title"
+                        disabled={isHidden}
                         value={batch.title}
                         onFocus={() => handleRowFocus(batch.id)}
                         onChange={(event) => editBatch(batch.id, { title: event.target.value })}
@@ -1452,6 +1636,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       <input
                         name="barcode"
                         autoComplete="off"
+                        disabled={isHidden}
                         value={batch.barcode}
                         onFocus={() => handleRowFocus(batch.id)}
                         onChange={(event) => editBatch(batch.id, { barcode: stripGlvPrefix(event.target.value) })}
@@ -1468,7 +1653,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                             }
                             persistBatch(batch.id);
                             const boxesInput = event.currentTarget.closest("tr")?.querySelector<HTMLInputElement>('input[name="boxes"]');
-                            if (boxesInput) {
+                            if (boxesInput && !boxesInput.disabled) {
                               boxesInput.focus();
                               boxesInput.select();
                             }
@@ -1485,6 +1670,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                           <input
                             name={field}
                             type="number"
+                            disabled={isHidden}
                             onWheel={(event) => event.currentTarget.blur()}
                             min={field === "unitsPerBox" ? 1 : 0}
                             title={field === "looseUnits" ? "Loose individual units outside full boxes" : undefined}
@@ -1518,6 +1704,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       <input
                         name="expiry"
                         type="date"
+                        disabled={isHidden}
                         value={batch.expiry}
                         onFocus={() => handleRowFocus(batch.id)}
                         onChange={(event) => editBatch(batch.id, { expiry: event.target.value })}
@@ -1530,12 +1717,15 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                         }}
                         className={`${input} w-28`}
                       />
-                      <span className="mt-1 block text-[9px] font-medium">{formatExpiryRemaining(batch.expiry)}</span>
+                      <span className="mt-1 block text-[9px] font-medium">
+                        {isHidden ? "Hidden / Locked" : formatExpiryRemaining(batch.expiry)}
+                      </span>
                     </td>
                     <td className="w-20 whitespace-nowrap px-2 py-1.5">
                       <input
                         name="costPrice"
                         type="number"
+                        disabled={isHidden}
                         onWheel={(event) => event.currentTarget.blur()}
                         min="0"
                         step="0.01"
@@ -1558,9 +1748,37 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                         className={`${input} w-16`}
                       />
                     </td>
-                    <td className="w-28 whitespace-nowrap px-2 py-1.5 font-semibold tabular-nums text-[#2e1520]">{money(stockValue(batch))}</td>
-                    <td className="w-20 whitespace-nowrap px-2 py-1.5 text-center">
-                      <div className="inline-flex items-center justify-center gap-1.5">
+                    <td className={`w-28 whitespace-nowrap px-2 py-1.5 font-semibold tabular-nums ${isHidden ? "line-through text-stone-400" : "text-[#2e1520]"}`}>
+                      {money(stockValue(batch))}
+                    </td>
+                    <td className="w-24 whitespace-nowrap px-2 py-1.5 text-center">
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleHidden(batch.id)}
+                          aria-pressed={isHidden}
+                          aria-label={isHidden ? "Unlock and unhide batch" : "Hide and lock batch"}
+                          title={isHidden ? "Hidden / Locked — click to unlock & unhide" : "Hide / Lock batch (disable edits & exclude from valuation/export)"}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded border transition ${
+                            isHidden
+                              ? "border-stone-700 bg-stone-700 text-white hover:bg-[#2e1520]"
+                              : "border-[#dfc1b5] bg-white text-[#6b5a56] hover:border-[#9a5d52] hover:bg-[#fdf0eb] hover:text-[#2e1520]"
+                          }`}
+                        >
+                          {isHidden ? (
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <rect x="4" y="11" width="16" height="10" rx="2" />
+                              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                            </svg>
+                          ) : (
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                              <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                              <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                              <line x1="1" y1="1" x2="23" y2="23" />
+                            </svg>
+                          )}
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDuplicateBatch(batch)}
@@ -1757,6 +1975,196 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />
                   )}
                   {importingPicker ? `Importing (${pickerSelected.size})...` : `Import Selected (${pickerSelected.size})`}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Interactive Export Excel (.xlsx) Selection Modal */}
+      {exportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/60 p-4 backdrop-blur-xs"
+          onClick={closeExportModal}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="export-excel-modal-title"
+            className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#dfc1b5] bg-white shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] px-5 py-4">
+              <div>
+                <h2 id="export-excel-modal-title" className="font-serif text-2xl italic text-[#9a5d52]">
+                  Export Excel (.xlsx) — Select Batches
+                </h2>
+                <p className="mt-0.5 text-xs text-[#6b5a56]">
+                  Active in-stock batches ({activeInStockCount}) are checked by default. Hidden / locked and zero-stock rows remain unchecked unless selected.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={closeExportModal}
+                aria-label="Close Export Excel modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#dfc1b5] text-lg leading-none text-[#2e1520] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb] disabled:opacity-40"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="space-y-2.5 border-b border-[#f1e4df] bg-[#fdfaf8] px-5 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={exportSearchRef}
+                  value={exportQuery}
+                  onChange={(event) => setExportQuery(event.target.value)}
+                  placeholder="Search by title, brand, barcode, or status..."
+                  aria-label="Search batches to export"
+                  className={`${input} min-w-[220px] flex-1 py-2`}
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={selectActiveInStockOnly}
+                    className="rounded-full border border-[#9a5d52] bg-white px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                  >
+                    Active In-Stock Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={selectAllExportBatches}
+                    className="rounded-full border border-[#dfc1b5] bg-white px-3 py-1.5 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb]"
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearExportSelection}
+                    className="rounded-full border border-[#dfc1b5] bg-white px-3 py-1.5 text-xs font-medium text-[#6b5a56] transition hover:border-[#9a5d52] hover:text-[#2e1520]"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#ead7cf] bg-white px-3.5 py-2">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#2e1520]">
+                  <input
+                    type="checkbox"
+                    checked={includeCost}
+                    onChange={(event) => setIncludeCost(event.target.checked)}
+                    className="h-4 w-4 accent-[#9a5d52]"
+                  />
+                  Include Purchase/Cost Prices in Export
+                </label>
+                {includeCost && (
+                  <span className="tabular-nums text-xs font-semibold text-[#9a5d52]">
+                    Selected Valuation: {money(selectedExportValue)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 divide-y divide-[#f1e4df] overflow-y-auto px-5">
+              {filteredExportBatches.length === 0 ? (
+                <p className="py-12 text-center text-sm text-[#6b5a56]">
+                  {batches.length === 0 ? "No warehouse batches available to export." : "No warehouse batches match your search."}
+                </p>
+              ) : (
+                filteredExportBatches.map((batch) => {
+                  const checked = exportSelected.has(batch.id);
+                  const isHidden = Boolean(batch.hidden);
+                  const totalUnits = warehouseUnits(batch);
+                  const isOutOfStock = totalUnits === 0;
+                  const imgSrc = cleanImageUrl(batch.image) || productById.get(batch.productId)?.image || "";
+                  const batchBrand = brandOf(batch);
+                  return (
+                    <label
+                      key={batch.id}
+                      className={`flex cursor-pointer items-center gap-3 py-2.5 transition hover:bg-[#fdfaf8] ${
+                        checked ? "bg-[#fdf0eb]/50" : isHidden ? "bg-stone-50/70 opacity-75" : ""
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={exporting}
+                        onChange={() => toggleExportBatch(batch.id)}
+                        className="h-4 w-4 shrink-0 accent-[#9a5d52]"
+                      />
+                      {imgSrc ? (
+                        <img
+                          src={imgSrc}
+                          alt={batch.title}
+                          className="h-10 w-10 min-w-[40px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
+                        />
+                      ) : (
+                        <span className="flex h-10 w-10 min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">
+                          IMG
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-xs font-semibold text-[#2e1520]">{batch.title || "Untitled product"}</span>
+                          {isHidden && (
+                            <span className="shrink-0 rounded-full border border-stone-300 bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
+                              Hidden / Locked
+                            </span>
+                          )}
+                          {isOutOfStock && (
+                            <span className="shrink-0 rounded-full border border-[#e6a39a] bg-[#fdecea] px-2 py-0.5 text-[10px] font-semibold text-[#922b21]">
+                              Out of Stock (0)
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[#6b5a56]">
+                          {batchBrand ? `${batchBrand} · ` : ""}
+                          <span className="font-mono">Barcode: {batch.barcode || "—"}</span>
+                          {batch.expiry ? ` · Exp: ${batch.expiry} (${formatExpiryRemaining(batch.expiry)})` : ""}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-end">
+                        <span className={`block tabular-nums text-xs font-bold ${isOutOfStock ? "text-[#922b21]" : "text-[#2e1520]"}`}>
+                          {totalUnits.toLocaleString("en-US")} {totalUnits === 1 ? "unit" : "units"}
+                        </span>
+                        {includeCost && (
+                          <span className="mt-0.5 block tabular-nums text-[11px] text-[#6b5a56]">
+                            {money(stockValue(batch))}
+                          </span>
+                        )}
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#f1e4df] bg-[#fdfaf8] px-5 py-3.5">
+              <span className="text-xs text-[#6b5a56]">
+                <strong className="text-[#2e1520]">{selectedExportBatches.length}</strong> of {batches.length} batches selected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={closeExportModal}
+                  className="rounded-full border border-[#dfc1b5] bg-white px-4 py-2 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedExportBatches.length === 0 || exporting}
+                  onClick={() => void handleDownloadSelectedExcel()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#2e1520] px-5 py-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+                >
+                  {exporting && (
+                    <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />
+                  )}
+                  {exporting ? `Generating Excel (${selectedExportBatches.length})...` : `Download Excel (${selectedExportBatches.length} Selected)`}
                 </button>
               </div>
             </div>

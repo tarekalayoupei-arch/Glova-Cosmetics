@@ -7,7 +7,7 @@ import type { ProductRow } from "./ProductsManager";
 import type { ProductEconomics } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { warehouseUnits, fefoExpiryTone } from "@/lib/warehouse-utils";
-import { deleteWarehouseBatch, duplicateWarehouseBatch, importSupplierInvoice, pullWarehouseProducts, quickWarehouseAdd, saveWarehouseBatch } from "./actions";
+import { deleteWarehouseBatch, duplicateWarehouseBatch, importSupplierInvoice, quickWarehouseAdd, saveWarehouseBatch } from "./actions";
 
 const input = "rounded-lg border border-[#dfc1b5] bg-white px-2 py-1.5 text-xs outline-none focus:border-[#9a5d52]";
 const quickLabel = "block truncate text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]";
@@ -18,9 +18,22 @@ const SAVE_DEBOUNCE_MS = 600;
 
 const stripGlvPrefix = (value: string) => value.replace(/^\s*GLV-/i, "");
 const cleanBarcode = (value: string) => stripGlvPrefix(value.trim()).trim();
+const normalizeCode = (value: string) => cleanBarcode(value).toLowerCase().replace(/[^a-z0-9]/g, "");
 const createClientBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 const stockValue = (batch: WarehouseBatch) => warehouseUnits(batch) * (batch.costPrice ?? 0);
 const money = (fils: number) => `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function findMatchingWarehouseBatch(product: ProductRow, currentBatches: WarehouseBatch[]): WarehouseBatch | undefined {
+  const defaultCode = normalizeCode(String(product.id));
+  const lowerTitle = product.name.trim().toLowerCase();
+  return currentBatches.find((batch) => {
+    if (batch.productId === product.id) return true;
+    const batchCode = normalizeCode(batch.barcode);
+    if (batchCode && batchCode === defaultCode) return true;
+    if (lowerTitle && batch.title.trim().toLowerCase() === lowerTitle) return true;
+    return false;
+  });
+}
 
 /* ------------------------------------------------ Native OpenXML (.xlsx) Workbook Builder */
 const CRC32_TABLE = (() => {
@@ -680,6 +693,7 @@ function batchToFormData(batch: WarehouseBatch) {
 }
 
 type SortMode = "default" | "stock-desc" | "stock-asc" | "expiry-asc";
+type HoverPreview = { src: string; title: string; top: number; left: number };
 
 export default function WarehouseInventory({ list, initialBatches, economics, fefoAlerts = true, barcodeQuickScan = true, lowStockAlert = true }: { list: ProductRow[]; initialBatches: WarehouseBatch[]; economics: Record<string, ProductEconomics>; fefoAlerts?: boolean; barcodeQuickScan?: boolean; lowStockAlert?: boolean }) {
   const router = useRouter();
@@ -692,8 +706,12 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const [brandFilter, setBrandFilter] = useState("all");
   const [invoiceText, setInvoiceText] = useState("");
   const [importResult, setImportResult] = useState("");
-  const [pulling, setPulling] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerSelected, setPickerSelected] = useState<Set<number>>(() => new Set());
+  const [importingPicker, setImportingPicker] = useState(false);
   const [pullFeedback, setPullFeedback] = useState("");
+  const [hoverPreview, setHoverPreview] = useState<HoverPreview | null>(null);
   const [includeCost, setIncludeCost] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [importingInvoice, startTransition] = useTransition();
@@ -704,6 +722,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const timersRef = useRef<Record<string, number>>({});
   const inFlightRef = useRef<Record<string, number>>({});
   const pullTimerRef = useRef<number | undefined>(undefined);
+  const pickerSearchRef = useRef<HTMLInputElement | null>(null);
 
   const productById = useMemo(() => new Map<number, ProductRow>(list.map((product) => [product.id, product])), [list]);
   const brands = useMemo(() => [...new Set(list.map((product) => product.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [list]);
@@ -832,25 +851,139 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setBatches(merged);
   }
 
-  async function handlePullProducts() {
-    if (pulling) return;
-    setPulling(true);
+  const pickerItems = useMemo(
+    () =>
+      list.map((product) => {
+        const matchedBatch = findMatchingWarehouseBatch(product, batches);
+        const rawBarcode = cleanBarcode(matchedBatch?.barcode || String(product.id)) || String(product.id);
+        const costPrice = economics[product.id]?.costPrice ?? product.costPrice ?? matchedBatch?.costPrice ?? null;
+        return {
+          product,
+          rawBarcode,
+          costPrice,
+          inWarehouse: Boolean(matchedBatch),
+        };
+      }),
+    [list, batches, economics],
+  );
+
+  const filteredPickerItems = useMemo(() => {
+    const wanted = pickerQuery.trim().toLowerCase();
+    if (!wanted) return pickerItems;
+    const tokens = wanted.split(/\s+/).filter(Boolean);
+    return pickerItems.filter((item) => {
+      const haystack = `${item.product.name} ${item.product.nameAr} ${item.product.brand} ${item.product.category} ${item.rawBarcode}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }, [pickerItems, pickerQuery]);
+
+  const newAvailableCount = useMemo(() => pickerItems.filter((item) => !item.inWarehouse).length, [pickerItems]);
+
+  function openStorePicker() {
+    setHoverPreview(null);
+    setPickerQuery("");
+    setPickerSelected(new Set());
+    setPickerOpen(true);
+  }
+
+  function closeStorePicker() {
+    if (importingPicker) return;
+    setPickerOpen(false);
+  }
+
+  function togglePickerProduct(productId: number) {
+    setPickerSelected((current) => {
+      const next = new Set(current);
+      if (next.has(productId)) next.delete(productId);
+      else next.add(productId);
+      return next;
+    });
+  }
+
+  function selectNewOnly() {
+    const next = new Set<number>();
+    for (const item of filteredPickerItems) {
+      if (!item.inWarehouse) next.add(item.product.id);
+    }
+    setPickerSelected(next);
+  }
+
+  function selectAllPicker() {
+    const next = new Set<number>();
+    for (const item of filteredPickerItems) {
+      next.add(item.product.id);
+    }
+    setPickerSelected(next);
+  }
+
+  function clearPickerSelection() {
+    setPickerSelected(new Set());
+  }
+
+  async function handleImportSelectedProducts() {
+    if (importingPicker || pickerSelected.size === 0) return;
+    const selectedItems = pickerItems.filter((item) => pickerSelected.has(item.product.id));
+    if (!selectedItems.length) return;
+
+    setImportingPicker(true);
     setPullFeedback("");
     window.clearTimeout(pullTimerRef.current);
+
+    const createdBatches: WarehouseBatch[] = selectedItems.map((item) => ({
+      id: createClientBatchId(),
+      productId: item.product.id,
+      barcode: item.rawBarcode,
+      title: item.product.name,
+      image: item.product.image || "",
+      boxes: 0,
+      unitsPerBox: 1,
+      looseUnits: item.inWarehouse ? 0 : Math.max(0, item.product.stock ?? 0),
+      expiry: "",
+      costPrice: item.costPrice,
+    }));
+
+    for (const batch of createdBatches) {
+      inFlightRef.current[batch.id] = (inFlightRef.current[batch.id] ?? 0) + 1;
+    }
+
+    const next = [...batchesRef.current, ...createdBatches];
+    batchesRef.current = next;
+    setBatches(next);
+
     try {
-      const result = await pullWarehouseProducts();
-      applyServerBatches(result.batches);
-      const count = result.added > 0 ? result.added : result.total;
-      setPullFeedback(
-        result.added > 0
-          ? `✓ Pulled ${result.added} ${result.added === 1 ? "product" : "products"}`
-          : `✓ Pulled ${count} ${count === 1 ? "product" : "products"} (all synced)`,
-      );
-      pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
+      for (const batch of createdBatches) {
+        await saveWarehouseBatch(batchToFormData(batch));
+      }
+      const importedCount = createdBatches.length;
+      setPickerOpen(false);
+      setPickerSelected(new Set());
+      setPickerQuery("");
+      setPullFeedback(`✓ Imported ${importedCount} selected ${importedCount === 1 ? "product" : "products"}`);
+      pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 4000);
       router.refresh();
     } finally {
-      setPulling(false);
+      for (const batch of createdBatches) {
+        window.setTimeout(() => {
+          const remaining = (inFlightRef.current[batch.id] ?? 1) - 1;
+          if (remaining <= 0) delete inFlightRef.current[batch.id];
+          else inFlightRef.current[batch.id] = remaining;
+        }, 0);
+      }
+      setImportingPicker(false);
     }
+  }
+
+  function showZoomPreview(anchor: HTMLElement, src: string, title: string) {
+    const rect = anchor.getBoundingClientRect();
+    const previewSize = 180;
+    const gap = 12;
+    const fitsRight = rect.right + gap + previewSize <= window.innerWidth - 12;
+    const left = fitsRight ? rect.right + gap : Math.max(12, rect.left - gap - previewSize);
+    const top = Math.max(
+      12,
+      Math.min(window.innerHeight - previewSize - 12, Math.round(rect.top + rect.height / 2 - previewSize / 2)),
+    );
+    setHoverPreview({ src, title, top, left });
   }
 
   function handleDuplicateBatch(source: WarehouseBatch) {
@@ -925,6 +1058,26 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     timersRef.current = {};
     window.clearTimeout(pullTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const frame = window.requestAnimationFrame(() => pickerSearchRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !importingPicker) setPickerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickerOpen, importingPicker]);
+
+  useEffect(() => {
+    if (!hoverPreview) return;
+    const dismiss = () => setHoverPreview(null);
+    window.addEventListener("scroll", dismiss, true);
+    return () => window.removeEventListener("scroll", dismiss, true);
+  }, [hoverPreview]);
 
   useEffect(() => {
     const normalized = initialBatches.map((batch) => ({ ...batch, barcode: cleanBarcode(batch.barcode) }));
@@ -1072,12 +1225,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
             <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9a5d52]">1 · Store Sync</span>
             <button
               type="button"
-              disabled={pulling}
-              onClick={() => void handlePullProducts()}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-60"
+              onClick={openStorePicker}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
             >
-              {pulling && <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />}
-              {pulling ? "Pulling..." : "Pull from Store Products"}
+              Pull from Store Products
             </button>
             {pullFeedback && (
               <span role="status" className="whitespace-nowrap rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#1d5634]">
@@ -1237,12 +1388,18 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           <span className="ms-auto text-xs text-[#6b5a56]">{shown.length} of {batches.length} batches</span>
         </div>
 
-        <div className="max-h-[calc(100dvh-230px)] overflow-auto rounded-xl">
+        <div
+          onScroll={() => { if (hoverPreview) setHoverPreview(null); }}
+          className="max-h-[calc(100dvh-230px)] overflow-auto rounded-xl"
+        >
           <table className="w-full min-w-0 table-auto text-left text-xs">
             <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[10px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
               <tr>
                 {TABLE_HEADERS.map((label) => (
-                  <th key={label} className="sticky top-0 z-20 whitespace-nowrap bg-[#faf6f4] px-2 py-2 font-semibold">
+                  <th
+                    key={label}
+                    className={`sticky top-0 z-20 whitespace-nowrap bg-[#faf6f4] px-2 py-2 font-semibold ${label === "IMG" ? "w-20 min-w-[80px]" : ""}`}
+                  >
                     {label}
                   </th>
                 ))}
@@ -1256,11 +1413,23 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 const costDisplay = costDraftKey in drafts ? drafts[costDraftKey] : batch.costPrice == null ? "" : (batch.costPrice / 100).toFixed(2);
                 return (
                   <tr key={batch.id} data-batch-id={batch.id} className={`border-t align-middle ${tone.className}`}>
-                    <td className="w-14 px-2 py-1.5">
+                    <td className="w-20 min-w-[80px] px-2 py-1.5">
                       {imgSrc ? (
-                        <img src={imgSrc} alt="" className="h-12 w-12 shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain" />
+                        <div
+                          onMouseEnter={(event) => showZoomPreview(event.currentTarget, imgSrc, batch.title)}
+                          onMouseLeave={() => setHoverPreview(null)}
+                          className="group relative inline-flex cursor-zoom-in"
+                        >
+                          <img
+                            src={imgSrc}
+                            alt={batch.title}
+                            className="w-16 h-16 min-w-[64px] shrink-0 rounded-lg object-contain bg-white border border-[#dfc1b5] p-1 transition group-hover:border-[#9a5d52] group-hover:shadow-xs"
+                          />
+                        </div>
                       ) : (
-                        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">IMG</span>
+                        <span className="flex w-16 h-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white p-1 text-[10px] font-medium text-[#9a5d52]">
+                          IMG
+                        </span>
                       )}
                     </td>
                     <td className="w-full px-2 py-1.5">
@@ -1426,6 +1595,174 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           )}
         </div>
       </section>
+
+      {/* 180×180px Floating Zoom Magnifier Preview */}
+      {hoverPreview && (
+        <div
+          aria-hidden="true"
+          style={{ top: hoverPreview.top, left: hoverPreview.left }}
+          className="pointer-events-none fixed z-[60] flex h-[180px] w-[180px] items-center justify-center rounded-2xl border border-[#dfc1b5] bg-white p-2 shadow-2xl ring-1 ring-[#2e1520]/10"
+        >
+          <img src={hoverPreview.src} alt={hoverPreview.title} className="h-full w-full rounded-xl bg-white object-contain" />
+        </div>
+      )}
+
+      {/* Interactive Store Product Picker Modal */}
+      {pickerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/60 p-4 backdrop-blur-xs"
+          onClick={closeStorePicker}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="store-product-picker-title"
+            className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#dfc1b5] bg-white shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] px-5 py-4">
+              <div>
+                <h2 id="store-product-picker-title" className="font-serif text-2xl italic text-[#9a5d52]">
+                  Store Product Picker
+                </h2>
+                <p className="mt-0.5 text-xs text-[#6b5a56]">
+                  Select store catalog products to import into Warehouse Inventory. Products already in warehouse remain unchecked by default.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={importingPicker}
+                onClick={closeStorePicker}
+                aria-label="Close Store Product Picker"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#dfc1b5] text-lg leading-none text-[#2e1520] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb] disabled:opacity-40"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 border-b border-[#f1e4df] bg-[#fdfaf8] px-5 py-3">
+              <input
+                ref={pickerSearchRef}
+                value={pickerQuery}
+                onChange={(event) => setPickerQuery(event.target.value)}
+                placeholder="Search by title, brand, or barcode..."
+                aria-label="Search store products"
+                className={`${input} min-w-[220px] flex-1 py-2`}
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={selectNewOnly}
+                  className="rounded-full border border-[#9a5d52] bg-white px-3 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                >
+                  Select New Only
+                </button>
+                <button
+                  type="button"
+                  onClick={selectAllPicker}
+                  className="rounded-full border border-[#dfc1b5] bg-white px-3 py-1.5 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb]"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={clearPickerSelection}
+                  className="rounded-full border border-[#dfc1b5] bg-white px-3 py-1.5 text-xs font-medium text-[#6b5a56] transition hover:border-[#9a5d52] hover:text-[#2e1520]"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-[#f1e4df] px-5">
+              {filteredPickerItems.length === 0 ? (
+                <p className="py-12 text-center text-sm text-[#6b5a56]">
+                  No store catalog products match your search.
+                </p>
+              ) : (
+                filteredPickerItems.map((item) => {
+                  const checked = pickerSelected.has(item.product.id);
+                  return (
+                    <label
+                      key={item.product.id}
+                      className={`flex cursor-pointer items-center gap-3 py-2.5 transition hover:bg-[#fdfaf8] ${checked ? "bg-[#fdf0eb]/50" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={importingPicker}
+                        onChange={() => togglePickerProduct(item.product.id)}
+                        className="h-4 w-4 shrink-0 accent-[#9a5d52]"
+                      />
+                      {item.product.image ? (
+                        <img
+                          src={item.product.image}
+                          alt={item.product.name}
+                          className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
+                        />
+                      ) : (
+                        <span className="flex h-11 w-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">
+                          IMG
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-xs font-semibold text-[#2e1520]">{item.product.name}</span>
+                          {item.inWarehouse && (
+                            <span className="shrink-0 rounded-full border border-[#dfc1b5] bg-[#f7f1ee] px-2.5 py-0.5 text-[10px] font-semibold text-[#7a4b42]">
+                              Already in Warehouse
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[#6b5a56]">
+                          {item.product.brand || "Glova"}{item.product.size ? ` · ${item.product.size}` : ""}{item.product.category ? ` · ${item.product.category}` : ""}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-end">
+                        <span className="block font-mono text-[11px] text-[#4a2535]">
+                          Barcode: {item.rawBarcode}
+                        </span>
+                        <span className="mt-0.5 block tabular-nums text-[11px] font-medium text-[#6b5a56]">
+                          {item.costPrice !== null ? `Cost: ${money(item.costPrice)}` : "Cost: —"}
+                        </span>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#f1e4df] bg-[#fdfaf8] px-5 py-3.5">
+              <span className="text-xs text-[#6b5a56]">
+                <strong className="text-[#2e1520]">{pickerSelected.size}</strong> selected ·{" "}
+                <span>{newAvailableCount} new</span> ·{" "}
+                <span>{pickerItems.length - newAvailableCount} already in warehouse</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={importingPicker}
+                  onClick={closeStorePicker}
+                  className="rounded-full border border-[#dfc1b5] bg-white px-4 py-2 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={pickerSelected.size === 0 || importingPicker}
+                  onClick={() => void handleImportSelectedProducts()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#2e1520] px-5 py-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+                >
+                  {importingPicker && (
+                    <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />
+                  )}
+                  {importingPicker ? `Importing (${pickerSelected.size})...` : `Import Selected (${pickerSelected.size})`}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

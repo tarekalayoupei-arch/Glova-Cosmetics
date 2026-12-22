@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { LeadStage, Note } from "@/lib/operations";
-import type { MouseEvent } from "react";
+import type { FormEvent, MouseEvent } from "react";
 import { addLeadNote, deleteEnquiry, setLeadStage } from "./actions";
 import ExportCsv from "./ExportCsv";
 import { WholesalePrintButton } from "./WholesaleCatalog";
@@ -68,15 +69,36 @@ const input = "rounded-lg border border-[#dfc1b5] bg-white px-3 py-2 text-sm out
 const action = "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium";
 
 export default function Crm({ customers, leads, currency, stages, wholesaleItems = [] }: { customers: CustomerView[]; leads: LeadView[]; currency: string; stages: { id: LeadStage; label: string }[]; wholesaleItems?: WholesaleItem[] }) {
+  const router = useRouter();
+  const [stageOverrides, setStageOverrides] = useState<Record<number, LeadStage>>({});
+  const [draftStages, setDraftStages] = useState<Record<number, LeadStage>>({});
+  const [updatingIds, setUpdatingIds] = useState<Record<number, boolean>>({});
+  const [updatedIds, setUpdatedIds] = useState<Record<number, boolean>>({});
+  const [pipelineBanner, setPipelineBanner] = useState<string>("");
   const [customerQuery, setCustomerQuery] = useState("");
   const [leadQuery, setLeadQuery] = useState("");
-  const [stage, setStage] = useState("all");
+  const [stage, setStage] = useState("active");
   const [notesFor, setNotesFor] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
   const { copied, copy: copyEmail } = useCopiedEmail();
+  const feedbackTimers = useRef<Record<number, number>>({});
+  const bannerTimer = useRef<number | undefined>(undefined);
+
+  const leadRows = useMemo(
+    () => leads.map((lead) => (lead.id in stageOverrides ? { ...lead, stage: stageOverrides[lead.id] } : lead)),
+    [leads, stageOverrides],
+  );
 
   useEffect(() => {
-    setLeadQuery(new URLSearchParams(window.location.search).get("q") ?? "");
+    const initial = new URLSearchParams(window.location.search).get("q") ?? "";
+    if (!initial) return;
+    const frame = window.requestAnimationFrame(() => setLeadQuery(initial));
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => () => {
+    for (const timer of Object.values(feedbackTimers.current)) window.clearTimeout(timer);
+    window.clearTimeout(bannerTimer.current);
   }, []);
 
   const money = (fils: number) => `${currency}${Math.round(fils / 100).toLocaleString("en-US")}`;
@@ -84,14 +106,82 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
   // The company is already shown in the first column, so it is not repeated in the message.
   const messageOf = (lead: LeadView) => lead.message.replace(/^Company:.*\n+/m, "");
 
+  const activeStages = useMemo(() => stages.filter((item) => item.id !== "ignored"), [stages]);
+  const ignoredCount = useMemo(() => leadRows.filter((lead) => lead.stage === "ignored").length, [leadRows]);
+
   const shownCustomers = useMemo(() => {
     const wanted = customerQuery.trim().toLowerCase();
     return customers.filter((customer) => !wanted || `${customer.name} ${customer.email} ${customer.phone} ${customer.tags.join(" ")}`.toLowerCase().includes(wanted));
   }, [customers, customerQuery]);
+
   const shownLeads = useMemo(() => {
     const wanted = leadQuery.trim().toLowerCase();
-    return leads.filter((lead) => (stage === "all" || lead.stage === stage) && (!wanted || `${lead.name} ${lead.email} ${lead.phone} ${lead.company} ${lead.subject}`.toLowerCase().includes(wanted)));
-  }, [leads, leadQuery, stage]);
+    return leadRows.filter((lead) => {
+      const stageMatch = stage === "active"
+        ? lead.stage !== "ignored"
+        : stage === "all"
+          ? true
+          : lead.stage === stage;
+      return stageMatch && (!wanted || `${lead.name} ${lead.email} ${lead.phone} ${lead.company} ${lead.subject}`.toLowerCase().includes(wanted));
+    });
+  }, [leadRows, leadQuery, stage]);
+
+  async function handleStageSubmit(event: FormEvent<HTMLFormElement>, lead: LeadView) {
+    event.preventDefault();
+    if (updatingIds[lead.id]) return;
+    const selectedStage = draftStages[lead.id] ?? lead.stage;
+    setUpdatingIds((current) => ({ ...current, [lead.id]: true }));
+    setUpdatedIds((current) => {
+      if (!current[lead.id]) return current;
+      const next = { ...current };
+      delete next[lead.id];
+      return next;
+    });
+
+    const fd = new FormData();
+    fd.set("id", String(lead.id));
+    fd.set("stage", selectedStage);
+
+    try {
+      await setLeadStage(fd);
+      setStageOverrides((current) => ({ ...current, [lead.id]: selectedStage }));
+      setDraftStages((current) => {
+        if (!(lead.id in current)) return current;
+        const next = { ...current };
+        delete next[lead.id];
+        return next;
+      });
+      setUpdatedIds((current) => ({ ...current, [lead.id]: true }));
+      if (feedbackTimers.current[lead.id]) window.clearTimeout(feedbackTimers.current[lead.id]);
+      feedbackTimers.current[lead.id] = window.setTimeout(() => {
+        setUpdatedIds((current) => {
+          const next = { ...current };
+          delete next[lead.id];
+          return next;
+        });
+        delete feedbackTimers.current[lead.id];
+      }, 2500);
+
+      if (selectedStage === "ignored" && stage === "active") {
+        setPipelineBanner(`✓ Updated! Enquiry #${lead.id} moved to Archived / Ignored`);
+        window.clearTimeout(bannerTimer.current);
+        bannerTimer.current = window.setTimeout(() => setPipelineBanner(""), 2500);
+      } else if (selectedStage !== "ignored" && stage === "ignored") {
+        const label = stages.find((item) => item.id === selectedStage)?.label ?? selectedStage;
+        setPipelineBanner(`✓ Updated! Enquiry #${lead.id} restored to ${label}`);
+        window.clearTimeout(bannerTimer.current);
+        bannerTimer.current = window.setTimeout(() => setPipelineBanner(""), 2500);
+      }
+
+      router.refresh();
+    } finally {
+      setUpdatingIds((current) => {
+        const next = { ...current };
+        delete next[lead.id];
+        return next;
+      });
+    }
+  }
 
   const customerCsv = [["Name", "Email", "Phone", "Orders", "Total spend (AED)", "Last order", "Segments"],
     ...shownCustomers.map((customer) => [customer.name, customer.email, customer.phone, customer.orders, (customer.spend / 100).toFixed(2), date(customer.lastOrder), customer.tags.join("; ")])];
@@ -139,15 +229,23 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
       </section>
 
       <section className={panel} aria-labelledby="pipeline-title">
-        <div className="border-b border-[#f1e4df] p-4">
-          <h2 id="pipeline-title" className="font-serif text-2xl italic text-[#9a5d52]">B2B wholesale deal pipeline</h2>
-          <p className="text-xs text-[#6b5a56]">Move each enquiry from New Lead to Closed Won, Lost or Ignored. Notes are only visible to the team.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f1e4df] p-4">
+          <div>
+            <h2 id="pipeline-title" className="font-serif text-2xl italic text-[#9a5d52]">B2B wholesale deal pipeline</h2>
+            <p className="text-xs text-[#6b5a56]">Move each enquiry from New Lead to Closed Won, Lost or Ignored. Ignored leads auto-archive out of active follow-ups.</p>
+          </div>
+          {pipelineBanner && (
+            <span role="status" className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-3 py-1 text-xs font-semibold text-[#1d5634]">
+              {pipelineBanner}
+            </span>
+          )}
         </div>
-        <div className="flex flex-wrap gap-2 p-3">
+        <div className="flex flex-wrap items-center gap-2 p-3">
           <input value={leadQuery} onChange={(event) => setLeadQuery(event.target.value)} placeholder="Search company, name, e-mail or phone…" aria-label="Search leads" className={`${input} min-w-52 flex-1`} />
           <select value={stage} onChange={(event) => setStage(event.target.value)} aria-label="Filter by stage" className={input}>
-            <option value="all">All stages</option>
-            {stages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            <option value="active">All Active Stages</option>
+            {activeStages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            <option value="ignored">Archived / Ignored ({ignoredCount})</option>
           </select>
         </div>
         <div className="overflow-x-auto">
@@ -166,10 +264,19 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
               </tr>
             </thead>
             <tbody>
-              {shownLeads.length === 0 && <tr><td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">No enquiries match.</td></tr>}
+              {shownLeads.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">
+                    {stage === "ignored" ? "No archived / ignored enquiries." : "No active enquiries match."}
+                  </td>
+                </tr>
+              )}
               {shownLeads.map((lead) => {
                 const digits = whatsappNumber(lead.phone);
                 const open = expanded === lead.id;
+                const isUpdating = Boolean(updatingIds[lead.id]);
+                const isUpdated = Boolean(updatedIds[lead.id]);
+                const selectedStage = draftStages[lead.id] ?? lead.stage;
                 const waText = `Hello ${lead.name}, this is Glova Cosmetics. Thank you for your enquiry "${lead.subject}". We will get back to you shortly.\nمرحباً ${lead.name}، معك Glova Cosmetics. شكراً لاستفسارك بخصوص "${lead.subject}". سنتواصل معك قريباً.`;
                 return (
                   <tr key={lead.id} className="border-t border-[#f1e4df] align-top">
@@ -192,13 +299,33 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
                       )}
                     </td>
                     <td className="px-3 py-[var(--cell)]">
-                      <form action={setLeadStage} className="flex flex-col items-start gap-2">
+                      <form onSubmit={(event) => void handleStageSubmit(event, lead)} className="flex flex-col items-start gap-2">
                         <input type="hidden" name="id" value={lead.id} />
                         <span className={`max-w-full rounded-full px-2.5 py-1 text-xs font-medium ${STAGE_TONE[lead.stage]}`}>{stages.find((item) => item.id === lead.stage)?.label ?? lead.stage}</span>
-                        <select name="stage" defaultValue={lead.stage} aria-label={`Stage of enquiry ${lead.id}`} className={`${input} w-full max-w-[150px] py-1.5`}>
+                        <select
+                          name="stage"
+                          value={selectedStage}
+                          onChange={(event) => setDraftStages((current) => ({ ...current, [lead.id]: event.target.value as LeadStage }))}
+                          aria-label={`Stage of enquiry ${lead.id}`}
+                          className={`${input} w-full max-w-[150px] py-1.5`}
+                        >
                           {stages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
                         </select>
-                        <button className="rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white transition hover:opacity-90">Update</button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="submit"
+                            disabled={isUpdating}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white transition hover:opacity-90 disabled:opacity-60"
+                          >
+                            {isUpdating && <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />}
+                            {isUpdating ? "Updating..." : "Update"}
+                          </button>
+                          {isUpdated && (
+                            <span role="status" className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#1d5634]">
+                              ✓ Updated!
+                            </span>
+                          )}
+                        </div>
                       </form>
                     </td>
                     <td className="px-3 py-[var(--cell)]">
@@ -222,7 +349,7 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
                         ) : (
                           <span title="No e-mail address was provided with this enquiry" className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>Email</span>
                         )}
-                          {copied === lead.id && <span role="status" className="rounded-full bg-[#2e1520] px-2 py-0.5 text-[10px] font-medium text-white">Copied email</span>}
+                        {copied === lead.id && <span role="status" className="rounded-full bg-[#2e1520] px-2 py-0.5 text-[10px] font-medium text-white">Copied email</span>}
                         <form action={deleteEnquiry}><input type="hidden" name="id" value={lead.id} /><button className={`${action} px-2 text-[#b2453a] underline underline-offset-4`}>Delete</button></form>
                       </div>
                     </td>

@@ -506,18 +506,21 @@ const nonNegative = (value: FormDataEntryValue | null, fallback = 0) => {
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(0, Math.round(number)) : fallback;
 };
-const barcodeKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+const cleanStoredBarcode = (value: string) => value.trim().replace(/^\s*GLV-/i, "").trim();
+const barcodeKey = (value: string) => cleanStoredBarcode(value).toLowerCase().replace(/[^a-z0-9]/g, "");
 const newBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
 export async function saveWarehouseBatch(fd: FormData) {
   await guard(["super", "warehouse"]);
   const batches = await getWarehouseBatches();
   const id = String(fd.get("batchId") || newBatchId());
+  const afterBatchId = String(fd.get("afterBatchId") || "");
   const productId = nonNegative(fd.get("productId"));
   const previous = batches.find((batch) => batch.id === id);
+  const rawBarcode = cleanStoredBarcode(String(fd.get("barcode") ?? ""));
   const batch: WarehouseBatch = {
     id, productId,
-    barcode: String(fd.get("barcode") || previous?.barcode || (productId ? `GLV-${productId}` : newBatchId())).slice(0, 100),
+    barcode: (rawBarcode || cleanStoredBarcode(previous?.barcode || "") || (productId ? String(productId) : newBatchId())).slice(0, 100),
     title: String(fd.get("title") || previous?.title || "Untitled product").slice(0, 240),
     image: String(fd.get("image") || previous?.image || ""),
     boxes: nonNegative(fd.get("boxes")),
@@ -526,7 +529,17 @@ export async function saveWarehouseBatch(fd: FormData) {
     expiry: String(fd.get("expiry") || "").slice(0, 10),
     costPrice: String(fd.get("costPrice") || "") === "" ? null : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)),
   };
-  const next = previous ? batches.map((item) => item.id === id ? batch : item) : [...batches, batch];
+  let next: WarehouseBatch[];
+  if (previous) {
+    next = batches.map((item) => (item.id === id ? batch : item));
+  } else if (afterBatchId) {
+    const idx = batches.findIndex((item) => item.id === afterBatchId);
+    next = [...batches];
+    if (idx >= 0) next.splice(idx + 1, 0, batch);
+    else next.push(batch);
+  } else {
+    next = [...batches, batch];
+  }
   await saveWarehouseBatches(next);
   if (productId) {
     await syncWarehouseStock(productId, next);
@@ -536,6 +549,33 @@ export async function saveWarehouseBatch(fd: FormData) {
   }
   if (previous?.productId && previous.productId !== productId) await syncWarehouseStock(previous.productId, next);
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+}
+
+export async function duplicateWarehouseBatch(sourceId: string, preferredId?: string): Promise<{ batch: WarehouseBatch | null; batches: WarehouseBatch[] }> {
+  await guard(["super", "warehouse"]);
+  const batches = await getWarehouseBatches();
+  const sourceIndex = batches.findIndex((item) => item.id === sourceId);
+  if (sourceIndex < 0) return { batch: null, batches };
+  const source = batches[sourceIndex];
+  const cloneId = preferredId && !batches.some((item) => item.id === preferredId) ? preferredId : newBatchId();
+  const clone: WarehouseBatch = {
+    id: cloneId,
+    productId: source.productId,
+    barcode: cleanStoredBarcode(source.barcode) || (source.productId ? String(source.productId) : cloneId),
+    title: source.title,
+    image: source.image,
+    boxes: 0,
+    unitsPerBox: Math.max(1, source.unitsPerBox || 1),
+    looseUnits: 0,
+    expiry: "",
+    costPrice: source.costPrice,
+  };
+  const next = [...batches];
+  next.splice(sourceIndex + 1, 0, clone);
+  await saveWarehouseBatches(next);
+  if (clone.productId) await syncWarehouseStock(clone.productId, next);
+  revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+  return { batch: clone, batches: next };
 }
 
 export async function deleteWarehouseBatch(fd: FormData) {
@@ -549,23 +589,56 @@ export async function deleteWarehouseBatch(fd: FormData) {
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
 }
 
-export async function pullWarehouseProducts() {
+export async function pullWarehouseProducts(): Promise<{ added: number; synced: number; total: number; batches: WarehouseBatch[] }> {
   await guard(["super", "warehouse"]);
-  const [products, batches, economics] = await Promise.all([getAllProducts(), getWarehouseBatches(), getProductEconomics()]);
-  const existingProducts = new Set(batches.map((batch) => batch.productId));
-  for (const product of products) {
-    if (existingProducts.has(product.id)) continue;
-    batches.push({ id: newBatchId(), productId: product.id, barcode: `GLV-${product.id}`, title: product.name, image: product.image, boxes: 0, unitsPerBox: 1, looseUnits: product.stock ?? 0, expiry: "", costPrice: economics[product.id]?.costPrice ?? null });
+  const [storeProducts, rawBatches, economics] = await Promise.all([getAllProducts(), getWarehouseBatches(), getProductEconomics()]);
+  const batches = rawBatches.map((batch) => ({ ...batch, barcode: cleanStoredBarcode(batch.barcode) }));
+  const byProductId = new Map<number, WarehouseBatch[]>();
+  for (const batch of batches) {
+    if (!batch.productId) continue;
+    const group = byProductId.get(batch.productId) ?? [];
+    group.push(batch);
+    byProductId.set(batch.productId, group);
+  }
+  let added = 0;
+  let synced = 0;
+  for (const product of storeProducts) {
+    const existingGroup = byProductId.get(product.id);
+    if (existingGroup && existingGroup.length > 0) {
+      for (const batch of existingGroup) {
+        if (!batch.image && product.image) batch.image = product.image;
+        if (!batch.title && product.name) batch.title = product.name;
+        if (batch.costPrice === null && economics[product.id]?.costPrice != null) {
+          batch.costPrice = economics[product.id]?.costPrice ?? null;
+        }
+      }
+      synced += 1;
+      continue;
+    }
+    batches.push({
+      id: newBatchId(),
+      productId: product.id,
+      barcode: String(product.id),
+      title: product.name,
+      image: product.image,
+      boxes: 0,
+      unitsPerBox: 1,
+      looseUnits: product.stock ?? 0,
+      expiry: "",
+      costPrice: economics[product.id]?.costPrice ?? null,
+    });
+    added += 1;
   }
   await saveWarehouseBatches(batches);
-  for (const product of products) await syncWarehouseStock(product.id, batches);
+  await Promise.all(storeProducts.map((product) => syncWarehouseStock(product.id, batches)));
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
+  return { added, synced, total: storeProducts.length, batches };
 }
 
 export async function quickWarehouseAdd(fd: FormData) {
   await guard(["super", "warehouse"]);
   const batches = await getWarehouseBatches();
-  const barcode = String(fd.get("barcode") || "").trim();
+  const barcode = cleanStoredBarcode(String(fd.get("barcode") || ""));
   const title = String(fd.get("title") || "").trim();
   const boxes = nonNegative(fd.get("boxes"));
   const unitsPerBox = Math.max(1, nonNegative(fd.get("unitsPerBox"), 1));
@@ -578,7 +651,7 @@ export async function quickWarehouseAdd(fd: FormData) {
     if (title) existing.title = title;
   } else {
     const product = productId ? (await getAllProducts()).find((item) => item.id === productId) : undefined;
-    batches.push({ id: newBatchId(), productId, barcode: barcode || `GLV-${productId || newBatchId()}`, title: title || product?.name || "New warehouse item", image: product?.image || "", boxes, unitsPerBox, looseUnits, expiry: String(fd.get("expiry") || ""), costPrice: String(fd.get("costPrice") || "") === "" ? product ? (await getProductEconomics())[productId]?.costPrice ?? null : null : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)) });
+    batches.push({ id: newBatchId(), productId, barcode: barcode || (productId ? String(productId) : newBatchId()), title: title || product?.name || "New warehouse item", image: product?.image || "", boxes, unitsPerBox, looseUnits, expiry: String(fd.get("expiry") || ""), costPrice: String(fd.get("costPrice") || "") === "" ? product ? (await getProductEconomics())[productId]?.costPrice ?? null : null : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)) });
   }
   await saveWarehouseBatches(batches);
   if (existing?.productId) await syncWarehouseStock(existing.productId, batches);
@@ -610,33 +683,35 @@ function parseSupplierText(text: string): InvoiceRow[] {
   }).filter((row) => row.barcode || row.title);
 }
 
-export async function importSupplierInvoice(fd: FormData) {
+export async function importSupplierInvoice(fd: FormData): Promise<{ created: number; updated: number; total: number; batches: WarehouseBatch[] }> {
   await guard(["super", "warehouse"]);
   const text = String(fd.get("invoiceText") || "").slice(0, 250000);
   const rows = parseSupplierText(text);
-  const batches = await getWarehouseBatches();
-  const products = await getAllProducts();
+  const [rawBatches, storeProducts, economics] = await Promise.all([getWarehouseBatches(), getAllProducts(), getProductEconomics()]);
+  const batches = rawBatches.map((batch) => ({ ...batch, barcode: cleanStoredBarcode(batch.barcode) }));
   let created = 0; let updated = 0; const touched = new Set<number>();
   for (const row of rows) {
-    const key = barcodeKey(row.barcode);
+    const cleanedRowBarcode = cleanStoredBarcode(row.barcode);
+    const key = barcodeKey(cleanedRowBarcode);
     const existing = batches.find((batch) => key && barcodeKey(batch.barcode) === key);
-    const product = products.find((item) => key === barcodeKey(`GLV-${item.id}`) || (row.title && item.name.toLowerCase() === row.title.toLowerCase()));
+    const product = storeProducts.find((item) => key === barcodeKey(String(item.id)) || (row.title && item.name.toLowerCase() === row.title.toLowerCase()));
     if (existing) {
       existing.looseUnits += row.boxes * row.unitsPerBox + row.looseUnits;
       if (row.costPrice !== null) existing.costPrice = row.costPrice;
       if (row.expiry) existing.expiry = row.expiry;
       if (row.title) existing.title = row.title;
+      if (!existing.image && product?.image) existing.image = product.image;
       if (existing.productId) touched.add(existing.productId);
       updated++;
     } else {
       const productId = product?.id ?? 0;
-      batches.push({ id: newBatchId(), productId, barcode: row.barcode || (product ? `GLV-${product.id}` : newBatchId()), title: row.title || product?.name || "Supplier item", image: product?.image || "", boxes: row.boxes, unitsPerBox: row.unitsPerBox, looseUnits: row.looseUnits, expiry: row.expiry, costPrice: row.costPrice ?? (productId ? (await getProductEconomics())[productId]?.costPrice ?? null : null) });
+      batches.push({ id: newBatchId(), productId, barcode: cleanedRowBarcode || (product ? String(product.id) : newBatchId()), title: row.title || product?.name || "Supplier item", image: product?.image || "", boxes: row.boxes, unitsPerBox: row.unitsPerBox, looseUnits: row.looseUnits, expiry: row.expiry, costPrice: row.costPrice ?? (productId ? economics[productId]?.costPrice ?? null : null) });
       if (productId) touched.add(productId);
       created++;
     }
   }
   await saveWarehouseBatches(batches);
-  for (const id of touched) await syncWarehouseStock(id, batches);
+  await Promise.all([...touched].map((id) => syncWarehouseStock(id, batches)));
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
-  return { created, updated, total: rows.length };
+  return { created, updated, total: rows.length, batches };
 }

@@ -7,7 +7,7 @@ import type { ProductRow } from "./ProductsManager";
 import type { ProductEconomics } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { warehouseUnits, fefoExpiryTone } from "@/lib/warehouse-utils";
-import { deleteWarehouseBatch, importSupplierInvoice, pullWarehouseProducts, quickWarehouseAdd, saveWarehouseBatch } from "./actions";
+import { deleteWarehouseBatch, duplicateWarehouseBatch, importSupplierInvoice, pullWarehouseProducts, quickWarehouseAdd, saveWarehouseBatch } from "./actions";
 
 const input = "rounded-lg border border-[#dfc1b5] bg-white px-2 py-1.5 text-xs outline-none focus:border-[#9a5d52]";
 const quickLabel = "block truncate text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]";
@@ -18,6 +18,7 @@ const SAVE_DEBOUNCE_MS = 600;
 
 const stripGlvPrefix = (value: string) => value.replace(/^\s*GLV-/i, "");
 const cleanBarcode = (value: string) => stripGlvPrefix(value.trim()).trim();
+const createClientBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 const stockValue = (batch: WarehouseBatch) => warehouseUnits(batch) * (batch.costPrice ?? 0);
 const money = (fils: number) => `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -678,23 +679,52 @@ function batchToFormData(batch: WarehouseBatch) {
   return fd;
 }
 
+type SortMode = "default" | "stock-desc" | "stock-asc" | "expiry-asc";
+
 export default function WarehouseInventory({ list, initialBatches, economics, fefoAlerts = true, barcodeQuickScan = true, lowStockAlert = true }: { list: ProductRow[]; initialBatches: WarehouseBatch[]; economics: Record<string, ProductEconomics>; fefoAlerts?: boolean; barcodeQuickScan?: boolean; lowStockAlert?: boolean }) {
   const router = useRouter();
   const [batches, setBatches] = useState<WarehouseBatch[]>(() => initialBatches.map((batch) => ({ ...batch, barcode: cleanBarcode(batch.barcode) })));
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [sortSnapshot, setSortSnapshot] = useState<Record<string, { units: number; expiryKey: string }> | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<SortMode>("default");
+  const [brandFilter, setBrandFilter] = useState("all");
   const [invoiceText, setInvoiceText] = useState("");
   const [importResult, setImportResult] = useState("");
+  const [pulling, setPulling] = useState(false);
+  const [pullFeedback, setPullFeedback] = useState("");
   const [includeCost, setIncludeCost] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [, startTransition] = useTransition();
+  const [importingInvoice, startTransition] = useTransition();
 
   const batchesRef = useRef<WarehouseBatch[]>(batches);
   const focusedIdRef = useRef<string | null>(null);
   const dirtyIdsRef = useRef<Set<string>>(new Set());
   const timersRef = useRef<Record<string, number>>({});
   const inFlightRef = useRef<Record<string, number>>({});
+  const pullTimerRef = useRef<number | undefined>(undefined);
+
+  const productById = useMemo(() => new Map<number, ProductRow>(list.map((product) => [product.id, product])), [list]);
+  const brands = useMemo(() => [...new Set(list.map((product) => product.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [list]);
+
+  const brandOf = useMemo(() => {
+    const byLowerName = new Map<string, string>();
+    for (const product of list) {
+      if (product.brand.trim()) byLowerName.set(product.name.trim().toLowerCase(), product.brand.trim());
+    }
+    return (batch: WarehouseBatch): string => {
+      const linked = productById.get(batch.productId)?.brand?.trim();
+      if (linked) return linked;
+      const lowerTitle = batch.title.trim().toLowerCase();
+      const byTitle = byLowerName.get(lowerTitle);
+      if (byTitle) return byTitle;
+      for (const knownBrand of brands) {
+        if (lowerTitle.startsWith(knownBrand.toLowerCase())) return knownBrand;
+      }
+      return "";
+    };
+  }, [list, productById, brands]);
 
   function clearDebounce(id: string) {
     const timer = timersRef.current[id];
@@ -737,6 +767,16 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   }
 
   function handleRowFocus(id: string) {
+    if (focusedIdRef.current === null) {
+      setSortSnapshot(
+        Object.fromEntries(
+          batchesRef.current.map((batch) => [
+            batch.id,
+            { units: warehouseUnits(batch), expiryKey: batch.expiry || "9999-99-99" },
+          ]),
+        ),
+      );
+    }
     if (focusedIdRef.current !== id) {
       focusedIdRef.current = id;
       setFocusedId(id);
@@ -764,14 +804,126 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     persistBatch(id);
     const nextRowId = (event.relatedTarget as HTMLElement | null)?.closest("tr")?.dataset.batchId ?? null;
     if (nextRowId !== id) {
+      focusedIdRef.current = nextRowId;
+      setFocusedId(nextRowId);
+      if (nextRowId === null) {
+        setSortSnapshot(null);
+      }
+    }
+  }
+
+  function applyServerBatches(serverBatches: WarehouseBatch[]) {
+    const normalized = serverBatches.map((batch) => ({ ...batch, barcode: cleanBarcode(batch.barcode) }));
+    const currentById = new Map(batchesRef.current.map((batch) => [batch.id, batch]));
+    const merged = normalized.map((incoming) => {
+      const local = currentById.get(incoming.id);
+      if (
+        local &&
+        (focusedIdRef.current === incoming.id ||
+          dirtyIdsRef.current.has(incoming.id) ||
+          timersRef.current[incoming.id] !== undefined ||
+          (inFlightRef.current[incoming.id] ?? 0) > 0)
+      ) {
+        return local;
+      }
+      return incoming;
+    });
+    batchesRef.current = merged;
+    setBatches(merged);
+  }
+
+  async function handlePullProducts() {
+    if (pulling) return;
+    setPulling(true);
+    setPullFeedback("");
+    window.clearTimeout(pullTimerRef.current);
+    try {
+      const result = await pullWarehouseProducts();
+      applyServerBatches(result.batches);
+      const count = result.added > 0 ? result.added : result.total;
+      setPullFeedback(
+        result.added > 0
+          ? `✓ Pulled ${result.added} ${result.added === 1 ? "product" : "products"}`
+          : `✓ Pulled ${count} ${count === 1 ? "product" : "products"} (all synced)`,
+      );
+      pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
+      router.refresh();
+    } finally {
+      setPulling(false);
+    }
+  }
+
+  function handleDuplicateBatch(source: WarehouseBatch) {
+    const cloneId = createClientBatchId();
+    const resolvedImage = source.image || productById.get(source.productId)?.image || "";
+    const clone: WarehouseBatch = {
+      id: cloneId,
+      productId: source.productId,
+      barcode: cleanBarcode(source.barcode) || (source.productId ? String(source.productId) : cloneId),
+      title: source.title,
+      image: resolvedImage,
+      boxes: 0,
+      unitsPerBox: Math.max(1, source.unitsPerBox || 1),
+      looseUnits: 0,
+      expiry: "",
+      costPrice: source.costPrice,
+    };
+
+    const current = batchesRef.current;
+    const idx = current.findIndex((item) => item.id === source.id);
+    const next = [...current];
+    if (idx >= 0) next.splice(idx + 1, 0, clone);
+    else next.unshift(clone);
+    batchesRef.current = next;
+    setBatches(next);
+
+    inFlightRef.current[cloneId] = (inFlightRef.current[cloneId] ?? 0) + 1;
+    void duplicateWarehouseBatch(source.id, cloneId)
+      .then((res) => {
+        if (!res.batch) {
+          const fd = batchToFormData(clone);
+          fd.set("afterBatchId", source.id);
+          return saveWarehouseBatch(fd);
+        }
+        return undefined;
+      })
+      .finally(() => {
+        window.setTimeout(() => {
+          const remaining = (inFlightRef.current[cloneId] ?? 1) - 1;
+          if (remaining <= 0) delete inFlightRef.current[cloneId];
+          else inFlightRef.current[cloneId] = remaining;
+        }, 0);
+      });
+
+    window.requestAnimationFrame(() => {
+      const boxesInput = document.querySelector<HTMLInputElement>(`tr[data-batch-id="${cloneId}"] input[name="boxes"]`);
+      if (boxesInput) {
+        boxesInput.focus();
+        boxesInput.select();
+      }
+    });
+  }
+
+  function handleDeleteBatch(id: string) {
+    clearDebounce(id);
+    dirtyIdsRef.current.delete(id);
+    const next = batchesRef.current.filter((item) => item.id !== id);
+    batchesRef.current = next;
+    setBatches(next);
+    if (focusedIdRef.current === id) {
       focusedIdRef.current = null;
       setFocusedId(null);
+      setSortSnapshot(null);
     }
+    const fd = new FormData();
+    fd.set("batchId", id);
+    void deleteWarehouseBatch(fd).then(() => router.refresh());
   }
 
   useEffect(() => () => {
     for (const timer of Object.values(timersRef.current)) window.clearTimeout(timer);
     timersRef.current = {};
+    window.clearTimeout(pullTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -795,6 +947,12 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         }
         return incoming;
       });
+      // Keep any newly cloned in-flight batches that haven't arrived in initialBatches yet
+      for (const local of current) {
+        if ((inFlightRef.current[local.id] ?? 0) > 0 && !merged.some((item) => item.id === local.id)) {
+          merged.push(local);
+        }
+      }
       batchesRef.current = merged;
       return merged;
     });
@@ -806,19 +964,42 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         !dirtyIdsRef.current.has(batch.id),
     );
     if (!dirty.length) return;
-    void Promise.all(dirty.map((batch) => saveWarehouseBatch(batchToFormData(batch)))).then(() => router.refresh());
+    void (async () => {
+      for (const batch of dirty) {
+        await saveWarehouseBatch(batchToFormData(batch));
+      }
+      router.refresh();
+    })();
   }, [initialBatches, router]);
 
-  const shown = useMemo(
-    () =>
-      batches.filter(
-        (batch) =>
-          !query ||
-          batch.id === focusedId ||
-          `${batch.title} ${batch.barcode}`.toLowerCase().includes(query.toLowerCase()),
-      ),
-    [batches, query, focusedId],
-  );
+  const shown = useMemo(() => {
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const filtered = batches.filter((batch) => {
+      if (batch.id === focusedId) return true;
+      const batchBrand = brandOf(batch);
+      if (brandFilter !== "all" && batchBrand !== brandFilter) return false;
+      if (!tokens.length) return true;
+      const totalQty = warehouseUnits(batch);
+      const haystack = `${batch.title} ${batchBrand} ${batch.barcode} ${totalQty} ${batch.expiry}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+
+    if (sortBy === "default") return filtered;
+
+    const getUnits = (batch: WarehouseBatch) => sortSnapshot?.[batch.id]?.units ?? warehouseUnits(batch);
+    const getExpiryKey = (batch: WarehouseBatch) => sortSnapshot?.[batch.id]?.expiryKey ?? (batch.expiry || "9999-99-99");
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "stock-desc") return getUnits(b) - getUnits(a);
+      if (sortBy === "stock-asc") return getUnits(a) - getUnits(b);
+      if (sortBy === "expiry-asc") {
+        const expCmp = getExpiryKey(a).localeCompare(getExpiryKey(b));
+        return expCmp !== 0 ? expCmp : getUnits(b) - getUnits(a);
+      }
+      return 0;
+    });
+  }, [batches, query, brandFilter, sortBy, focusedId, sortSnapshot, brandOf]);
+
   const lowCount = batches.filter((batch) => warehouseUnits(batch) <= 10).length;
   const totalStockValue = useMemo(() => batches.reduce((sum, batch) => sum + stockValue(batch), 0), [batches]);
 
@@ -827,7 +1008,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     fd.set("invoiceText", invoiceText);
     startTransition(async () => {
       const result = await importSupplierInvoice(fd);
-      setImportResult(`${result.updated} existing rows updated · ${result.created} new rows created · ${result.total} lines parsed`);
+      applyServerBatches(result.batches);
+      setInvoiceText("");
+      setImportResult(`✓ ${result.updated} updated · ${result.created} created (${result.total} lines)`);
       router.refresh();
     });
   }
@@ -836,7 +1019,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     if (exporting) return;
     setExporting(true);
     try {
-      const xlsxBytes = await generateWarehouseXlsx(batches, list, includeCost);
+      const xlsxBytes = await generateWarehouseXlsx(shown, list, includeCost);
       const copy = new Uint8Array(xlsxBytes.byteLength);
       copy.set(xlsxBytes);
       const blob = new Blob([copy], {
@@ -855,13 +1038,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-serif text-4xl italic text-[#9a5d52]">Full WMS · Warehouse Inventory</h1>
-          <p className="mt-1 text-xs text-[#6b5a56]">Unlimited batches · Boxes × units + loose units · FEFO expiry · supplier invoice sync</p>
+          <h1 className="font-serif text-3xl italic text-[#9a5d52] sm:text-4xl">Full WMS · Warehouse Inventory</h1>
+          <p className="mt-0.5 text-xs text-[#6b5a56]">Unlimited batches · Boxes × units + loose units · FEFO expiry · supplier invoice sync</p>
         </div>
-        <div className="rounded-xl border border-[#dfc1b5]/60 bg-white px-4 py-2 text-end shadow-xs">
+        <div className="rounded-xl border border-[#dfc1b5]/60 bg-white px-4 py-1.5 text-end shadow-xs">
           <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">Total Warehouse Value</span>
           <strong className="tabular-nums text-sm text-[#2e1520]">{money(totalStockValue)}</strong>
         </div>
@@ -877,26 +1060,46 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       </div>
 
       {lowStockAlert && lowCount > 0 && (
-        <div role="alert" className="rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-4 py-3 text-sm font-medium text-[#5b4310]">
+        <div role="alert" className="rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-4 py-2 text-xs font-medium text-[#5b4310]">
           Low-stock alert: {lowCount} batch(es) have 10 or fewer units. Review replenishment.
         </div>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-3">
-        <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-4">
-          <h2 className="font-serif text-xl italic text-[#9a5d52]">1 · Pull from Store Products</h2>
-          <p className="mt-1 text-xs leading-5 text-[#6b5a56]">Import every catalog product with image, GLV barcode, current stock and cost price. Existing batches are preserved.</p>
-          <form action={pullWarehouseProducts} className="mt-3">
-            <button className="rounded-full bg-[#2e1520] px-4 py-2 text-xs text-white">Pull from Store Products</button>
-          </form>
-        </section>
-        <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-4 xl:col-span-2">
-          <h2 className="font-serif text-xl italic text-[#9a5d52]">2 · Smart Supplier Invoice Importer</h2>
-          <p className="mt-1 text-xs text-[#6b5a56]">CSV, TXT, TSV or pasted lines: Barcode/SKU, Product Name, Boxes/Qty, Cost, Expiry.</p>
-          <textarea value={invoiceText} onChange={(event) => setInvoiceText(event.target.value)} rows={3} placeholder="SKU-001, Peach Serum, 12, 25.00, 2027-08-01" className={`${input} mt-2 w-full`} />
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <label className={btn}>
-              Upload Invoice File
+      {/* Sleek Compact Single-Row Top Toolbar: 1 · Store Catalog Sync + 2 · Supplier Invoice Importer */}
+      <section aria-label="Warehouse sync tools" className="rounded-2xl border border-[#dfc1b5]/60 bg-white px-3.5 py-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9a5d52]">1 · Store Sync</span>
+            <button
+              type="button"
+              disabled={pulling}
+              onClick={() => void handlePullProducts()}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-60"
+            >
+              {pulling && <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />}
+              {pulling ? "Pulling..." : "Pull from Store Products"}
+            </button>
+            {pullFeedback && (
+              <span role="status" className="whitespace-nowrap rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#1d5634]">
+                {pullFeedback}
+              </span>
+            )}
+          </div>
+
+          <span aria-hidden="true" className="hidden h-6 w-px shrink-0 bg-[#ead7cf] lg:block" />
+
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex-nowrap">
+            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-[#9a5d52]">2 · Invoice Import</span>
+            <textarea
+              value={invoiceText}
+              onChange={(event) => setInvoiceText(event.target.value)}
+              rows={1}
+              placeholder="Paste CSV/TSV lines (SKU-001, Peach Serum, 12, 25.00, 2027-08-01)…"
+              aria-label="Supplier invoice lines"
+              className={`${input} h-8 min-h-8 min-w-[180px] flex-1 resize-none overflow-hidden py-1.5 leading-5 transition-[height] focus:h-20 focus:overflow-y-auto`}
+            />
+            <label className={`${btn} shrink-0 cursor-pointer whitespace-nowrap`}>
+              Upload CSV/TXT
               <input
                 type="file"
                 accept=".csv,.txt,.tsv"
@@ -911,16 +1114,29 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 }}
               />
             </label>
-            <button type="button" disabled={!invoiceText.trim()} onClick={importInvoice} className="rounded-full bg-[#2e1520] px-4 py-2 text-xs text-white disabled:opacity-40">Match &amp; Import</button>
+            <button
+              type="button"
+              disabled={!invoiceText.trim() || importingInvoice}
+              onClick={importInvoice}
+              className="shrink-0 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+            >
+              {importingInvoice ? "Importing..." : "Match & Import"}
+            </button>
+            {importResult && (
+              <span role="status" className="whitespace-nowrap rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#1d5634]">
+                {importResult}
+              </span>
+            )}
           </div>
-          {importResult && <p role="status" className="mt-2 text-xs text-[#1d5634]">{importResult}</p>}
-        </section>
-      </div>
+        </div>
+      </section>
 
       {barcodeQuickScan && (
-        <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-4">
-          <h2 className="font-serif text-xl italic text-[#9a5d52]">3 · Quick Barcode / Manual Add Row</h2>
-          <form action={quickWarehouseAdd} className="mt-3 flex flex-wrap items-end gap-1.5 lg:flex-nowrap xl:gap-2">
+        <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white px-3.5 py-2.5 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-serif text-lg italic text-[#9a5d52]">3 · Quick Barcode / Manual Add Row</h2>
+          </div>
+          <form action={quickWarehouseAdd} className="mt-2 flex flex-wrap items-end gap-1.5 lg:flex-nowrap xl:gap-2">
             <label className="flex w-32 min-w-0 flex-col gap-1">
               <span className={quickLabel}>BARCODE / SKU</span>
               <input
@@ -980,27 +1196,72 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         </section>
       )}
 
-      <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-3">
-        <div className="flex flex-wrap items-center gap-3 px-1 pb-3">
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title or barcode…" className={`${input} min-w-52 flex-1`} />
-          <span className="text-xs text-[#6b5a56]">{shown.length} of {batches.length} batches</span>
+      <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-3 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2 px-1 pb-3">
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search title, brand, barcode, qty, expiry…"
+            aria-label="Search warehouse batches"
+            className={`${input} w-full max-w-xs sm:w-72`}
+          />
+          <select
+            value={sortBy}
+            onChange={(event) => setSortBy(event.target.value as SortMode)}
+            aria-label="Sort warehouse batches"
+            className={input}
+          >
+            <option value="default">Sort: Default</option>
+            <option value="stock-desc">Stock: High → Low</option>
+            <option value="stock-asc">Stock: Low → High</option>
+            <option value="expiry-asc">Expiry: Soonest First</option>
+          </select>
+          <select
+            value={brandFilter}
+            onChange={(event) => setBrandFilter(event.target.value)}
+            aria-label="Filter warehouse batches by brand"
+            className={input}
+          >
+            <option value="all">All Brands</option>
+            {brands.map((brand) => <option key={brand} value={brand}>{brand}</option>)}
+          </select>
+          {(query || brandFilter !== "all" || sortBy !== "default") && (
+            <button
+              type="button"
+              onClick={() => { setQuery(""); setBrandFilter("all"); setSortBy("default"); }}
+              className="text-xs text-[#9a5d52] underline underline-offset-4"
+            >
+              Reset
+            </button>
+          )}
+          <span className="ms-auto text-xs text-[#6b5a56]">{shown.length} of {batches.length} batches</span>
         </div>
-        <div className="overflow-x-auto md:overflow-x-hidden">
+
+        <div className="max-h-[calc(100dvh-230px)] overflow-auto rounded-xl">
           <table className="w-full min-w-0 table-auto text-left text-xs">
-            <thead className="bg-[#f7f1ee] text-[10px] uppercase tracking-wider text-[#9a5d52]">
+            <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[10px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
               <tr>
-                {TABLE_HEADERS.map((label) => <th key={label} className="whitespace-nowrap px-2 py-1.5">{label}</th>)}
+                {TABLE_HEADERS.map((label) => (
+                  <th key={label} className="sticky top-0 z-20 whitespace-nowrap bg-[#faf6f4] px-2 py-2 font-semibold">
+                    {label}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {shown.map((batch) => {
                 const tone = fefoExpiryTone(batch.expiry, fefoAlerts);
+                const imgSrc = batch.image || productById.get(batch.productId)?.image || "";
                 const costDraftKey = `${batch.id}:costPrice`;
                 const costDisplay = costDraftKey in drafts ? drafts[costDraftKey] : batch.costPrice == null ? "" : (batch.costPrice / 100).toFixed(2);
                 return (
                   <tr key={batch.id} data-batch-id={batch.id} className={`border-t align-middle ${tone.className}`}>
-                    <td className="w-11 px-2 py-1.5">
-                      {batch.image ? <img src={batch.image} alt="" className="h-9 w-9 rounded object-contain" /> : <span className="flex h-9 w-9 items-center justify-center rounded bg-[#f7f1ee] text-[9px]">IMG</span>}
+                    <td className="w-14 px-2 py-1.5">
+                      {imgSrc ? (
+                        <img src={imgSrc} alt="" className="h-12 w-12 shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain" />
+                      ) : (
+                        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">IMG</span>
+                      )}
                     </td>
                     <td className="w-full px-2 py-1.5">
                       <input
@@ -1129,18 +1390,40 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       />
                     </td>
                     <td className="w-28 whitespace-nowrap px-2 py-1.5 font-semibold tabular-nums text-[#2e1520]">{money(stockValue(batch))}</td>
-                    <td className="w-14 whitespace-nowrap px-2 py-1.5 text-center">
-                      <form action={deleteWarehouseBatch}>
-                        <input type="hidden" name="batchId" value={batch.id} />
-                        <button aria-label="Delete batch" title="Delete batch" className="text-[#b2453a] underline">×</button>
-                      </form>
+                    <td className="w-20 whitespace-nowrap px-2 py-1.5 text-center">
+                      <div className="inline-flex items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateBatch(batch)}
+                          aria-label="Duplicate batch"
+                          title="Duplicate batch to log a new shipment / lot"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#dfc1b5] bg-white text-xs text-[#9a5d52] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb]"
+                        >
+                          ⧉
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBatch(batch.id)}
+                          aria-label="Delete batch"
+                          title="Delete batch"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#f1d2ce] bg-white text-sm leading-none text-[#b2453a] transition hover:border-[#b2453a] hover:bg-[#fdecea]"
+                        >
+                          ×
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
-          {!shown.length && <p className="p-8 text-center text-sm text-[#6b5a56]">No warehouse batches yet. Pull from store products or add a supplier invoice.</p>}
+          {!shown.length && (
+            <p className="p-8 text-center text-sm text-[#6b5a56]">
+              {batches.length === 0
+                ? "No warehouse batches yet. Pull from store products or import a supplier invoice above."
+                : "No warehouse batches match the current search or filter."}
+            </p>
+          )}
         </div>
       </section>
     </div>

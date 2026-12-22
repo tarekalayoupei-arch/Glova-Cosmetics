@@ -32,13 +32,17 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
   const hoverTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("glova_admin_sidebar_pinned") === "true";
-      setPinned(saved);
-      setSidebarOpen(saved);
-    } catch { /* The sidebar remains closed when storage is unavailable. */ }
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        const saved = localStorage.getItem("glova_admin_sidebar_pinned") === "true";
+        setPinned(saved);
+        setSidebarOpen(saved);
+      } catch { /* The sidebar remains closed when storage is unavailable. */ }
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, []);
   function toggleSidebar() {
+    window.clearTimeout(hoverTimer.current);
     const next = !pinned;
     setPinned(next);
     setSidebarOpen(next);
@@ -49,10 +53,14 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
     window.clearTimeout(hoverTimer.current);
     setSidebarOpen(true);
   }
+  function keepSidebarHovered() {
+    if (pinned || !sidebarOpen) return;
+    window.clearTimeout(hoverTimer.current);
+  }
   function hoverClose() {
     if (pinned) return;
     window.clearTimeout(hoverTimer.current);
-    hoverTimer.current = window.setTimeout(() => setSidebarOpen(false), 160);
+    hoverTimer.current = window.setTimeout(() => setSidebarOpen(false), 180);
   }
   useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
 
@@ -63,9 +71,13 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
       const typing = !!target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
       if (event.altKey && event.shiftKey && (event.key.toLowerCase() === "s" || event.code === "KeyS")) {
         event.preventDefault();
-        setOpen((value) => !value);
+        setOpen((value) => {
+          if (!value) setTerm("");
+          return !value;
+        });
       } else if (event.key === "/" && !typing) {
         event.preventDefault();
+        setTerm("");
         setOpen(true);
       } else if (event.key === "Escape") {
         setOpen(false);
@@ -76,7 +88,6 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
   }, []);
   useEffect(() => {
     if (!open) return;
-    setTerm("");
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [open]);
@@ -95,8 +106,7 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
 
   return (
     <div className={`min-h-screen bg-[#f7f1ee] text-[#2e1520] ${pinned ? "lg:grid lg:grid-cols-[192px_minmax(0,1fr)]" : ""}`} style={{ "--cell": "0.8rem" } as CSSProperties}>
-      {!pinned && <div aria-hidden="true" onMouseEnter={hoverOpen} onMouseLeave={hoverClose} className="fixed inset-y-0 left-0 z-40 w-2" />}
-      <aside onMouseEnter={hoverOpen} onMouseLeave={hoverClose} aria-hidden={!pinned && !sidebarOpen} className={`bg-[#fdfaf8] text-[#2e1520] border-r border-[#e8d8d2] ${pinned ? "fixed inset-y-0 left-0 z-50 flex w-48 flex-col lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto" : `fixed inset-y-0 left-0 z-50 flex w-48 flex-col transition-transform duration-300 ${sidebarOpen ? "visible translate-x-0" : "invisible -translate-x-full"}`}`}>
+      <aside onMouseEnter={keepSidebarHovered} onMouseLeave={hoverClose} aria-hidden={!pinned && !sidebarOpen} className={`bg-[#fdfaf8] text-[#2e1520] border-r border-[#e8d8d2] ${pinned ? "fixed inset-y-0 left-0 z-50 flex w-48 flex-col lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto" : `fixed inset-y-0 left-0 z-50 flex w-48 flex-col transition-transform duration-300 ${sidebarOpen ? "visible translate-x-0" : "pointer-events-none invisible -translate-x-full"}`}`}>
         <div className="px-3 pb-2 pt-4"><p className="font-serif text-xl italic text-[#2e1520]">Glova Control</p></div>
         <nav aria-label="Admin sections" className="flex flex-col gap-1 overflow-y-auto px-3 py-5">
           {allowedTabs.map((item) => {
@@ -120,7 +130,7 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
       <div className="min-w-0">
         <header className="sticky top-0 z-30 flex flex-wrap items-center gap-3 border-b border-[#dfc1b5]/60 bg-[#f7f1ee]/95 px-4 py-3 backdrop-blur lg:px-8">
           <button type="button" onMouseEnter={hoverOpen} onMouseLeave={hoverClose} onClick={toggleSidebar} aria-label={pinned || sidebarOpen ? "Close navigation sidebar" : "Open navigation sidebar"} aria-expanded={pinned || sidebarOpen} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#dfc1b5] bg-white text-xl text-[#2e1520] shadow-sm transition hover:border-[#9a5d52]">☰</button>
-          <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-3 rounded-full border border-[#dfc1b5] bg-white px-4 py-2.5 text-start text-sm text-[#6b5a56] transition hover:border-[#9a5d52] lg:max-w-xl">
+          <button type="button" onClick={() => { setTerm(""); setOpen(true); }} className="flex min-w-0 flex-1 items-center gap-3 rounded-full border border-[#dfc1b5] bg-white px-4 py-2.5 text-start text-sm text-[#6b5a56] transition hover:border-[#9a5d52] lg:max-w-xl">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.8-3.8" /></svg>
             <span className="truncate">Search orders, products, customers, leads…</span>
             <kbd className="ms-auto hidden rounded border border-[#dfc1b5] px-1.5 text-[11px] text-[#9a5d52] sm:block">Alt+Shift+S</kbd>

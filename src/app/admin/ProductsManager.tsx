@@ -68,7 +68,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
     ...shown.map((product) => [product.id, product.name, product.nameAr, product.brand, product.category, product.size, product.description, (product.price / 100).toFixed(2), product.stock ?? "", product.badge, product.visible ? "Yes" : "No", product.featured ? "Yes" : "No"])];
 
   return (
-    <section className={`${panel} overflow-hidden`} aria-labelledby="catalog-title">
+    <section className={panel} aria-labelledby="catalog-title">
       {lowStockAlert && list.some((product) => product.stock !== null && product.stock <= 10) && <div role="alert" className="border-b border-[#e8c987] bg-[#fbf3dd] px-4 py-2 text-xs font-medium text-[#5b4310]">Low-stock alert: {list.filter((product) => product.stock !== null && product.stock <= 10).length} product(s) at 10 units or fewer.</div>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f1e4df] p-4">
         <div>
@@ -108,12 +108,12 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
           <button type="button" onClick={() => setSelected([])} className="text-[#9a5d52] underline underline-offset-4">Clear</button>
         </div>
       )}
-      <div className="overflow-x-auto md:overflow-x-hidden">
+      <div className="max-h-[calc(100dvh-210px)] overflow-auto rounded-b-2xl">
         <table className="w-full min-w-0 table-fixed text-left text-xs"><colgroup><col className="w-[3%]" /><col className="w-[16%]" /><col className="w-[10%]" /><col className="w-[7%]" /><col className="w-[7%]" />{showProfit && <><col className="w-[7%]" /><col className="w-[5%]" /></>}<col className="w-[7%]" /><col className="w-[5%]" /><col className="w-[6%]" /><col className="w-[9%]" /><col className="w-[5%]" /><col className="w-[5%]" /><col className="w-[6%]" /></colgroup>
-          <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
+          <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[11px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
             <tr>
-              <th className="w-10 px-1.5 py-1.5"><input type="checkbox" aria-label="Select all shown products" checked={shown.length > 0 && shown.every((product) => selected.includes(product.id))} onChange={() => setSelected(shown.every((product) => selected.includes(product.id)) ? [] : shown.map((product) => product.id))} className="accent-[#9a5d52]" /></th>
-              <th className="px-1.5 py-1.5 font-semibold">PRODUCT</th><th className="px-1.5 py-1.5 font-semibold">BRAND · CAT</th><th className="px-1.5 py-1.5 font-semibold">RETAIL</th><th className="px-1.5 py-1.5 font-semibold">COST</th>{showProfit && <><th className="px-1.5 py-1.5 font-semibold">PROFIT</th><th className="px-1.5 py-1.5 font-semibold">MARGIN</th></>}<th className="px-1.5 py-1.5 font-semibold">WHOLESALE</th><th className="px-1.5 py-1.5 font-semibold">MOQ</th><th className="px-1.5 py-1.5 font-semibold">STOCK</th><th className="px-1.5 py-1.5 font-semibold">BADGE</th><th className="px-1.5 py-1.5 font-semibold">VISIBLE</th><th className="px-1.5 py-1.5 font-semibold">FEATURED</th><th className="px-1.5 py-1.5 font-semibold">ACTIONS</th>
+              <th className="sticky top-0 z-20 w-10 bg-[#faf6f4] px-1.5 py-2"><input type="checkbox" aria-label="Select all shown products" checked={shown.length > 0 && shown.every((product) => selected.includes(product.id))} onChange={() => setSelected(shown.every((product) => selected.includes(product.id)) ? [] : shown.map((product) => product.id))} className="accent-[#9a5d52]" /></th>
+              <th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">PRODUCT</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">BRAND · CAT</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">RETAIL</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">COST</th>{showProfit && <><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">PROFIT</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">MARGIN</th></>}<th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">WHOLESALE</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">MOQ</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">STOCK</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">BADGE</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">VISIBLE</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">FEATURED</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">ACTIONS</th>
             </tr>
           </thead>
           <tbody>

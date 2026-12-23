@@ -724,8 +724,27 @@ type HoverPreview = { src: string; title: string; top: number; left: number };
 type LookupStatus = {
   tone: "info" | "success" | "warn";
   message: string;
-  googleQuery?: string;
+  googleUrl?: string;
   matchedBatchId?: string;
+};
+
+type ScanSheetState = {
+  code: string;
+  loading: boolean;
+  mode: "existing" | "new";
+  existingBatchId: string | null;
+  productId: number;
+  title: string;
+  brand: string;
+  imageUrl: string;
+  currentStock: number;
+  sourceLabel: string;
+  googleUrl: string;
+  boxes: string;
+  unitsPerBox: string;
+  looseUnits: string;
+  expiry: string;
+  costAed: string;
 };
 
 type DetectedBarcode = { rawValue?: string };
@@ -734,9 +753,66 @@ type BrowserBarcodeDetector = {
 };
 type BrowserBarcodeDetectorConstructor = new (options?: { formats?: string[] }) => BrowserBarcodeDetector;
 
+const BARCODE_FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"];
+
 function getBarcodeDetectorCtor(): BrowserBarcodeDetectorConstructor | null {
   if (typeof window === "undefined") return null;
   return (window as Window & { BarcodeDetector?: BrowserBarcodeDetectorConstructor }).BarcodeDetector ?? null;
+}
+
+function createBarcodeDetector(DetectorCtor: BrowserBarcodeDetectorConstructor): BrowserBarcodeDetector {
+  try {
+    return new DetectorCtor({ formats: BARCODE_FORMATS });
+  } catch {
+    return new DetectorCtor();
+  }
+}
+
+async function decodeBarcodeFromPhoto(file: File): Promise<{ code: string | null; unsupported: boolean }> {
+  const DetectorCtor = getBarcodeDetectorCtor();
+  if (!DetectorCtor) {
+    return { code: null, unsupported: true };
+  }
+  const detector = createBarcodeDetector(DetectorCtor);
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    // Pass 1: Direct full-resolution hardware photo bitmap
+    const directHits = await detector.detect(bitmap);
+    const directCode = directHits.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
+    if (directCode) return { code: directCode, unsupported: false };
+
+    // Pass 2: Center barcode region crop upscaled on canvas (helps small K-Beauty EAN-13 labels)
+    const w = bitmap.width;
+    const h = bitmap.height;
+    if (w > 64 && h > 64 && typeof document !== "undefined") {
+      const canvas = document.createElement("canvas");
+      const cropX = Math.round(w * 0.1);
+      const cropY = Math.round(h * 0.2);
+      const cropW = Math.max(1, Math.round(w * 0.8));
+      const cropH = Math.max(1, Math.round(h * 0.6));
+      const scale = Math.min(2, 1920 / Math.max(cropW, 1));
+      canvas.width = Math.max(1, Math.round(cropW * scale));
+      canvas.height = Math.max(1, Math.round(cropH * scale));
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(bitmap, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
+        const cropHits = await detector.detect(canvas);
+        const cropCode = cropHits.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
+        if (cropCode) return { code: cropCode, unsupported: false };
+
+        // Pass 3: High-contrast grayscale pass for glossy/metallic cosmetic packaging
+        ctx.filter = "grayscale(100%) contrast(175%)";
+        ctx.drawImage(bitmap, 0, 0, w, h, 0, 0, canvas.width, canvas.height);
+        const contrastHits = await detector.detect(canvas);
+        const contrastCode = contrastHits.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
+        if (contrastCode) return { code: contrastCode, unsupported: false };
+      }
+    }
+    return { code: null, unsupported: false };
+  } finally {
+    bitmap.close?.();
+  }
 }
 
 function focusVisibleBatchInput(batchId: string, inputName: string) {
@@ -789,11 +865,15 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupStatus, setLookupStatus] = useState<LookupStatus | null>(null);
 
-  // Camera Barcode Scanner modal state
+  // Camera Barcode Scanner + Photo Decode + Instant Scan Result Sheet state
+  const [photoDecoding, setPhotoDecoding] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [liveVideoEnabled, setLiveVideoEnabled] = useState(false);
   const [scannerStatus, setScannerStatus] = useState("");
   const [scannerError, setScannerError] = useState("");
   const [scannerManualCode, setScannerManualCode] = useState("");
+  const [scanSheet, setScanSheet] = useState<ScanSheetState | null>(null);
+  const [scanSheetSaving, setScanSheetSaving] = useState(false);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -819,6 +899,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const exportSearchRef = useRef<HTMLInputElement | null>(null);
   const quickTitleRef = useRef<HTMLInputElement | null>(null);
   const quickBoxesRef = useRef<HTMLInputElement | null>(null);
+  const scanNextPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const lastScanOriginRef = useRef<"photo" | "video" | "manual">("photo");
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const scanIntervalRef = useRef<number | undefined>(undefined);
@@ -1208,11 +1290,17 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     window.requestAnimationFrame(() => scrollVisibleBatchIntoView(batchId));
   }
 
-  const resolveBarcodeLookup = useCallback(async (rawInput: string) => {
+  const resolveBarcodeLookup = useCallback(async (
+    rawInput: string,
+    options: { openSheet?: boolean; origin?: "photo" | "video" | "manual" } = { openSheet: true, origin: "manual" },
+  ) => {
     const code = cleanBarcode(rawInput);
     if (!code) return;
+    if (options.origin) lastScanOriginRef.current = options.origin;
     setQuickBarcode(code);
 
+    const shouldOpenSheet = options.openSheet !== false;
+    const defaultGoogleUrl = `https://www.google.com/search?q=${encodeURIComponent(`${code} skincare cosmetics`)}`;
     const codeNorm = normalizeCode(code);
 
     // 1. Check local Warehouse Inventory batches first
@@ -1220,21 +1308,45 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       (batch) => Boolean(codeNorm) && normalizeCode(batch.barcode) === codeNorm,
     );
     if (localBatch) {
-      setQuery("");
-      setBrandFilter("all");
       const batchImg = cleanImageUrl(localBatch.image) || productById.get(localBatch.productId)?.image || "";
+      const resolvedBrand = brandOf(localBatch);
+      const costStr = localBatch.costPrice != null ? (localBatch.costPrice / 100).toFixed(2) : "";
       setQuickTitle(localBatch.title);
-      setQuickBrand(brandOf(localBatch));
+      setQuickBrand(resolvedBrand);
       setQuickImage(batchImg);
       setQuickProductId(String(localBatch.productId || 0));
-      setQuickCost(localBatch.costPrice != null ? (localBatch.costPrice / 100).toFixed(2) : "");
+      setQuickCost(costStr);
       setLookupStatus({
         tone: "success",
-        message: `✓ Already in Warehouse ("${localBatch.title}") — highlighted below`,
+        message: `✓ Already in Warehouse ("${localBatch.title}")`,
         matchedBatchId: localBatch.id,
       });
-      flashHighlightBatch(localBatch.id);
-      window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+
+      if (shouldOpenSheet) {
+        setScanSheet({
+          code,
+          loading: false,
+          mode: "existing",
+          existingBatchId: localBatch.id,
+          productId: localBatch.productId || 0,
+          title: localBatch.title,
+          brand: resolvedBrand,
+          imageUrl: batchImg,
+          currentStock: warehouseUnits(localBatch),
+          sourceLabel: "Already in Warehouse",
+          googleUrl: defaultGoogleUrl,
+          boxes: "0",
+          unitsPerBox: String(Math.max(1, localBatch.unitsPerBox || 1)),
+          looseUnits: "1",
+          expiry: localBatch.expiry || "",
+          costAed: costStr,
+        });
+      } else {
+        setQuery("");
+        setBrandFilter("all");
+        flashHighlightBatch(localBatch.id);
+        window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+      }
       return;
     }
 
@@ -1248,22 +1360,67 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           ? `${localProduct.brand} · ${localProduct.name}`
           : localProduct.name;
       const econCost = economics[localProduct.id]?.costPrice ?? localProduct.costPrice ?? null;
+      const costStr = econCost != null ? (econCost / 100).toFixed(2) : "";
+      const imgUrl = cleanImageUrl(localProduct.image || "");
       setQuickProductId(String(localProduct.id));
       setQuickBrand(localProduct.brand || "");
       setQuickTitle(displayTitle);
-      setQuickImage(cleanImageUrl(localProduct.image || ""));
-      setQuickCost(econCost != null ? (econCost / 100).toFixed(2) : "");
+      setQuickImage(imgUrl);
+      setQuickCost(costStr);
       setLookupStatus({
         tone: "success",
         message: `✓ Matched Store Product: ${displayTitle}`,
       });
-      window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+
+      if (shouldOpenSheet) {
+        setScanSheet({
+          code,
+          loading: false,
+          mode: "existing",
+          existingBatchId: null,
+          productId: localProduct.id,
+          title: displayTitle,
+          brand: localProduct.brand || "",
+          imageUrl: imgUrl,
+          currentStock: Math.max(0, localProduct.stock ?? 0),
+          sourceLabel: "Matched Store Product",
+          googleUrl: defaultGoogleUrl,
+          boxes: "0",
+          unitsPerBox: "1",
+          looseUnits: "1",
+          expiry: "",
+          costAed: costStr,
+        });
+      } else {
+        window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+      }
       return;
     }
 
-    // 3. Query public barcode databases via /api/barcode-lookup (Open Beauty Facts -> UPCitemdb)
+    // 3. Query multi-source K-Beauty lookup via /api/barcode-lookup
     setLookupBusy(true);
     setLookupStatus({ tone: "info", message: "Looking up product..." });
+    if (shouldOpenSheet) {
+      setScanSheet({
+        code,
+        loading: true,
+        mode: "new",
+        existingBatchId: null,
+        productId: 0,
+        title: "",
+        brand: "",
+        imageUrl: "",
+        currentStock: 0,
+        sourceLabel: "Looking up product…",
+        googleUrl: defaultGoogleUrl,
+        boxes: "1",
+        unitsPerBox: "1",
+        looseUnits: "0",
+        expiry: "",
+        costAed: "",
+      });
+    }
+
     try {
       const response = await fetch(`/api/barcode-lookup?code=${encodeURIComponent(code)}`);
       const data = (await response.json()) as {
@@ -1271,7 +1428,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         title?: string;
         brand?: string;
         imageUrl?: string;
+        source?: string;
+        googleUrl?: string;
       };
+      const resolvedGoogleUrl = (data.googleUrl || "").trim() || defaultGoogleUrl;
+
       if (data.found && (data.title || data.brand)) {
         const foundBrand = (data.brand || "").trim();
         const foundTitle = (data.title || "").trim();
@@ -1279,85 +1440,302 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           foundBrand && foundTitle && !foundTitle.toLowerCase().includes(foundBrand.toLowerCase())
             ? `${foundBrand} · ${foundTitle}`
             : foundTitle || foundBrand;
-        setQuickBrand(foundBrand);
-        setQuickTitle(combinedTitle);
-        setQuickImage((data.imageUrl || "").trim());
+        let matchedProductId = 0;
+        let matchedImage = (data.imageUrl || "").trim();
+        let matchedCostStr = "";
 
         const catalogByTitle = list.find(
           (product) =>
             Boolean(foundTitle) &&
-            product.name.trim().toLowerCase() === foundTitle.toLowerCase(),
+            (product.name.trim().toLowerCase() === foundTitle.toLowerCase() ||
+              foundTitle.toLowerCase().includes(product.name.trim().toLowerCase())),
         );
         if (catalogByTitle) {
-          setQuickProductId(String(catalogByTitle.id));
+          matchedProductId = catalogByTitle.id;
           const econCost = economics[catalogByTitle.id]?.costPrice ?? catalogByTitle.costPrice ?? null;
-          if (econCost != null) setQuickCost((econCost / 100).toFixed(2));
-          if (!data.imageUrl && catalogByTitle.image) setQuickImage(catalogByTitle.image);
+          if (econCost != null) matchedCostStr = (econCost / 100).toFixed(2);
+          if (!matchedImage && catalogByTitle.image) matchedImage = cleanImageUrl(catalogByTitle.image);
         }
+
+        setQuickBrand(foundBrand);
+        setQuickTitle(combinedTitle);
+        setQuickImage(matchedImage);
+        if (matchedProductId) setQuickProductId(String(matchedProductId));
+        if (matchedCostStr) setQuickCost(matchedCostStr);
+
+        const existingForCatalog = matchedProductId
+          ? batchesRef.current.find((item) => item.productId === matchedProductId)
+          : undefined;
 
         setLookupStatus({
           tone: "success",
-          message: `✓ Auto-filled${foundBrand ? ` (${foundBrand})` : ""}: ${combinedTitle}`,
+          message: `✓ Auto-filled${data.source ? ` via ${data.source}` : ""}${foundBrand ? ` (${foundBrand})` : ""}: ${combinedTitle}`,
+          googleUrl: resolvedGoogleUrl,
         });
-        window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+
+        if (shouldOpenSheet) {
+          if (existingForCatalog) {
+            setScanSheet({
+              code,
+              loading: false,
+              mode: "existing",
+              existingBatchId: existingForCatalog.id,
+              productId: existingForCatalog.productId || matchedProductId,
+              title: existingForCatalog.title || combinedTitle,
+              brand: foundBrand || brandOf(existingForCatalog),
+              imageUrl: cleanImageUrl(existingForCatalog.image) || matchedImage,
+              currentStock: warehouseUnits(existingForCatalog),
+              sourceLabel: "Already in Warehouse",
+              googleUrl: resolvedGoogleUrl,
+              boxes: "0",
+              unitsPerBox: String(Math.max(1, existingForCatalog.unitsPerBox || 1)),
+              looseUnits: "1",
+              expiry: existingForCatalog.expiry || "",
+              costAed: existingForCatalog.costPrice != null ? (existingForCatalog.costPrice / 100).toFixed(2) : matchedCostStr,
+            });
+          } else {
+            setScanSheet({
+              code,
+              loading: false,
+              mode: catalogByTitle ? "existing" : "new",
+              existingBatchId: null,
+              productId: matchedProductId,
+              title: foundTitle || combinedTitle,
+              brand: foundBrand || catalogByTitle?.brand || "",
+              imageUrl: matchedImage,
+              currentStock: catalogByTitle ? Math.max(0, catalogByTitle.stock ?? 0) : 0,
+              sourceLabel: catalogByTitle
+                ? "Matched Store Product"
+                : `Auto-filled${data.source ? ` · ${data.source}` : ""}`,
+              googleUrl: resolvedGoogleUrl,
+              boxes: catalogByTitle ? "0" : "1",
+              unitsPerBox: "1",
+              looseUnits: catalogByTitle ? "1" : "0",
+              expiry: "",
+              costAed: matchedCostStr,
+            });
+          }
+        } else {
+          window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+        }
       } else {
         setLookupStatus({
           tone: "warn",
           message: `Barcode ${code} not found in public databases.`,
-          googleQuery: `${code} cosmetics skincare`,
+          googleUrl: resolvedGoogleUrl,
         });
-        window.requestAnimationFrame(() => quickTitleRef.current?.focus());
+        if (shouldOpenSheet) {
+          setScanSheet({
+            code,
+            loading: false,
+            mode: "new",
+            existingBatchId: null,
+            productId: 0,
+            title: "",
+            brand: "",
+            imageUrl: "",
+            currentStock: 0,
+            sourceLabel: "New Barcode — Enter Details",
+            googleUrl: resolvedGoogleUrl,
+            boxes: "1",
+            unitsPerBox: "1",
+            looseUnits: "0",
+            expiry: "",
+            costAed: "",
+          });
+        } else {
+          window.requestAnimationFrame(() => quickTitleRef.current?.focus());
+        }
       }
     } catch {
       setLookupStatus({
         tone: "warn",
         message: `Could not reach barcode lookup service for ${code}.`,
-        googleQuery: `${code} cosmetics skincare`,
+        googleUrl: defaultGoogleUrl,
       });
-      window.requestAnimationFrame(() => quickTitleRef.current?.focus());
+      if (shouldOpenSheet) {
+        setScanSheet({
+          code,
+          loading: false,
+          mode: "new",
+          existingBatchId: null,
+          productId: 0,
+          title: "",
+          brand: "",
+          imageUrl: "",
+          currentStock: 0,
+          sourceLabel: "New Barcode — Enter Details",
+          googleUrl: defaultGoogleUrl,
+          boxes: "1",
+          unitsPerBox: "1",
+          looseUnits: "0",
+          expiry: "",
+          costAed: "",
+        });
+      } else {
+        window.requestAnimationFrame(() => quickTitleRef.current?.focus());
+      }
     } finally {
       setLookupBusy(false);
     }
   }, [brandOf, economics, list, productById]);
 
-  function openCameraScanner() {
+  function openCameraScanner(startLive = false) {
     setHoverPreview(null);
     setScannerError("");
-    setScannerStatus("Starting rear camera…");
+    setLiveVideoEnabled(startLive);
+    setScannerStatus(startLive ? "Starting 1080p continuous-autofocus camera…" : "");
     setScannerManualCode(quickBarcode);
     setScannerOpen(true);
   }
 
   function closeCameraScanner() {
     stopCameraStream();
+    setLiveVideoEnabled(false);
     setScannerOpen(false);
   }
 
   async function handleScanPhotoFile(file: File) {
-    const DetectorCtor = getBarcodeDetectorCtor();
-    if (!DetectorCtor) {
-      setScannerError("Photo barcode decoding requires a browser with BarcodeDetector support (e.g. Chrome on Android/Desktop). Type or paste the barcode below instead.");
+    setHoverPreview(null);
+    setPhotoDecoding(true);
+    setScannerError("");
+    try {
+      const { code, unsupported } = await decodeBarcodeFromPhoto(file);
+      if (code) {
+        closeCameraScanner();
+        void resolveBarcodeLookup(code, { openSheet: true, origin: "photo" });
+        return;
+      }
+      setLiveVideoEnabled(false);
+      setScannerManualCode(quickBarcode);
+      setScannerError(
+        unsupported
+          ? "Photo barcode decoding requires a browser with BarcodeDetector support (e.g. Chrome on Android/Desktop). Type or scan the barcode digits below, or try Live Video."
+          : "Could not read a clear barcode from that photo. Hold the camera steady ~12–18 cm from the barcode in bright light and tap Take Photo / Scan again, or enter digits below.",
+      );
+      setScannerOpen(true);
+    } catch {
+      setLiveVideoEnabled(false);
+      setScannerError("Could not decode barcode from image. Retake photo in clear light or enter digits below.");
+      setScannerOpen(true);
+    } finally {
+      setPhotoDecoding(false);
+    }
+  }
+
+  function handleSaveScanSheet(scanNext: boolean) {
+    if (!scanSheet || scanSheet.loading || scanSheetSaving) return;
+
+    const code = cleanBarcode(scanSheet.code);
+    const boxes = Math.max(0, Math.round(Number(scanSheet.boxes) || 0));
+    const unitsPerBox = Math.max(1, Math.round(Number(scanSheet.unitsPerBox) || 1));
+    const looseUnits = Math.max(0, Math.round(Number(scanSheet.looseUnits) || 0));
+    const addedUnits = boxes * unitsPerBox + looseUnits;
+    const rawCost = scanSheet.costAed.trim();
+    const parsedCost = rawCost === "" ? null : Math.max(0, Math.round(Number(rawCost) * 100));
+    const validCost = parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : null;
+
+    const existing =
+      (scanSheet.existingBatchId
+        ? batchesRef.current.find((item) => item.id === scanSheet.existingBatchId)
+        : undefined) ??
+      batchesRef.current.find(
+        (item) => Boolean(code) && normalizeCode(item.barcode) === normalizeCode(code),
+      );
+
+    // Trigger next scan synchronously inside the user gesture so mobile browsers open native camera immediately
+    if (scanNext) {
+      if (lastScanOriginRef.current === "video") {
+        setScanSheet(null);
+        openCameraScanner(true);
+      } else {
+        setScanSheet(null);
+        scanNextPhotoInputRef.current?.click();
+      }
+    } else {
+      setScanSheet(null);
+    }
+
+    setScanSheetSaving(true);
+    window.clearTimeout(pullTimerRef.current);
+
+    if (existing) {
+      const finalImg = cleanImageUrl(existing.image) || cleanImageUrl(scanSheet.imageUrl);
+      const updatedBatch: WarehouseBatchRow = {
+        ...existing,
+        hidden: false,
+        barcode: cleanBarcode(existing.barcode) || code,
+        image: finalImg,
+        boxes: existing.boxes + boxes,
+        unitsPerBox,
+        looseUnits: existing.looseUnits + looseUnits,
+        expiry: scanSheet.expiry || existing.expiry,
+        costPrice: validCost !== null ? validCost : existing.costPrice,
+      };
+      inFlightRef.current[existing.id] = (inFlightRef.current[existing.id] ?? 0) + 1;
+      const next = batchesRef.current.map((item) => (item.id === existing.id ? updatedBatch : item));
+      batchesRef.current = next;
+      setBatches(next);
+      setPullFeedback(`✓ Updated "${updatedBatch.title}" (+${addedUnits} units)`);
+      pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
+      if (!scanNext) flashHighlightBatch(existing.id);
+
+      void saveWarehouseBatch(batchToFormData(updatedBatch, finalImg))
+        .then(() => router.refresh())
+        .finally(() => {
+          window.setTimeout(() => {
+            const rem = (inFlightRef.current[existing.id] ?? 1) - 1;
+            if (rem <= 0) delete inFlightRef.current[existing.id];
+            else inFlightRef.current[existing.id] = rem;
+          }, 0);
+          setScanSheetSaving(false);
+        });
       return;
     }
-    try {
-      const bitmap = await createImageBitmap(file);
-      let detector: BrowserBarcodeDetector;
-      try {
-        detector = new DetectorCtor({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] });
-      } catch {
-        detector = new DetectorCtor();
-      }
-      const results = await detector.detect(bitmap);
-      const detected = results.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
-      if (detected) {
-        closeCameraScanner();
-        void resolveBarcodeLookup(detected);
-      } else {
-        setScannerError("No barcode detected in that photo. Try holding the barcode closer in good lighting or enter digits below.");
-      }
-    } catch {
-      setScannerError("Could not decode barcode from image. Please enter the barcode digits below.");
-    }
+
+    const linkedProduct = scanSheet.productId ? productById.get(scanSheet.productId) : undefined;
+    const rawTitle = scanSheet.title.trim();
+    const rawBrand = scanSheet.brand.trim();
+    const finalTitle =
+      rawBrand && rawTitle && !rawTitle.toLowerCase().includes(rawBrand.toLowerCase())
+        ? `${rawBrand} · ${rawTitle}`
+        : rawTitle || rawBrand || linkedProduct?.name || `Item ${code}`;
+    const finalImage = cleanImageUrl(scanSheet.imageUrl) || cleanImageUrl(linkedProduct?.image || "");
+    const fallbackCost = linkedProduct ? (economics[linkedProduct.id]?.costPrice ?? linkedProduct.costPrice ?? null) : null;
+    const newId = createClientBatchId();
+
+    const createdBatch: WarehouseBatchRow = {
+      id: newId,
+      productId: scanSheet.productId || 0,
+      barcode: code || newId,
+      title: finalTitle,
+      image: finalImage,
+      boxes,
+      unitsPerBox,
+      looseUnits,
+      expiry: scanSheet.expiry,
+      costPrice: validCost !== null ? validCost : fallbackCost,
+      hidden: false,
+    };
+
+    inFlightRef.current[newId] = (inFlightRef.current[newId] ?? 0) + 1;
+    const next = [createdBatch, ...batchesRef.current];
+    batchesRef.current = next;
+    setBatches(next);
+    setPullFeedback(`✓ Added "${finalTitle}" (${warehouseUnits(createdBatch)} units)`);
+    pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
+    if (!scanNext) flashHighlightBatch(newId);
+
+    void saveWarehouseBatch(batchToFormData(createdBatch, finalImage))
+      .then(() => router.refresh())
+      .finally(() => {
+        window.setTimeout(() => {
+          const rem = (inFlightRef.current[newId] ?? 1) - 1;
+          if (rem <= 0) delete inFlightRef.current[newId];
+          else inFlightRef.current[newId] = rem;
+        }, 0);
+        setScanSheetSaving(false);
+      });
   }
 
   async function handleQuickAddSubmit(event: FormEvent<HTMLFormElement>) {
@@ -1475,34 +1853,59 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       return;
     }
 
-    let cancelled = false;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         stopCameraStream();
+        setLiveVideoEnabled(false);
         setScannerOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
+
+    if (!liveVideoEnabled) {
+      stopCameraStream();
+      return () => {
+        window.removeEventListener("keydown", onKeyDown);
+      };
+    }
+
+    let cancelled = false;
 
     void (async () => {
       const DetectorCtor = getBarcodeDetectorCtor();
       if (!navigator.mediaDevices?.getUserMedia) {
         if (!cancelled) {
           setScannerStatus("");
-          setScannerError("Camera access is unavailable in this browser/context (HTTPS required). Enter or scan the barcode manually below.");
+          setScannerError("Live video camera access requires HTTPS. Use Take Photo / Scan above or enter barcode digits below.");
         }
         return;
       }
 
       try {
+        const videoConstraints: MediaTrackConstraints & Record<string, unknown> = {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          focusMode: "continuous",
+        };
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: videoConstraints,
           audio: false,
         });
         if (cancelled) {
           for (const track of stream.getTracks()) track.stop();
           return;
         }
+
+        const [videoTrack] = stream.getVideoTracks();
+        if (videoTrack?.applyConstraints) {
+          void videoTrack
+            .applyConstraints({
+              advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet],
+            })
+            .catch(() => { /* Continuous focus constraint is optional on desktop webcams */ });
+        }
+
         mediaStreamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -1511,18 +1914,12 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
         if (!DetectorCtor) {
           setScannerStatus("");
-          setScannerError("Live BarcodeDetector API is not supported on this browser (use Chrome on Android/Desktop for live auto-scan, or type the barcode below).");
+          setScannerError("Live BarcodeDetector API is not supported on this browser — use Take Photo / Scan on Chrome Android or type the barcode below.");
           return;
         }
 
-        let detector: BrowserBarcodeDetector;
-        try {
-          detector = new DetectorCtor({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] });
-        } catch {
-          detector = new DetectorCtor();
-        }
-
-        setScannerStatus("Point camera at EAN-13 / UPC barcode…");
+        const detector = createBarcodeDetector(DetectorCtor);
+        setScannerStatus("Live 1080p autofocus active — hold barcode steady in frame…");
         let busyFrame = false;
         scanIntervalRef.current = window.setInterval(() => {
           const videoEl = videoRef.current;
@@ -1535,19 +1932,20 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               const hit = codes.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
               if (hit) {
                 stopCameraStream();
+                setLiveVideoEnabled(false);
                 setScannerOpen(false);
-                void resolveBarcodeLookup(hit);
+                void resolveBarcodeLookup(hit, { openSheet: true, origin: "video" });
               }
             })
             .catch(() => { /* ignore transient frame decode error */ })
             .finally(() => {
               busyFrame = false;
             });
-        }, 220);
+        }, 200);
       } catch {
         if (!cancelled) {
           setScannerStatus("");
-          setScannerError("Camera permission was denied or no camera was found. Enter or scan the barcode manually below.");
+          setScannerError("Camera permission was denied or unavailable. Use Take Photo / Scan above or enter barcode digits below.");
         }
       }
     })();
@@ -1557,7 +1955,18 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       window.removeEventListener("keydown", onKeyDown);
       stopCameraStream();
     };
-  }, [scannerOpen, resolveBarcodeLookup, stopCameraStream]);
+  }, [scannerOpen, liveVideoEnabled, resolveBarcodeLookup, stopCameraStream]);
+
+  useEffect(() => {
+    if (!scanSheet) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !scanSheetSaving) {
+        setScanSheet(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [scanSheet, scanSheetSaving]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -1907,7 +2316,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           </div>
 
           <form onSubmit={(event) => void handleQuickAddSubmit(event)} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex lg:flex-nowrap lg:items-end lg:gap-1.5 xl:gap-2">
-            <div className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-40">
+            <div className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-44">
               <span className={quickLabel}>BARCODE / SKU</span>
               <div className="flex items-center gap-1">
                 <input
@@ -1919,21 +2328,39 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     if (event.key === "Enter") {
                       event.preventDefault();
                       const cleaned = cleanBarcode(event.currentTarget.value);
-                      if (cleaned) void resolveBarcodeLookup(cleaned);
+                      if (cleaned) void resolveBarcodeLookup(cleaned, { openSheet: true, origin: "manual" });
                     }
                   }}
                   placeholder="Scan barcode"
                   aria-label="Scan barcode"
                   className={`${input} min-w-0 flex-1 py-2 lg:py-1.5`}
                 />
-                <button
-                  type="button"
-                  onClick={openCameraScanner}
-                  aria-label="Scan barcode with camera"
-                  title="Scan barcode with mobile/device camera"
-                  className="inline-flex h-[34px] w-9 shrink-0 items-center justify-center rounded-lg border border-[#9a5d52] bg-[#fdf0eb] text-sm text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white lg:h-[30px] lg:w-8"
+                <label
+                  title="Take Photo / Scan barcode (high-res rear camera)"
+                  aria-label="Take Photo / Scan barcode"
+                  className="inline-flex h-[34px] w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#9a5d52] bg-[#fdf0eb] text-sm text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white lg:h-[30px] lg:w-8"
                 >
                   📷
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    hidden
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void handleScanPhotoFile(file);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => openCameraScanner(true)}
+                  aria-label="Open live video scanner"
+                  title="Live 1080p Camera Video / Manual Scanner"
+                  className="inline-flex h-[34px] w-8 shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-xs text-[#6b5a56] transition hover:border-[#9a5d52] hover:text-[#2e1520] lg:h-[30px] lg:w-7"
+                >
+                  🎥
                 </button>
               </div>
             </div>
@@ -2096,9 +2523,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   Jump to row ↓
                 </button>
               )}
-              {lookupStatus?.googleQuery && (
+              {lookupStatus?.googleUrl && (
                 <a
-                  href={`https://www.google.com/search?q=${encodeURIComponent(lookupStatus.googleQuery)}`}
+                  href={lookupStatus.googleUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 rounded-full border border-[#9a5d52] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
@@ -2659,7 +3086,396 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         </div>
       )}
 
-      {/* Live Mobile Camera Barcode Scanner Modal */}
+      {/* Hidden Native Camera Input for 1-Tap "Save & Scan Next 📷" Continuation */}
+      <input
+        ref={scanNextPhotoInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void handleScanPhotoFile(file);
+          event.target.value = "";
+        }}
+      />
+
+      {/* Floating Quick-Scan Button (Bottom-Right — Zero Scrolling Back to Top) */}
+      {barcodeQuickScan && (
+        <div className="fixed bottom-20 right-4 z-40 flex items-center overflow-hidden rounded-full border border-[#9a5d52]/40 bg-[#2e1520] text-white shadow-xl ring-2 ring-white/85 lg:bottom-6">
+          <label
+            title="Take Photo / Scan barcode immediately"
+            className="inline-flex cursor-pointer items-center gap-2 px-4 py-2.5 text-xs font-semibold tracking-wide transition hover:bg-[#432030] active:scale-[0.99]"
+          >
+            {photoDecoding ? (
+              <>
+                <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />
+                <span>Decoding…</span>
+              </>
+            ) : (
+              <span>📷 Scan</span>
+            )}
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              disabled={photoDecoding}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleScanPhotoFile(file);
+                event.target.value = "";
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => openCameraScanner(false)}
+            aria-label="Open scanner options and live camera"
+            title="Live 1080p Camera / Manual Barcode Entry"
+            className="border-s border-white/20 px-3 py-2.5 text-xs text-white/90 transition hover:bg-[#432030]"
+          >
+            🎥
+          </button>
+        </div>
+      )}
+
+      {/* Instant In-Place Scan Result Sheet */}
+      {scanSheet && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#2e1520]/65 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={() => { if (!scanSheetSaving) setScanSheet(null); }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="instant-scan-sheet-title"
+            className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-[#dfc1b5] bg-white p-4 shadow-2xl sm:w-[95vw] sm:rounded-2xl sm:p-5"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] pb-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                      scanSheet.loading
+                        ? "bg-[#f7f1ee] text-[#9a5d52]"
+                        : scanSheet.mode === "existing"
+                          ? "border border-[#a9d5b7] bg-[#e9f6ee] text-[#1d5634]"
+                          : "border border-[#dfc1b5] bg-[#fdf0eb] text-[#9a5d52]"
+                    }`}
+                  >
+                    {scanSheet.sourceLabel}
+                  </span>
+                  <span className="rounded bg-[#f7f1ee] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#4a2535]">
+                    {scanSheet.code}
+                  </span>
+                </div>
+                <h2 id="instant-scan-sheet-title" className="mt-1 font-serif text-xl italic text-[#9a5d52]">
+                  {scanSheet.loading
+                    ? "Looking Up Scanned Barcode…"
+                    : scanSheet.mode === "existing"
+                      ? "Quick Stock Update"
+                      : "Add New Scanned Product"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={scanSheetSaving}
+                onClick={() => setScanSheet(null)}
+                aria-label="Close scan result sheet"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#dfc1b5] text-lg leading-none text-[#2e1520] hover:border-[#9a5d52]"
+              >
+                ×
+              </button>
+            </div>
+
+            {scanSheet.loading ? (
+              <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+                <span className="inline-block h-7 w-7 animate-spin rounded-full border-3 border-[#dfc1b5] border-t-[#9a5d52]" aria-hidden="true" />
+                <p className="text-xs font-medium text-[#6b5a56]">
+                  Querying Open Beauty Facts, Open Products Facts, UPCitemdb &amp; K-Beauty web search…
+                </p>
+              </div>
+            ) : scanSheet.mode === "existing" ? (
+              <div className="mt-3.5 space-y-3.5">
+                {/* Existing Product Card Summary */}
+                <div className="flex items-center gap-3 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3">
+                  {scanSheet.imageUrl ? (
+                    <img
+                      src={scanSheet.imageUrl}
+                      alt={scanSheet.title}
+                      className="h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
+                    />
+                  ) : (
+                    <span className="flex h-16 w-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
+                      IMG
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    {scanSheet.brand && (
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#9a5d52]">
+                        {scanSheet.brand}
+                      </span>
+                    )}
+                    <p className="line-clamp-2 text-sm font-semibold text-[#2e1520]">{scanSheet.title}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-[#2e1520] px-2.5 py-0.5 tabular-nums text-[11px] font-semibold text-white">
+                        Current Stock: {scanSheet.currentStock.toLocaleString("en-US")} units
+                      </span>
+                      <span className="tabular-nums text-[11px] font-semibold text-[#1d5634]">
+                        +{Math.max(0, Math.round(Number(scanSheet.boxes) || 0)) * Math.max(1, Math.round(Number(scanSheet.unitsPerBox) || 1)) + Math.max(0, Math.round(Number(scanSheet.looseUnits) || 0))} →{" "}
+                        {(
+                          scanSheet.currentStock +
+                          Math.max(0, Math.round(Number(scanSheet.boxes) || 0)) * Math.max(1, Math.round(Number(scanSheet.unitsPerBox) || 1)) +
+                          Math.max(0, Math.round(Number(scanSheet.looseUnits) || 0))
+                        ).toLocaleString("en-US")} total
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Quick +1 Box / +1 Unit Tap Buttons */}
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setScanSheet((prev) =>
+                        prev ? { ...prev, boxes: String(Math.max(0, Math.round(Number(prev.boxes) || 0)) + 1) } : prev,
+                      )
+                    }
+                    className="rounded-xl border border-[#9a5d52] bg-[#fdf0eb] py-2.5 text-xs font-semibold text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white active:scale-[0.98]"
+                  >
+                    +1 Box
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setScanSheet((prev) =>
+                        prev ? { ...prev, looseUnits: String(Math.max(0, Math.round(Number(prev.looseUnits) || 0)) + 1) } : prev,
+                      )
+                    }
+                    className="rounded-xl border border-[#9a5d52] bg-[#fdf0eb] py-2.5 text-xs font-semibold text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white active:scale-[0.98]"
+                  >
+                    +1 Unit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setScanSheet((prev) => (prev ? { ...prev, boxes: "0", looseUnits: "0" } : prev))
+                    }
+                    className="rounded-xl border border-[#dfc1b5] bg-white py-2.5 text-xs font-medium text-[#6b5a56] transition hover:border-[#9a5d52] hover:text-[#2e1520]"
+                  >
+                    Reset Qty
+                  </button>
+                </div>
+
+                {/* Custom Quantity, Expiry & Cost Inputs */}
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className={quickLabel}>ADD BOXES</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={scanSheet.boxes}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, boxes: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className={quickLabel}>UNITS / BOX</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={scanSheet.unitsPerBox}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, unitsPerBox: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className={quickLabel}>ADD LOOSE</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={scanSheet.looseUnits}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, looseUnits: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                  <label className="col-span-2 flex flex-col gap-1">
+                    <span className={quickLabel}>EXPIRY DATE</span>
+                    <input
+                      type="date"
+                      value={scanSheet.expiry}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, expiry: event.target.value } : prev))}
+                      className={`${input} h-10 text-xs`}
+                    />
+                  </label>
+                  <label className="col-span-1 flex flex-col gap-1">
+                    <span className={quickLabel}>COST AED</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="Cost AED"
+                      value={scanSheet.costAed}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, costAed: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                </div>
+
+                {/* Primary Save & Scan Next CTA */}
+                <div className="flex flex-col gap-2 border-t border-[#f1e4df] pt-3 sm:flex-row-reverse">
+                  <button
+                    type="button"
+                    disabled={scanSheetSaving}
+                    onClick={() => handleSaveScanSheet(true)}
+                    className="flex-1 rounded-full bg-[#2e1520] px-5 py-3 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    Save &amp; Scan Next 📷
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scanSheetSaving}
+                    onClick={() => handleSaveScanSheet(false)}
+                    className="rounded-full border border-[#9a5d52] bg-white px-4 py-2.5 text-xs font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
+                  >
+                    Save &amp; Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3.5 space-y-3.5">
+                {/* New Barcode Auto-Fetched Preview + Search Google Fallback */}
+                <div className="flex items-start gap-3 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3">
+                  {scanSheet.imageUrl ? (
+                    <img
+                      src={scanSheet.imageUrl}
+                      alt={scanSheet.title || "Scanned product"}
+                      className="h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
+                    />
+                  ) : (
+                    <span className="flex h-16 w-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
+                      NEW
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <label className="block">
+                      <span className={quickLabel}>PRODUCT TITLE</span>
+                      <input
+                        value={scanSheet.title}
+                        onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, title: event.target.value } : prev))}
+                        placeholder="Enter or edit product title…"
+                        className={`${input} mt-0.5 w-full py-2 text-xs font-semibold`}
+                      />
+                    </label>
+                    <div className="flex flex-wrap items-end gap-2">
+                      <label className="min-w-[120px] flex-1">
+                        <span className={quickLabel}>BRAND</span>
+                        <input
+                          value={scanSheet.brand}
+                          onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, brand: event.target.value } : prev))}
+                          placeholder="e.g. ANUA, MEDICUBE"
+                          className={`${input} mt-0.5 w-full py-1.5 text-xs`}
+                        />
+                      </label>
+                      <a
+                        href={scanSheet.googleUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-full border border-[#9a5d52] bg-white px-3 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                      >
+                        Search Google ↗
+                      </a>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Quick Batch Inputs for New Item */}
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className={quickLabel}>BOXES</span>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Boxes"
+                      value={scanSheet.boxes}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, boxes: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className={quickLabel}>UNITS / BOX</span>
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="Units/Box"
+                      value={scanSheet.unitsPerBox}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, unitsPerBox: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className={quickLabel}>LOOSE</span>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Loose"
+                      value={scanSheet.looseUnits}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, looseUnits: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                  <label className="col-span-2 flex flex-col gap-1">
+                    <span className={quickLabel}>EXPIRY DATE</span>
+                    <input
+                      type="date"
+                      value={scanSheet.expiry}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, expiry: event.target.value } : prev))}
+                      className={`${input} h-10 text-xs`}
+                    />
+                  </label>
+                  <label className="col-span-1 flex flex-col gap-1">
+                    <span className={quickLabel}>COST AED</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="Cost AED"
+                      value={scanSheet.costAed}
+                      onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, costAed: event.target.value } : prev))}
+                      className={`${input} h-10 text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                </div>
+
+                {/* Primary Add to Warehouse & Scan Next CTA */}
+                <div className="flex flex-col gap-2 border-t border-[#f1e4df] pt-3 sm:flex-row-reverse">
+                  <button
+                    type="button"
+                    disabled={scanSheetSaving}
+                    onClick={() => handleSaveScanSheet(true)}
+                    className="flex-1 rounded-full bg-[#2e1520] px-5 py-3 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    Add to Warehouse &amp; Scan Next 📷
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scanSheetSaving}
+                    onClick={() => handleSaveScanSheet(false)}
+                    className="rounded-full border border-[#9a5d52] bg-white px-4 py-2.5 text-xs font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
+                  >
+                    Add &amp; Done
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Scanner Modal: Primary Native Camera Photo Capture + Secondary 1080p Continuous-Focus Live Video */}
       {scannerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/65 p-3 backdrop-blur-xs sm:p-4"
@@ -2675,10 +3491,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
             <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] pb-3">
               <div>
                 <h2 id="camera-barcode-scanner-title" className="font-serif text-2xl italic text-[#9a5d52]">
-                  Camera Barcode Scanner
+                  Barcode Scanner
                 </h2>
                 <p className="mt-0.5 text-xs text-[#6b5a56]">
-                  Point at any EAN-13 / UPC product barcode to auto-fill Title, Brand &amp; Image.
+                  Use native high-res camera capture for crisp autofocus on curved bottles, or switch to live 1080p video.
                 </p>
               </div>
               <button
@@ -2691,27 +3507,80 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               </button>
             </div>
 
-            <div className="mt-3 space-y-3">
-              <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-[#2e1520] bg-black">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="h-full w-full object-cover"
+            <div className="mt-3.5 space-y-3">
+              {/* Primary Fast Action: Native High-Res Camera Photo Capture */}
+              <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#2e1520] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:opacity-90">
+                {photoDecoding ? (
+                  <>
+                    <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />
+                    <span>Decoding High-Res Photo…</span>
+                  </>
+                ) : (
+                  <span>📷 Take Photo / Scan (Primary Fast Autofocus)</span>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  hidden
+                  disabled={photoDecoding}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void handleScanPhotoFile(file);
+                    event.target.value = "";
+                  }}
                 />
-                <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-                  <div className="h-28 w-full max-w-[240px] rounded-xl border-2 border-white/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]">
-                    <div className="mt-13 h-0.5 w-full bg-[#e65c4f]/90" />
-                  </div>
-                </div>
-              </div>
+              </label>
 
-              {scannerStatus && (
-                <p role="status" className="text-center text-xs font-medium text-[#1d5634]">
-                  {scannerStatus}
-                </p>
-              )}
+              {/* Secondary Option: Live 1920x1080 Continuous-Focus Video */}
+              <div className="rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#4a2535]">
+                    Secondary · Live Camera Video (1080p Continuous Focus)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScannerError("");
+                      if (liveVideoEnabled) {
+                        stopCameraStream();
+                        setLiveVideoEnabled(false);
+                        setScannerStatus("");
+                      } else {
+                        setScannerStatus("Starting 1080p continuous-autofocus camera…");
+                        setLiveVideoEnabled(true);
+                      }
+                    }}
+                    className="rounded-full border border-[#9a5d52] bg-white px-3 py-1 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                  >
+                    {liveVideoEnabled ? "Stop Video" : "Start Live Video"}
+                  </button>
+                </div>
+
+                {liveVideoEnabled && (
+                  <div className="mt-2.5 space-y-2">
+                    <div className="relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-[#2e1520] bg-black">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="h-full w-full object-cover"
+                      />
+                      <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center p-5">
+                        <div className="h-24 w-full max-w-[240px] rounded-xl border-2 border-white/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]">
+                          <div className="mt-11 h-0.5 w-full bg-[#e65c4f]/90" />
+                        </div>
+                      </div>
+                    </div>
+                    {scannerStatus && (
+                      <p role="status" className="text-center text-xs font-medium text-[#1d5634]">
+                        {scannerStatus}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {scannerError && (
                 <div role="alert" className="rounded-xl border border-[#e8c987] bg-[#fbf3dd] p-3 text-xs leading-5 text-[#5b4310]">
@@ -2719,30 +3588,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2">
-                <label className={`${btn} flex-1 cursor-pointer py-2 text-center`}>
-                  📷 Scan from Photo / Camera Capture
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    hidden
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file) void handleScanPhotoFile(file);
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
-              </div>
-
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
                   const cleaned = cleanBarcode(scannerManualCode);
                   if (!cleaned) return;
                   closeCameraScanner();
-                  void resolveBarcodeLookup(cleaned);
+                  void resolveBarcodeLookup(cleaned, { openSheet: true, origin: "manual" });
                 }}
                 className="flex gap-2 border-t border-[#f1e4df] pt-3"
               >

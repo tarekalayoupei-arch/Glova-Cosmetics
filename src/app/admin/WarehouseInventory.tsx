@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import type { FocusEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import type { FocusEvent, FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { ProductRow } from "./ProductsManager";
 import type { ProductEconomics } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { warehouseUnits, fefoExpiryTone } from "@/lib/warehouse-utils";
-import { deleteWarehouseBatch, duplicateWarehouseBatch, importSupplierInvoice, quickWarehouseAdd, saveWarehouseBatch } from "./actions";
+import { deleteWarehouseBatch, duplicateWarehouseBatch, importSupplierInvoice, saveWarehouseBatch } from "./actions";
 
 type WarehouseBatchRow = WarehouseBatch & { hidden?: boolean };
 
@@ -721,11 +721,51 @@ function batchToFormData(batch: WarehouseBatchRow, fallbackImage = "") {
 
 type SortMode = "default" | "stock-desc" | "stock-asc" | "expiry-asc";
 type HoverPreview = { src: string; title: string; top: number; left: number };
+type LookupStatus = {
+  tone: "info" | "success" | "warn";
+  message: string;
+  googleQuery?: string;
+  matchedBatchId?: string;
+};
+
+type DetectedBarcode = { rawValue?: string };
+type BrowserBarcodeDetector = {
+  detect: (source: ImageBitmapSource) => Promise<DetectedBarcode[]>;
+};
+type BrowserBarcodeDetectorConstructor = new (options?: { formats?: string[] }) => BrowserBarcodeDetector;
+
+function getBarcodeDetectorCtor(): BrowserBarcodeDetectorConstructor | null {
+  if (typeof window === "undefined") return null;
+  return (window as Window & { BarcodeDetector?: BrowserBarcodeDetectorConstructor }).BarcodeDetector ?? null;
+}
+
+function focusVisibleBatchInput(batchId: string, inputName: string) {
+  const candidates = document.querySelectorAll<HTMLInputElement>(`[data-batch-id="${batchId}"] input[name="${inputName}"]`);
+  for (const el of candidates) {
+    if (el.offsetParent !== null && !el.disabled) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus();
+      el.select();
+      return;
+    }
+  }
+}
+
+function scrollVisibleBatchIntoView(batchId: string) {
+  const candidates = document.querySelectorAll<HTMLElement>(`[data-batch-id="${batchId}"]`);
+  for (const el of candidates) {
+    if (el.offsetParent !== null) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+  }
+}
 
 export default function WarehouseInventory({ list, initialBatches, economics, fefoAlerts = true, barcodeQuickScan = true, lowStockAlert = true }: { list: ProductRow[]; initialBatches: WarehouseBatch[]; economics: Record<string, ProductEconomics>; fefoAlerts?: boolean; barcodeQuickScan?: boolean; lowStockAlert?: boolean }) {
   const router = useRouter();
   const [batches, setBatches] = useState<WarehouseBatchRow[]>(() => initialBatches.map((batch) => normalizeBatch(batch)));
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [highlightedBatchId, setHighlightedBatchId] = useState<string | null>(null);
   const [sortSnapshot, setSortSnapshot] = useState<Record<string, { units: number; expiryKey: string }> | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
@@ -733,6 +773,28 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const [brandFilter, setBrandFilter] = useState("all");
   const [invoiceText, setInvoiceText] = useState("");
   const [importResult, setImportResult] = useState("");
+
+  // Quick Barcode / Manual Add Row controlled state + auto-lookup
+  const [quickBarcode, setQuickBarcode] = useState("");
+  const [quickTitle, setQuickTitle] = useState("");
+  const [quickBrand, setQuickBrand] = useState("");
+  const [quickImage, setQuickImage] = useState("");
+  const [quickProductId, setQuickProductId] = useState("0");
+  const [quickBoxes, setQuickBoxes] = useState("");
+  const [quickUnitsPerBox, setQuickUnitsPerBox] = useState("");
+  const [quickLoose, setQuickLoose] = useState("");
+  const [quickExpiry, setQuickExpiry] = useState("");
+  const [quickCost, setQuickCost] = useState("");
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupStatus, setLookupStatus] = useState<LookupStatus | null>(null);
+
+  // Camera Barcode Scanner modal state
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerStatus, setScannerStatus] = useState("");
+  const [scannerError, setScannerError] = useState("");
+  const [scannerManualCode, setScannerManualCode] = useState("");
+
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [pickerSelected, setPickerSelected] = useState<Set<number>>(() => new Set());
@@ -752,8 +814,14 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const timersRef = useRef<Record<string, number>>({});
   const inFlightRef = useRef<Record<string, number>>({});
   const pullTimerRef = useRef<number | undefined>(undefined);
+  const highlightTimerRef = useRef<number | undefined>(undefined);
   const pickerSearchRef = useRef<HTMLInputElement | null>(null);
   const exportSearchRef = useRef<HTMLInputElement | null>(null);
+  const quickTitleRef = useRef<HTMLInputElement | null>(null);
+  const quickBoxesRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const scanIntervalRef = useRef<number | undefined>(undefined);
 
   const productById = useMemo(() => new Map<number, ProductRow>(list.map((product) => [product.id, product])), [list]);
   const brands = useMemo(() => [...new Set(list.map((product) => product.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [list]);
@@ -881,7 +949,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       }
     }
     persistBatch(id);
-    const nextRowId = (event.relatedTarget as HTMLElement | null)?.closest("tr")?.dataset.batchId ?? null;
+    const nextRowId = (event.relatedTarget as HTMLElement | null)?.closest("[data-batch-id]")?.getAttribute("data-batch-id") ?? null;
     if (nextRowId !== id) {
       focusedIdRef.current = nextRowId;
       setFocusedId(nextRowId);
@@ -1097,11 +1165,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     });
 
     window.requestAnimationFrame(() => {
-      const boxesInput = document.querySelector<HTMLInputElement>(`tr[data-batch-id="${cloneId}"] input[name="boxes"]`);
-      if (boxesInput) {
-        boxesInput.focus();
-        boxesInput.select();
-      }
+      focusVisibleBatchInput(cloneId, "boxes");
     });
   }
 
@@ -1121,11 +1185,379 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     void deleteWarehouseBatch(fd).then(() => router.refresh());
   }
 
+  const stopCameraStream = useCallback(() => {
+    if (scanIntervalRef.current !== undefined) {
+      window.clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = undefined;
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
+  function flashHighlightBatch(batchId: string) {
+    setHighlightedBatchId(batchId);
+    window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => setHighlightedBatchId(null), 4500);
+    window.requestAnimationFrame(() => scrollVisibleBatchIntoView(batchId));
+  }
+
+  const resolveBarcodeLookup = useCallback(async (rawInput: string) => {
+    const code = cleanBarcode(rawInput);
+    if (!code) return;
+    setQuickBarcode(code);
+
+    const codeNorm = normalizeCode(code);
+
+    // 1. Check local Warehouse Inventory batches first
+    const localBatch = batchesRef.current.find(
+      (batch) => Boolean(codeNorm) && normalizeCode(batch.barcode) === codeNorm,
+    );
+    if (localBatch) {
+      setQuery("");
+      setBrandFilter("all");
+      const batchImg = cleanImageUrl(localBatch.image) || productById.get(localBatch.productId)?.image || "";
+      setQuickTitle(localBatch.title);
+      setQuickBrand(brandOf(localBatch));
+      setQuickImage(batchImg);
+      setQuickProductId(String(localBatch.productId || 0));
+      setQuickCost(localBatch.costPrice != null ? (localBatch.costPrice / 100).toFixed(2) : "");
+      setLookupStatus({
+        tone: "success",
+        message: `✓ Already in Warehouse ("${localBatch.title}") — highlighted below`,
+        matchedBatchId: localBatch.id,
+      });
+      flashHighlightBatch(localBatch.id);
+      window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+      return;
+    }
+
+    // 2. Check Store Catalog Products second
+    const localProduct = list.find(
+      (product) => Boolean(codeNorm) && normalizeCode(String(product.id)) === codeNorm,
+    );
+    if (localProduct) {
+      const displayTitle =
+        localProduct.brand && !localProduct.name.toLowerCase().startsWith(localProduct.brand.toLowerCase())
+          ? `${localProduct.brand} · ${localProduct.name}`
+          : localProduct.name;
+      const econCost = economics[localProduct.id]?.costPrice ?? localProduct.costPrice ?? null;
+      setQuickProductId(String(localProduct.id));
+      setQuickBrand(localProduct.brand || "");
+      setQuickTitle(displayTitle);
+      setQuickImage(cleanImageUrl(localProduct.image || ""));
+      setQuickCost(econCost != null ? (econCost / 100).toFixed(2) : "");
+      setLookupStatus({
+        tone: "success",
+        message: `✓ Matched Store Product: ${displayTitle}`,
+      });
+      window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+      return;
+    }
+
+    // 3. Query public barcode databases via /api/barcode-lookup (Open Beauty Facts -> UPCitemdb)
+    setLookupBusy(true);
+    setLookupStatus({ tone: "info", message: "Looking up product..." });
+    try {
+      const response = await fetch(`/api/barcode-lookup?code=${encodeURIComponent(code)}`);
+      const data = (await response.json()) as {
+        found?: boolean;
+        title?: string;
+        brand?: string;
+        imageUrl?: string;
+      };
+      if (data.found && (data.title || data.brand)) {
+        const foundBrand = (data.brand || "").trim();
+        const foundTitle = (data.title || "").trim();
+        const combinedTitle =
+          foundBrand && foundTitle && !foundTitle.toLowerCase().includes(foundBrand.toLowerCase())
+            ? `${foundBrand} · ${foundTitle}`
+            : foundTitle || foundBrand;
+        setQuickBrand(foundBrand);
+        setQuickTitle(combinedTitle);
+        setQuickImage((data.imageUrl || "").trim());
+
+        const catalogByTitle = list.find(
+          (product) =>
+            Boolean(foundTitle) &&
+            product.name.trim().toLowerCase() === foundTitle.toLowerCase(),
+        );
+        if (catalogByTitle) {
+          setQuickProductId(String(catalogByTitle.id));
+          const econCost = economics[catalogByTitle.id]?.costPrice ?? catalogByTitle.costPrice ?? null;
+          if (econCost != null) setQuickCost((econCost / 100).toFixed(2));
+          if (!data.imageUrl && catalogByTitle.image) setQuickImage(catalogByTitle.image);
+        }
+
+        setLookupStatus({
+          tone: "success",
+          message: `✓ Auto-filled${foundBrand ? ` (${foundBrand})` : ""}: ${combinedTitle}`,
+        });
+        window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
+      } else {
+        setLookupStatus({
+          tone: "warn",
+          message: `Barcode ${code} not found in public databases.`,
+          googleQuery: `${code} cosmetics skincare`,
+        });
+        window.requestAnimationFrame(() => quickTitleRef.current?.focus());
+      }
+    } catch {
+      setLookupStatus({
+        tone: "warn",
+        message: `Could not reach barcode lookup service for ${code}.`,
+        googleQuery: `${code} cosmetics skincare`,
+      });
+      window.requestAnimationFrame(() => quickTitleRef.current?.focus());
+    } finally {
+      setLookupBusy(false);
+    }
+  }, [brandOf, economics, list, productById]);
+
+  function openCameraScanner() {
+    setHoverPreview(null);
+    setScannerError("");
+    setScannerStatus("Starting rear camera…");
+    setScannerManualCode(quickBarcode);
+    setScannerOpen(true);
+  }
+
+  function closeCameraScanner() {
+    stopCameraStream();
+    setScannerOpen(false);
+  }
+
+  async function handleScanPhotoFile(file: File) {
+    const DetectorCtor = getBarcodeDetectorCtor();
+    if (!DetectorCtor) {
+      setScannerError("Photo barcode decoding requires a browser with BarcodeDetector support (e.g. Chrome on Android/Desktop). Type or paste the barcode below instead.");
+      return;
+    }
+    try {
+      const bitmap = await createImageBitmap(file);
+      let detector: BrowserBarcodeDetector;
+      try {
+        detector = new DetectorCtor({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] });
+      } catch {
+        detector = new DetectorCtor();
+      }
+      const results = await detector.detect(bitmap);
+      const detected = results.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
+      if (detected) {
+        closeCameraScanner();
+        void resolveBarcodeLookup(detected);
+      } else {
+        setScannerError("No barcode detected in that photo. Try holding the barcode closer in good lighting or enter digits below.");
+      }
+    } catch {
+      setScannerError("Could not decode barcode from image. Please enter the barcode digits below.");
+    }
+  }
+
+  async function handleQuickAddSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (quickSubmitting) return;
+
+    const barcode = cleanBarcode(quickBarcode);
+    const productId = Math.max(0, Math.round(Number(quickProductId) || 0));
+    const linkedProduct = productId ? productById.get(productId) : undefined;
+    const rawTitle = quickTitle.trim();
+    const finalTitle =
+      quickBrand.trim() && rawTitle && !rawTitle.toLowerCase().includes(quickBrand.trim().toLowerCase())
+        ? `${quickBrand.trim()} · ${rawTitle}`
+        : rawTitle || linkedProduct?.name || "New warehouse item";
+
+    const boxes = Math.max(0, Math.round(Number(quickBoxes) || 0));
+    const unitsPerBox = Math.max(1, Math.round(Number(quickUnitsPerBox) || 1));
+    const looseUnits = Math.max(0, Math.round(Number(quickLoose) || 0));
+    const addedUnits = boxes * unitsPerBox + looseUnits;
+    const parsedCost = quickCost.trim() === "" ? null : Math.max(0, Math.round(Number(quickCost) * 100));
+    const fallbackCost = linkedProduct ? (economics[productId]?.costPrice ?? linkedProduct.costPrice ?? null) : null;
+    const finalCost = parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : fallbackCost;
+    const finalImage = cleanImageUrl(quickImage) || cleanImageUrl(linkedProduct?.image || "");
+
+    setQuickSubmitting(true);
+    try {
+      const codeNorm = normalizeCode(barcode);
+      const existing = batchesRef.current.find(
+        (batch) => Boolean(codeNorm) && normalizeCode(batch.barcode) === codeNorm,
+      );
+
+      if (existing) {
+        const updatedBatch: WarehouseBatchRow = {
+          ...existing,
+          hidden: false,
+          title: rawTitle ? finalTitle : existing.title,
+          image: cleanImageUrl(existing.image) || finalImage,
+          looseUnits: existing.looseUnits + addedUnits,
+          expiry: quickExpiry || existing.expiry,
+          costPrice: parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : existing.costPrice,
+        };
+        inFlightRef.current[existing.id] = (inFlightRef.current[existing.id] ?? 0) + 1;
+        const next = batchesRef.current.map((item) => (item.id === existing.id ? updatedBatch : item));
+        batchesRef.current = next;
+        setBatches(next);
+        try {
+          await saveWarehouseBatch(batchToFormData(updatedBatch, finalImage));
+        } finally {
+          window.setTimeout(() => {
+            const rem = (inFlightRef.current[existing.id] ?? 1) - 1;
+            if (rem <= 0) delete inFlightRef.current[existing.id];
+            else inFlightRef.current[existing.id] = rem;
+          }, 0);
+        }
+        flashHighlightBatch(existing.id);
+      } else {
+        const newId = createClientBatchId();
+        const created: WarehouseBatchRow = {
+          id: newId,
+          productId,
+          barcode: barcode || (productId ? String(productId) : newId),
+          title: finalTitle,
+          image: finalImage,
+          boxes,
+          unitsPerBox,
+          looseUnits,
+          expiry: quickExpiry,
+          costPrice: finalCost,
+          hidden: false,
+        };
+        inFlightRef.current[newId] = (inFlightRef.current[newId] ?? 0) + 1;
+        const next = [...batchesRef.current, created];
+        batchesRef.current = next;
+        setBatches(next);
+        try {
+          await saveWarehouseBatch(batchToFormData(created, finalImage));
+        } finally {
+          window.setTimeout(() => {
+            const rem = (inFlightRef.current[newId] ?? 1) - 1;
+            if (rem <= 0) delete inFlightRef.current[newId];
+            else inFlightRef.current[newId] = rem;
+          }, 0);
+        }
+        flashHighlightBatch(newId);
+      }
+
+      setQuickBarcode("");
+      setQuickTitle("");
+      setQuickBrand("");
+      setQuickImage("");
+      setQuickProductId("0");
+      setQuickBoxes("");
+      setQuickUnitsPerBox("");
+      setQuickLoose("");
+      setQuickExpiry("");
+      setQuickCost("");
+      setLookupStatus(null);
+      router.refresh();
+    } finally {
+      setQuickSubmitting(false);
+    }
+  }
+
   useEffect(() => () => {
     for (const timer of Object.values(timersRef.current)) window.clearTimeout(timer);
     timersRef.current = {};
     window.clearTimeout(pullTimerRef.current);
-  }, []);
+    window.clearTimeout(highlightTimerRef.current);
+    stopCameraStream();
+  }, [stopCameraStream]);
+
+  useEffect(() => {
+    if (!scannerOpen) {
+      stopCameraStream();
+      return;
+    }
+
+    let cancelled = false;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        stopCameraStream();
+        setScannerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    void (async () => {
+      const DetectorCtor = getBarcodeDetectorCtor();
+      if (!navigator.mediaDevices?.getUserMedia) {
+        if (!cancelled) {
+          setScannerStatus("");
+          setScannerError("Camera access is unavailable in this browser/context (HTTPS required). Enter or scan the barcode manually below.");
+        }
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        if (cancelled) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
+        mediaStreamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play().catch(() => { /* autoplay handled by playsInline + muted */ });
+        }
+
+        if (!DetectorCtor) {
+          setScannerStatus("");
+          setScannerError("Live BarcodeDetector API is not supported on this browser (use Chrome on Android/Desktop for live auto-scan, or type the barcode below).");
+          return;
+        }
+
+        let detector: BrowserBarcodeDetector;
+        try {
+          detector = new DetectorCtor({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] });
+        } catch {
+          detector = new DetectorCtor();
+        }
+
+        setScannerStatus("Point camera at EAN-13 / UPC barcode…");
+        let busyFrame = false;
+        scanIntervalRef.current = window.setInterval(() => {
+          const videoEl = videoRef.current;
+          if (cancelled || busyFrame || !videoEl || videoEl.readyState < 2) return;
+          busyFrame = true;
+          void detector
+            .detect(videoEl)
+            .then((codes) => {
+              if (cancelled) return;
+              const hit = codes.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
+              if (hit) {
+                stopCameraStream();
+                setScannerOpen(false);
+                void resolveBarcodeLookup(hit);
+              }
+            })
+            .catch(() => { /* ignore transient frame decode error */ })
+            .finally(() => {
+              busyFrame = false;
+            });
+        }, 220);
+      } catch {
+        if (!cancelled) {
+          setScannerStatus("");
+          setScannerError("Camera permission was denied or no camera was found. Enter or scan the barcode manually below.");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("keydown", onKeyDown);
+      stopCameraStream();
+    };
+  }, [scannerOpen, resolveBarcodeLookup, stopCameraStream]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -1396,15 +1828,15 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         </div>
       )}
 
-      {/* Sleek Compact Single-Row Top Toolbar: 1 · Store Catalog Sync + 2 · Supplier Invoice Importer */}
+      {/* Sleek Compact Top Toolbar: Stacked 1–2 col on Mobile · Single-Row on lg+ Desktop */}
       <section aria-label="Warehouse sync tools" className="rounded-2xl border border-[#dfc1b5]/60 bg-white px-3.5 py-2.5 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap">
-          <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-nowrap lg:items-center lg:gap-2">
+          <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9a5d52]">1 · Store Sync</span>
             <button
               type="button"
               onClick={openStorePicker}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-2 text-xs font-medium text-white transition hover:opacity-90 lg:py-1.5"
             >
               Pull from Store Products
             </button>
@@ -1417,17 +1849,19 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
           <span aria-hidden="true" className="hidden h-6 w-px shrink-0 bg-[#ead7cf] lg:block" />
 
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex-nowrap">
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-[#9a5d52]">2 · Invoice Import</span>
+          <div className="grid grid-cols-2 gap-2 border-t border-[#f1e4df] pt-2.5 sm:flex sm:flex-wrap sm:items-center lg:min-w-0 lg:flex-1 lg:flex-nowrap lg:border-t-0 lg:pt-0">
+            <span className="col-span-2 shrink-0 text-[10px] font-semibold uppercase tracking-wider text-[#9a5d52] sm:col-auto">
+              2 · Invoice Import
+            </span>
             <textarea
               value={invoiceText}
               onChange={(event) => setInvoiceText(event.target.value)}
               rows={1}
               placeholder="Paste CSV/TSV lines (SKU-001, Peach Serum, 12, 25.00, 2027-08-01)…"
               aria-label="Supplier invoice lines"
-              className={`${input} h-8 min-h-8 min-w-[180px] flex-1 resize-none overflow-hidden py-1.5 leading-5 transition-[height] focus:h-20 focus:overflow-y-auto`}
+              className={`${input} col-span-2 h-9 min-h-9 w-full resize-none overflow-hidden py-1.5 leading-5 transition-[height] focus:h-20 focus:overflow-y-auto sm:min-w-[180px] sm:flex-1 lg:h-8 lg:min-h-8`}
             />
-            <label className={`${btn} shrink-0 cursor-pointer whitespace-nowrap`}>
+            <label className={`${btn} col-span-1 flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap py-2 text-center lg:py-1.5`}>
               Upload CSV/TXT
               <input
                 type="file"
@@ -1447,12 +1881,12 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               type="button"
               disabled={!invoiceText.trim() || importingInvoice}
               onClick={importInvoice}
-              className="shrink-0 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+              className="col-span-1 shrink-0 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40 lg:py-1.5"
             >
               {importingInvoice ? "Importing..." : "Match & Import"}
             </button>
             {importResult && (
-              <span role="status" className="whitespace-nowrap rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#1d5634]">
+              <span role="status" className="col-span-2 whitespace-nowrap rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#1d5634] sm:col-auto">
                 {importResult}
               </span>
             )}
@@ -1461,84 +1895,248 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       </section>
 
       {barcodeQuickScan && (
-        <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white px-3.5 py-2.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
+        <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white px-3.5 py-3 shadow-xs lg:py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-serif text-lg italic text-[#9a5d52]">3 · Quick Barcode / Manual Add Row</h2>
+            {lookupBusy && (
+              <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-2.5 py-0.5 text-[11px] font-medium text-[#9a5d52]">
+                <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-[#9a5d52]/30 border-t-[#9a5d52]" aria-hidden="true" />
+                Looking up product...
+              </span>
+            )}
           </div>
-          <form action={quickWarehouseAdd} className="mt-2 flex flex-wrap items-end gap-1.5 lg:flex-nowrap xl:gap-2">
-            <label className="flex w-32 min-w-0 flex-col gap-1">
+
+          <form onSubmit={(event) => void handleQuickAddSubmit(event)} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex lg:flex-nowrap lg:items-end lg:gap-1.5 xl:gap-2">
+            <div className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-40">
               <span className={quickLabel}>BARCODE / SKU</span>
+              <div className="flex items-center gap-1">
+                <input
+                  name="barcode"
+                  autoComplete="off"
+                  value={quickBarcode}
+                  onChange={(event) => setQuickBarcode(stripGlvPrefix(event.currentTarget.value))}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      const cleaned = cleanBarcode(event.currentTarget.value);
+                      if (cleaned) void resolveBarcodeLookup(cleaned);
+                    }
+                  }}
+                  placeholder="Scan barcode"
+                  aria-label="Scan barcode"
+                  className={`${input} min-w-0 flex-1 py-2 lg:py-1.5`}
+                />
+                <button
+                  type="button"
+                  onClick={openCameraScanner}
+                  aria-label="Scan barcode with camera"
+                  title="Scan barcode with mobile/device camera"
+                  className="inline-flex h-[34px] w-9 shrink-0 items-center justify-center rounded-lg border border-[#9a5d52] bg-[#fdf0eb] text-sm text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white lg:h-[30px] lg:w-8"
+                >
+                  📷
+                </button>
+              </div>
+            </div>
+
+            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:min-w-[140px] lg:flex-1">
+              <span className={quickLabel}>PRODUCT TITLE</span>
               <input
-                name="barcode"
-                autoComplete="off"
-                onChange={(event) => {
-                  const cleaned = cleanBarcode(event.currentTarget.value);
-                  if (event.currentTarget.value !== cleaned) event.currentTarget.value = cleaned;
-                }}
-                placeholder="Scan barcode"
-                aria-label="Scan barcode"
-                className={`${input} w-32 min-w-0 max-w-full`}
+                ref={quickTitleRef}
+                name="title"
+                required
+                value={quickTitle}
+                onChange={(event) => setQuickTitle(event.currentTarget.value)}
+                placeholder="Product title"
+                aria-label="Product title"
+                className={`${input} w-full py-2 lg:min-w-[140px] lg:py-1.5`}
               />
             </label>
-            <label className="flex min-w-[150px] flex-1 flex-col gap-1">
-              <span className={quickLabel}>PRODUCT TITLE</span>
-              <input name="title" required placeholder="Product title" aria-label="Product title" className={`${input} w-full min-w-[150px]`} />
-            </label>
-            <label className="flex w-36 min-w-0 flex-col gap-1">
+
+            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-32 xl:w-36">
               <span className={quickLabel}>CATALOG LINK</span>
               <select
                 name="productId"
                 aria-label="Catalog link"
+                value={quickProductId}
                 onChange={(event) => {
-                  const cost = document.getElementById("quick-cost") as HTMLInputElement | null;
-                  const value = economics[Number(event.target.value)]?.costPrice;
-                  if (cost) cost.value = value == null ? "" : (value / 100).toFixed(2);
+                  const selectedId = event.target.value;
+                  setQuickProductId(selectedId);
+                  const numericId = Number(selectedId);
+                  const linked = productById.get(numericId);
+                  const value = economics[numericId]?.costPrice ?? linked?.costPrice;
+                  setQuickCost(value == null ? "" : (value / 100).toFixed(2));
+                  if (linked) {
+                    if (!quickTitle.trim()) setQuickTitle(linked.name);
+                    if (!quickBrand.trim()) setQuickBrand(linked.brand || "");
+                    if (!quickImage.trim() && linked.image) setQuickImage(linked.image);
+                  }
                 }}
-                className={`${input} w-36 min-w-0 max-w-full truncate`}
+                className={`${input} w-full truncate py-2 lg:w-32 lg:py-1.5 xl:w-36`}
               >
                 <option value="0">No catalog link</option>
                 {list.map((product) => <option key={product.id} value={product.id}>{product.brand} · {product.name}</option>)}
               </select>
             </label>
-            <label className="flex w-20 min-w-0 flex-col gap-1">
+
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20">
               <span className={quickLabel}>BOXES</span>
-              <input name="boxes" type="number" onWheel={(event) => event.currentTarget.blur()} min="0" placeholder="Boxes" aria-label="Boxes" className={`${input} w-20 min-w-0 max-w-full`} />
+              <input
+                ref={quickBoxesRef}
+                name="boxes"
+                type="number"
+                value={quickBoxes}
+                onChange={(event) => setQuickBoxes(event.currentTarget.value)}
+                onWheel={(event) => event.currentTarget.blur()}
+                min="0"
+                placeholder="Boxes"
+                aria-label="Boxes"
+                className={`${input} w-full py-2 lg:w-20 lg:py-1.5`}
+              />
             </label>
-            <label className="flex w-24 min-w-0 flex-col gap-1">
+
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20 xl:w-24">
               <span className={quickLabel}>UNITS/BOX</span>
-              <input name="unitsPerBox" type="number" onWheel={(event) => event.currentTarget.blur()} min="1" placeholder="Units/Box" aria-label="Units / Box" className={`${input} w-24 min-w-0 max-w-full`} />
+              <input
+                name="unitsPerBox"
+                type="number"
+                value={quickUnitsPerBox}
+                onChange={(event) => setQuickUnitsPerBox(event.currentTarget.value)}
+                onWheel={(event) => event.currentTarget.blur()}
+                min="1"
+                placeholder="Units/Box"
+                aria-label="Units / Box"
+                className={`${input} w-full py-2 lg:w-20 lg:py-1.5 xl:w-24`}
+              />
             </label>
-            <label className="flex w-20 min-w-0 flex-col gap-1">
+
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20">
               <span className={quickLabel}>LOOSE</span>
-              <input name="looseUnits" type="number" onWheel={(event) => event.currentTarget.blur()} min="0" placeholder="Loose" aria-label="Loose" className={`${input} w-20 min-w-0 max-w-full`} />
+              <input
+                name="looseUnits"
+                type="number"
+                value={quickLoose}
+                onChange={(event) => setQuickLoose(event.currentTarget.value)}
+                onWheel={(event) => event.currentTarget.blur()}
+                min="0"
+                placeholder="Loose"
+                aria-label="Loose"
+                className={`${input} w-full py-2 lg:w-20 lg:py-1.5`}
+              />
             </label>
-            <label className="flex w-32 min-w-0 flex-col gap-1">
-              <span className={quickLabel}>EXPIRY</span>
-              <input name="expiry" type="date" aria-label="Expiry date" className={`${input} w-32 min-w-0 max-w-full`} />
-            </label>
-            <label className="flex w-24 min-w-0 flex-col gap-1">
+
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20 xl:w-24">
               <span className={quickLabel}>COST AED</span>
-              <input id="quick-cost" name="costPrice" type="number" onWheel={(event) => event.currentTarget.blur()} min="0" step="0.01" placeholder="Cost AED" aria-label="Cost AED" className={`${input} w-24 min-w-0 max-w-full`} />
+              <input
+                id="quick-cost"
+                name="costPrice"
+                type="number"
+                value={quickCost}
+                onChange={(event) => setQuickCost(event.currentTarget.value)}
+                onWheel={(event) => event.currentTarget.blur()}
+                min="0"
+                step="0.01"
+                placeholder="Cost AED"
+                aria-label="Cost AED"
+                className={`${input} w-full py-2 lg:w-20 lg:py-1.5 xl:w-24`}
+              />
             </label>
-            <button className="shrink-0 whitespace-nowrap rounded-full bg-[#2e1520] px-4 py-1.5 text-xs font-medium text-white">Add / Sync</button>
+
+            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-28 xl:w-32">
+              <span className={quickLabel}>EXPIRY</span>
+              <input
+                name="expiry"
+                type="date"
+                value={quickExpiry}
+                onChange={(event) => setQuickExpiry(event.currentTarget.value)}
+                aria-label="Expiry date"
+                className={`${input} w-full py-2 lg:w-28 lg:py-1.5 xl:w-32`}
+              />
+            </label>
+
+            <button
+              type="submit"
+              disabled={quickSubmitting}
+              className="col-span-2 shrink-0 whitespace-nowrap rounded-full bg-[#2e1520] px-4 py-2.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50 sm:col-span-2 lg:py-1.5"
+            >
+              {quickSubmitting ? "Saving..." : "Add / Sync"}
+            </button>
           </form>
+
+          {/* Auto-Lookup Result Preview Bar (Product Image + Brand + Status / Google Fallback) */}
+          {(lookupStatus || quickImage || quickBrand) && (
+            <div
+              role="status"
+              className={`mt-2.5 flex flex-wrap items-center gap-2.5 rounded-xl border px-3 py-2 text-xs ${
+                lookupStatus?.tone === "warn"
+                  ? "border-[#e8c987] bg-[#fbf3dd] text-[#5b4310]"
+                  : lookupStatus?.tone === "success"
+                    ? "border-[#a9d5b7] bg-[#eef8f0] text-[#1d5634]"
+                    : "border-[#ead7cf] bg-[#fdfaf8] text-[#4a2535]"
+              }`}
+            >
+              {quickImage && (
+                <img
+                  src={quickImage}
+                  alt={quickTitle || "Looked up product"}
+                  className="h-10 w-10 min-w-[40px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-0.5"
+                />
+              )}
+              {quickBrand && (
+                <span className="rounded-full border border-[#dfc1b5] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#9a5d52]">
+                  Brand: {quickBrand}
+                </span>
+              )}
+              {lookupStatus && <span className="font-medium">{lookupStatus.message}</span>}
+              {lookupStatus?.matchedBatchId && (
+                <button
+                  type="button"
+                  onClick={() => scrollVisibleBatchIntoView(lookupStatus.matchedBatchId!)}
+                  className="font-semibold underline underline-offset-4"
+                >
+                  Jump to row ↓
+                </button>
+              )}
+              {lookupStatus?.googleQuery && (
+                <a
+                  href={`https://www.google.com/search?q=${encodeURIComponent(lookupStatus.googleQuery)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#9a5d52] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                >
+                  Search Google ↗
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setLookupStatus(null);
+                  setQuickBrand("");
+                  setQuickImage("");
+                }}
+                aria-label="Dismiss lookup preview"
+                className="ms-auto text-xs text-[#6b5a56] hover:text-[#2e1520]"
+              >
+                ×
+              </button>
+            </div>
+          )}
         </section>
       )}
 
       <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-3 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2 px-1 pb-3">
+        <div className="grid grid-cols-2 items-center gap-2 px-1 pb-3 md:flex md:flex-wrap">
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search title, brand, barcode, qty, expiry…"
             aria-label="Search warehouse batches"
-            className={`${input} w-full max-w-xs sm:w-72`}
+            className={`${input} col-span-2 w-full py-2 md:max-w-xs md:w-72 md:py-1.5`}
           />
           <select
             value={sortBy}
             onChange={(event) => setSortBy(event.target.value as SortMode)}
             aria-label="Sort warehouse batches"
-            className={input}
+            className={`${input} col-span-1 py-2 md:py-1.5`}
           >
             <option value="default">Sort: Default</option>
             <option value="stock-desc">Stock: High → Low</option>
@@ -1549,26 +2147,261 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
             value={brandFilter}
             onChange={(event) => setBrandFilter(event.target.value)}
             aria-label="Filter warehouse batches by brand"
-            className={input}
+            className={`${input} col-span-1 py-2 md:py-1.5`}
           >
             <option value="all">All Brands</option>
             {brands.map((brand) => <option key={brand} value={brand}>{brand}</option>)}
           </select>
-          {(query || brandFilter !== "all" || sortBy !== "default") && (
-            <button
-              type="button"
-              onClick={() => { setQuery(""); setBrandFilter("all"); setSortBy("default"); }}
-              className="text-xs text-[#9a5d52] underline underline-offset-4"
-            >
-              Reset
-            </button>
-          )}
-          <span className="ms-auto text-xs text-[#6b5a56]">{shown.length} of {batches.length} batches</span>
+          <div className="col-span-2 flex items-center justify-between gap-2 md:ms-auto md:w-auto">
+            {(query || brandFilter !== "all" || sortBy !== "default") && (
+              <button
+                type="button"
+                onClick={() => { setQuery(""); setBrandFilter("all"); setSortBy("default"); }}
+                className="text-xs text-[#9a5d52] underline underline-offset-4"
+              >
+                Reset
+              </button>
+            )}
+            <span className="ms-auto text-xs text-[#6b5a56]">{shown.length} of {batches.length} batches</span>
+          </div>
         </div>
 
+        {/* Mobile Touch-Friendly Product/Batch Cards (< md) */}
+        <div className="space-y-3 md:hidden">
+          {shown.map((batch) => {
+            const isHidden = Boolean(batch.hidden);
+            const isHighlighted = highlightedBatchId === batch.id;
+            const tone = fefoExpiryTone(batch.expiry, fefoAlerts);
+            const imgSrc = cleanImageUrl(batch.image) || productById.get(batch.productId)?.image || "";
+            const units = warehouseUnits(batch);
+            const costDraftKey = `${batch.id}:costPrice`;
+            const costDisplay = costDraftKey in drafts ? drafts[costDraftKey] : batch.costPrice == null ? "" : (batch.costPrice / 100).toFixed(2);
+            const expiryText = isHidden ? "Hidden / Locked" : formatExpiryRemaining(batch.expiry);
+
+            return (
+              <article
+                key={batch.id}
+                data-batch-id={batch.id}
+                className={`space-y-2.5 rounded-xl border p-3.5 shadow-xs transition ${
+                  isHidden ? "border-stone-200 bg-stone-50 opacity-60" : `bg-white ${tone.className}`
+                } ${isHighlighted ? "ring-2 ring-[#9a5d52]" : ""}`}
+              >
+                {/* Header: 56x56 Thumbnail + Title + Barcode */}
+                <div className="flex items-start gap-3">
+                  {imgSrc ? (
+                    <img
+                      src={imgSrc}
+                      alt={batch.title}
+                      className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
+                    />
+                  ) : (
+                    <span className="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white p-1 text-[10px] font-medium text-[#9a5d52]">
+                      IMG
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <input
+                      name="title"
+                      disabled={isHidden}
+                      value={batch.title}
+                      onFocus={() => handleRowFocus(batch.id)}
+                      onChange={(event) => editBatch(batch.id, { title: event.target.value })}
+                      onBlur={(event) => handleFieldBlur(batch.id, event)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          event.currentTarget.blur();
+                        }
+                      }}
+                      aria-label="Product title"
+                      className={`${input} w-full py-1.5 text-sm font-semibold`}
+                    />
+                    <input
+                      name="barcode"
+                      autoComplete="off"
+                      disabled={isHidden}
+                      value={batch.barcode}
+                      onFocus={() => handleRowFocus(batch.id)}
+                      onChange={(event) => editBatch(batch.id, { barcode: stripGlvPrefix(event.target.value) })}
+                      onBlur={(event) => handleFieldBlur(batch.id, event)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          const trimmed = cleanBarcode(event.currentTarget.value);
+                          if (trimmed !== event.currentTarget.value) {
+                            const next = batchesRef.current.map((item) => (item.id === batch.id ? { ...item, barcode: trimmed } : item));
+                            batchesRef.current = next;
+                            dirtyIdsRef.current.add(batch.id);
+                            setBatches(next);
+                          }
+                          persistBatch(batch.id);
+                          const boxesInput = event.currentTarget.closest("[data-batch-id]")?.querySelector<HTMLInputElement>('input[name="boxes"]');
+                          if (boxesInput && !boxesInput.disabled) {
+                            boxesInput.focus();
+                            boxesInput.select();
+                          }
+                        }
+                      }}
+                      placeholder="Barcode / EAN"
+                      aria-label="Barcode"
+                      className={`${input} w-full py-1.5 font-mono text-xs text-[#6b5a56]`}
+                    />
+                  </div>
+                </div>
+
+                {/* Metrics Row: Expiry Badge + Total Units + Stock Value */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#ead7cf]/80 bg-white/80 px-2.5 py-1.5 text-xs">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#f7f1ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#9a5d52]">
+                    {expiryText}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="tabular-nums font-bold text-[#2e1520]">
+                      Total: {units.toLocaleString("en-US")}
+                    </span>
+                    <span className={`tabular-nums font-semibold ${isHidden ? "line-through text-stone-400" : "text-[#9a5d52]"}`}>
+                      {money(stockValue(batch))}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Thumb-Friendly Numeric Inputs Grid */}
+                <div className="grid grid-cols-2 gap-2">
+                  {QTY_FIELDS.map((field) => {
+                    const draftKey = `${batch.id}:${field}`;
+                    const displayValue = draftKey in drafts ? drafts[draftKey] : String(batch[field]);
+                    const labelText = field === "boxes" ? "BOXES" : field === "unitsPerBox" ? "UNITS/BOX" : "LOOSE";
+                    return (
+                      <label key={field} className="flex flex-col gap-0.5">
+                        <span className={quickLabel}>{labelText}</span>
+                        <input
+                          name={field}
+                          type="number"
+                          disabled={isHidden}
+                          onWheel={(event) => event.currentTarget.blur()}
+                          min={field === "unitsPerBox" ? 1 : 0}
+                          value={displayValue}
+                          onFocus={() => handleRowFocus(batch.id)}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            setDrafts((current) => ({ ...current, [draftKey]: raw }));
+                            const parsed = Number(raw);
+                            const numeric = raw === "" || !Number.isFinite(parsed)
+                              ? (field === "unitsPerBox" ? 1 : 0)
+                              : field === "unitsPerBox"
+                                ? Math.max(1, Math.round(parsed))
+                                : Math.max(0, Math.round(parsed));
+                            editBatch(batch.id, { [field]: numeric });
+                          }}
+                          onBlur={(event) => handleFieldBlur(batch.id, event, draftKey)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            }
+                          }}
+                          className={`${input} h-10 w-full text-sm font-semibold tabular-nums`}
+                        />
+                      </label>
+                    );
+                  })}
+
+                  <label className="flex flex-col gap-0.5">
+                    <span className={quickLabel}>COST AED</span>
+                    <input
+                      name="costPrice"
+                      type="number"
+                      disabled={isHidden}
+                      onWheel={(event) => event.currentTarget.blur()}
+                      min="0"
+                      step="0.01"
+                      value={costDisplay}
+                      onFocus={() => handleRowFocus(batch.id)}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        setDrafts((current) => ({ ...current, [costDraftKey]: raw }));
+                        const parsed = Number(raw);
+                        const nextCost = raw === "" || !Number.isFinite(parsed) ? null : Math.max(0, Math.round(parsed * 100));
+                        editBatch(batch.id, { costPrice: nextCost });
+                      }}
+                      onBlur={(event) => handleFieldBlur(batch.id, event, costDraftKey)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          event.currentTarget.blur();
+                        }
+                      }}
+                      placeholder="0.00"
+                      className={`${input} h-10 w-full text-sm font-semibold tabular-nums`}
+                    />
+                  </label>
+                </div>
+
+                {/* Expiry Date + Card Actions */}
+                <div className="flex flex-wrap items-end justify-between gap-2 border-t border-[#ead7cf]/70 pt-2">
+                  <label className="flex min-w-[145px] flex-1 flex-col gap-0.5">
+                    <span className={quickLabel}>EXPIRY DATE</span>
+                    <input
+                      name="expiry"
+                      type="date"
+                      disabled={isHidden}
+                      value={batch.expiry}
+                      onFocus={() => handleRowFocus(batch.id)}
+                      onChange={(event) => editBatch(batch.id, { expiry: event.target.value })}
+                      onBlur={(event) => handleFieldBlur(batch.id, event)}
+                      className={`${input} h-9 w-full text-xs`}
+                    />
+                  </label>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleHidden(batch.id)}
+                      aria-pressed={isHidden}
+                      aria-label={isHidden ? "Unlock and unhide batch" : "Hide and lock batch"}
+                      className={`inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
+                        isHidden
+                          ? "border-stone-700 bg-stone-700 text-white"
+                          : "border-[#dfc1b5] bg-white text-[#4a2535]"
+                      }`}
+                    >
+                      {isHidden ? "Unlock" : "Hide/Lock"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateBatch(batch)}
+                      aria-label="Duplicate batch"
+                      title="Duplicate batch"
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-sm text-[#9a5d52]"
+                    >
+                      ⧉
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBatch(batch.id)}
+                      aria-label="Delete batch"
+                      title="Delete batch"
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#f1d2ce] bg-white text-base leading-none text-[#b2453a]"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+          {!shown.length && (
+            <p className="py-8 text-center text-sm text-[#6b5a56]">
+              {batches.length === 0
+                ? "No warehouse batches yet. Pull from store products or scan a barcode above."
+                : "No warehouse batches match the current search or filter."}
+            </p>
+          )}
+        </div>
+
+        {/* Desktop Table (md: and up — untouched) */}
         <div
           onScroll={() => { if (hoverPreview) setHoverPreview(null); }}
-          className="max-h-[calc(100dvh-230px)] overflow-auto rounded-xl"
+          className="hidden max-h-[calc(100dvh-230px)] overflow-auto rounded-xl md:block"
         >
           <table className="w-full min-w-0 table-auto text-left text-xs">
             <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[10px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
@@ -1586,6 +2419,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
             <tbody>
               {shown.map((batch) => {
                 const isHidden = Boolean(batch.hidden);
+                const isHighlighted = highlightedBatchId === batch.id;
                 const tone = fefoExpiryTone(batch.expiry, fefoAlerts);
                 const imgSrc = cleanImageUrl(batch.image) || productById.get(batch.productId)?.image || "";
                 const costDraftKey = `${batch.id}:costPrice`;
@@ -1594,7 +2428,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   <tr
                     key={batch.id}
                     data-batch-id={batch.id}
-                    className={`border-t align-middle transition-opacity ${isHidden ? "border-stone-200 bg-stone-50 opacity-60" : tone.className}`}
+                    className={`border-t align-middle transition-opacity ${isHidden ? "border-stone-200 bg-stone-50 opacity-60" : tone.className} ${isHighlighted ? "ring-2 ring-inset ring-[#9a5d52]" : ""}`}
                   >
                     <td className="w-20 min-w-[80px] px-2 py-1.5">
                       {imgSrc ? (
@@ -1825,17 +2659,124 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         </div>
       )}
 
+      {/* Live Mobile Camera Barcode Scanner Modal */}
+      {scannerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/65 p-3 backdrop-blur-xs sm:p-4"
+          onClick={closeCameraScanner}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="camera-barcode-scanner-title"
+            className="max-h-[90vh] w-[95vw] max-w-md overflow-y-auto rounded-2xl border border-[#dfc1b5] bg-white p-4 shadow-2xl sm:p-5"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] pb-3">
+              <div>
+                <h2 id="camera-barcode-scanner-title" className="font-serif text-2xl italic text-[#9a5d52]">
+                  Camera Barcode Scanner
+                </h2>
+                <p className="mt-0.5 text-xs text-[#6b5a56]">
+                  Point at any EAN-13 / UPC product barcode to auto-fill Title, Brand &amp; Image.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeCameraScanner}
+                aria-label="Close camera scanner"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#dfc1b5] text-lg leading-none text-[#2e1520] hover:border-[#9a5d52]"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-[#2e1520] bg-black">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="h-full w-full object-cover"
+                />
+                <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+                  <div className="h-28 w-full max-w-[240px] rounded-xl border-2 border-white/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]">
+                    <div className="mt-13 h-0.5 w-full bg-[#e65c4f]/90" />
+                  </div>
+                </div>
+              </div>
+
+              {scannerStatus && (
+                <p role="status" className="text-center text-xs font-medium text-[#1d5634]">
+                  {scannerStatus}
+                </p>
+              )}
+
+              {scannerError && (
+                <div role="alert" className="rounded-xl border border-[#e8c987] bg-[#fbf3dd] p-3 text-xs leading-5 text-[#5b4310]">
+                  {scannerError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <label className={`${btn} flex-1 cursor-pointer py-2 text-center`}>
+                  📷 Scan from Photo / Camera Capture
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    hidden
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void handleScanPhotoFile(file);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const cleaned = cleanBarcode(scannerManualCode);
+                  if (!cleaned) return;
+                  closeCameraScanner();
+                  void resolveBarcodeLookup(cleaned);
+                }}
+                className="flex gap-2 border-t border-[#f1e4df] pt-3"
+              >
+                <input
+                  value={scannerManualCode}
+                  onChange={(event) => setScannerManualCode(stripGlvPrefix(event.target.value))}
+                  placeholder="Or type / scan EAN-13 barcode…"
+                  aria-label="Manual barcode entry"
+                  className={`${input} min-w-0 flex-1 py-2 font-mono text-xs`}
+                />
+                <button
+                  type="submit"
+                  disabled={!cleanBarcode(scannerManualCode)}
+                  className="shrink-0 rounded-full bg-[#2e1520] px-4 py-2 text-xs font-medium text-white disabled:opacity-40"
+                >
+                  Look Up
+                </button>
+              </form>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Interactive Store Product Picker Modal */}
       {pickerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/60 p-3 backdrop-blur-xs sm:p-4"
           onClick={closeStorePicker}
         >
           <section
             role="dialog"
             aria-modal="true"
             aria-labelledby="store-product-picker-title"
-            className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#dfc1b5] bg-white shadow-2xl"
+            className="flex max-h-[90vh] w-[95vw] max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#dfc1b5] bg-white shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] px-5 py-4">
@@ -1985,14 +2926,14 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       {/* Interactive Export Excel (.xlsx) Selection Modal */}
       {exportModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/60 p-3 backdrop-blur-xs sm:p-4"
           onClick={closeExportModal}
         >
           <section
             role="dialog"
             aria-modal="true"
             aria-labelledby="export-excel-modal-title"
-            className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#dfc1b5] bg-white shadow-2xl"
+            className="flex max-h-[90vh] w-[95vw] max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#dfc1b5] bg-white shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] px-5 py-4">

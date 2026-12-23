@@ -206,7 +206,37 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
         <div className="p-3">
           <input value={customerQuery} onChange={(event) => setCustomerQuery(event.target.value)} placeholder="Search name, e-mail, phone or segment…" aria-label="Search customers" className={`${input} w-full`} />
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile Customer Cards (< md) */}
+        <div className="space-y-2.5 p-3 pt-0 md:hidden">
+          {shownCustomers.length === 0 && <p className="py-8 text-center text-sm text-[#6b5a56]">No customers match.</p>}
+          {shownCustomers.map((customer) => (
+            <article key={customer.key} className="space-y-2 rounded-xl border border-[#dfc1b5]/70 bg-white p-3.5 shadow-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-[#2e1520]">{customer.name || "—"}</p>
+                  <p className="mt-0.5 break-all text-xs text-[#6b5a56]">{customer.email}</p>
+                  <p className="text-xs text-[#6b5a56]">{customer.phone || "—"}</p>
+                </div>
+                <div className="shrink-0 text-end">
+                  <strong className="block tabular-nums text-sm font-bold text-[#2e1520]">{money(customer.spend)}</strong>
+                  <span className="text-[11px] text-[#6b5a56]">{customer.orders} {customer.orders === 1 ? "order" : "orders"}</span>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[#f1e4df] pt-2">
+                <div className="flex flex-wrap gap-1">
+                  {customer.tags.map((tag) => (
+                    <span key={tag} className={`rounded-full px-2.5 py-0.5 text-[10px] font-medium ${TAG_TONE[tag] ?? "bg-[#f1e4df]"}`}>{tag}</span>
+                  ))}
+                </div>
+                <span className="text-[11px] text-[#6b5a56]">Last: {date(customer.lastOrder)}</span>
+              </div>
+            </article>
+          ))}
+        </div>
+
+        {/* Desktop Customer Table (md: and up) */}
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full min-w-[820px] text-left text-[13px]">
             <thead className="bg-[#f7f1ee] text-[11px] uppercase tracking-wider text-[#9a5d52]">
               <tr><th className="px-3 py-2 pl-5 font-semibold">Customer</th><th className="px-3 py-2 font-semibold">Contact</th><th className="px-3 py-2 font-semibold">Orders</th><th className="px-3 py-2 font-semibold">Total spend</th><th className="px-3 py-2 font-semibold">Last order</th><th className="px-3 py-2 pr-5 font-semibold">Segments</th></tr>
@@ -240,15 +270,130 @@ export default function Crm({ customers, leads, currency, stages, wholesaleItems
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 p-3">
-          <input value={leadQuery} onChange={(event) => setLeadQuery(event.target.value)} placeholder="Search company, name, e-mail or phone…" aria-label="Search leads" className={`${input} min-w-52 flex-1`} />
-          <select value={stage} onChange={(event) => setStage(event.target.value)} aria-label="Filter by stage" className={input}>
+        <div className="grid grid-cols-1 gap-2 p-3 md:flex md:flex-wrap md:items-center">
+          <input value={leadQuery} onChange={(event) => setLeadQuery(event.target.value)} placeholder="Search company, name, e-mail or phone…" aria-label="Search leads" className={`${input} w-full md:min-w-52 md:flex-1`} />
+          <select value={stage} onChange={(event) => setStage(event.target.value)} aria-label="Filter by stage" className={`${input} w-full md:w-auto`}>
             <option value="active">All Active Stages</option>
             {activeStages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
             <option value="ignored">Archived / Ignored ({ignoredCount})</option>
           </select>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile B2B Pipeline Cards (< md) */}
+        <div className="space-y-3 p-3 pt-0 md:hidden">
+          {shownLeads.length === 0 && (
+            <p className="py-8 text-center text-sm text-[#6b5a56]">
+              {stage === "ignored" ? "No archived / ignored enquiries." : "No active enquiries match."}
+            </p>
+          )}
+          {shownLeads.map((lead) => {
+            const digits = whatsappNumber(lead.phone);
+            const open = expanded === lead.id;
+            const isUpdating = Boolean(updatingIds[lead.id]);
+            const isUpdated = Boolean(updatedIds[lead.id]);
+            const selectedStage = draftStages[lead.id] ?? lead.stage;
+            const waText = `Hello ${lead.name}, this is Glova Cosmetics. Thank you for your enquiry "${lead.subject}". We will get back to you shortly.\nمرحباً ${lead.name}، معك Glova Cosmetics. شكراً لاستفسارك بخصوص "${lead.subject}". سنتواصل معك قريباً.`;
+            return (
+              <article key={lead.id} className="space-y-2.5 rounded-xl border border-[#dfc1b5]/70 bg-white p-3.5 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[#2e1520]">#{lead.id} · {lead.company || lead.name}</p>
+                    <p className="mt-0.5 text-xs text-[#6b5a56]">
+                      {date(lead.createdAt)} · {lead.type === "wholesale" ? "Wholesale Buyer" : lead.type === "brand_supply" ? "Brand Supply" : lead.type === "product" ? "Product enquiry" : "Customer"}
+                    </p>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${STAGE_TONE[lead.stage]}`}>
+                    {stages.find((item) => item.id === lead.stage)?.label ?? lead.stage}
+                  </span>
+                </div>
+
+                <div className="rounded-lg bg-[#fdfaf8] p-2.5 text-xs">
+                  <p className="font-medium text-[#2e1520]">{lead.name}</p>
+                  <p className="break-all text-[#6b5a56]">{lead.email} {lead.phone ? `· ${lead.phone}` : ""}</p>
+                </div>
+
+                <div>
+                  <p className="text-xs font-semibold text-[#2e1520]">{lead.subject}</p>
+                  <p className={`mt-0.5 whitespace-pre-line break-words text-xs leading-5 text-[#6b5a56] ${open ? "" : "line-clamp-3"}`}>
+                    {messageOf(lead)}
+                  </p>
+                  {lead.message.length > 90 && (
+                    <button type="button" onClick={() => setExpanded(open ? null : lead.id)} className="mt-1 text-xs font-medium text-[#9a5d52] underline">
+                      {open ? "Show less" : "Read full message"}
+                    </button>
+                  )}
+                </div>
+
+                <form onSubmit={(event) => void handleStageSubmit(event, lead)} className="flex flex-wrap items-center gap-2 border-t border-[#f1e4df] pt-2.5">
+                  <select
+                    name="stage"
+                    value={selectedStage}
+                    onChange={(event) => setDraftStages((current) => ({ ...current, [lead.id]: event.target.value as LeadStage }))}
+                    aria-label={`Stage of enquiry ${lead.id}`}
+                    className={`${input} min-w-0 flex-1 py-1.5 text-xs`}
+                  >
+                    {stages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={isUpdating}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#2e1520] px-3.5 py-2 text-xs font-medium text-white disabled:opacity-60"
+                  >
+                    {isUpdating && <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />}
+                    {isUpdating ? "Updating..." : "Update"}
+                  </button>
+                  {isUpdated && (
+                    <span role="status" className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[11px] font-semibold text-[#1d5634]">
+                      ✓ Updated!
+                    </span>
+                  )}
+                </form>
+
+                <div>
+                  <button type="button" onClick={() => setNotesFor(notesFor === lead.id ? null : lead.id)} className="text-xs text-[#9a5d52] underline">
+                    Notes ({lead.notes.length})
+                  </button>
+                  {notesFor === lead.id && (
+                    <div className="mt-2 space-y-2">
+                      {lead.notes.map((note, index) => (
+                        <p key={index} className="break-words rounded-lg bg-[#f7f1ee] p-2 text-xs leading-5">
+                          <span className="block text-[11px] text-[#9a5d52]">{date(note.at)}</span>
+                          {note.text}
+                        </p>
+                      ))}
+                      <form action={addLeadNote} className="flex gap-2">
+                        <input type="hidden" name="id" value={lead.id} />
+                        <input name="text" required maxLength={500} placeholder="Add note…" className={`${input} min-w-0 flex-1 py-1.5 text-xs`} />
+                        <button className="shrink-0 rounded-full bg-[#2e1520] px-3 py-1.5 text-xs text-white">Add</button>
+                      </form>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-[#f1e4df] pt-2">
+                  {digits ? (
+                    <a href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`} target="_blank" rel="noopener noreferrer" className={`${action} border border-[#2f6b4a] text-[#2f6b4a]`}>WhatsApp</a>
+                  ) : (
+                    <span className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>WhatsApp</span>
+                  )}
+                  {lead.email.trim() ? (
+                    <a href={`https://mail.zoho.com/zm/#mail/compose?to=${encodeURIComponent(lead.email.trim())}&subject=${encodeURIComponent(`Re: ${lead.subject}`)}`} target="_blank" rel="noopener noreferrer" onClick={copyEmail(lead.id, lead.email.trim())} className={`${action} border border-[#9a5d52] text-[#9a5d52]`}>Email</a>
+                  ) : (
+                    <span className={`${action} border border-[#dfc1b5] text-[#9a8a85]`}>Email</span>
+                  )}
+                  {copied === lead.id && <span role="status" className="rounded-full bg-[#2e1520] px-2 py-0.5 text-[10px] font-medium text-white">Copied email</span>}
+                  <form action={deleteEnquiry} className="ms-auto">
+                    <input type="hidden" name="id" value={lead.id} />
+                    <button className={`${action} px-2 text-[#b2453a] underline`}>Delete</button>
+                  </form>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+
+        {/* Desktop Pipeline Table (md: and up) */}
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full min-w-[1240px] table-fixed text-left text-[13px]">
             <colgroup>
               {LEAD_COLUMNS.map((width, index) => <col key={index} style={{ width }} />)}

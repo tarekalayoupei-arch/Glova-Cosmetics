@@ -21,11 +21,21 @@ const NAV: { id: Tab; label: string; icon: string }[] = [
   { id: "settings", label: "System Settings", icon: "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6" },
 ];
 
+const MOBILE_BOTTOM_NAV: { id: Tab; label: string; icon: string }[] = [
+  { id: "overview", label: "Overview", icon: "M3 12l9-8 9 8v8a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" },
+  { id: "orders", label: "Orders", icon: "M4 8h16v12H4zM4 8l2-4h12l2 4M10 12h4" },
+  { id: "warehouse", label: "Warehouse", icon: "M3 9h18v11H3zM7 9V5h10v4M7 13h4M7 16h7" },
+  { id: "products", label: "Products", icon: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12v9M4 7.5l8 4.5 8-4.5" },
+];
+
 const BADGE: Record<SearchItem["type"], string> = { Order: "bg-[#9a5d52]", Product: "bg-[#5b6b7a]", Customer: "bg-[#2f6b4a]", Lead: "bg-[#8a6d1f]" };
 
-export default function AdminShell({ brandName, tab, badges, index, children, actor, lowStockAlert = true }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole }; lowStockAlert?: boolean }) {
+const isDesktopViewport = () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
+
+export default function AdminShell({ brandName: _brandName, tab, badges, index, children, actor, lowStockAlert = true }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole }; lowStockAlert?: boolean }) {
   const [open, setOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [desktopHoverOpen, setDesktopHoverOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [term, setTerm] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -36,35 +46,43 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
       try {
         const saved = localStorage.getItem("glova_admin_sidebar_pinned") === "true";
         setPinned(saved);
-        setSidebarOpen(saved);
-      } catch { /* The sidebar remains closed when storage is unavailable. */ }
+      } catch { /* Sidebar remains unpinned when storage is unavailable. */ }
     });
     return () => window.cancelAnimationFrame(frame);
   }, []);
+
   function toggleSidebar() {
     window.clearTimeout(hoverTimer.current);
+    if (!isDesktopViewport()) {
+      setMobileDrawerOpen((current) => !current);
+      return;
+    }
     const next = !pinned;
     setPinned(next);
-    setSidebarOpen(next);
+    setDesktopHoverOpen(false);
     try { localStorage.setItem("glova_admin_sidebar_pinned", String(next)); } catch { /* Optional preference. */ }
   }
+
   function hoverOpen() {
-    if (pinned) return;
+    if (!isDesktopViewport() || pinned) return;
     window.clearTimeout(hoverTimer.current);
-    setSidebarOpen(true);
+    setDesktopHoverOpen(true);
   }
+
   function keepSidebarHovered() {
-    if (pinned || !sidebarOpen) return;
+    if (!isDesktopViewport() || pinned || !desktopHoverOpen) return;
     window.clearTimeout(hoverTimer.current);
   }
+
   function hoverClose() {
-    if (pinned) return;
+    if (!isDesktopViewport() || pinned) return;
     window.clearTimeout(hoverTimer.current);
-    hoverTimer.current = window.setTimeout(() => setSidebarOpen(false), 180);
+    hoverTimer.current = window.setTimeout(() => setDesktopHoverOpen(false), 180);
   }
+
   useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
 
-  // Alt+Shift+S (or "/") opens the global search. Ctrl+F is left to the browser.
+  // Alt+Shift+S (or "/") opens the global search. Esc closes open search or mobile drawer.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -81,11 +99,13 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
         setOpen(true);
       } else if (event.key === "Escape") {
         setOpen(false);
+        setMobileDrawerOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
   useEffect(() => {
     if (!open) return;
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
@@ -101,59 +121,177 @@ export default function AdminShell({ brandName, tab, badges, index, children, ac
     return list.slice(0, 12);
   }, [filteredIndex, term]);
 
-
   const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: badges.stock };
+
+  const mobileStateClass = mobileDrawerOpen
+    ? "visible translate-x-0 shadow-2xl"
+    : "pointer-events-none invisible -translate-x-full";
+  const desktopStateClass = pinned
+    ? "lg:pointer-events-auto lg:visible lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto lg:translate-x-0 lg:shadow-none"
+    : desktopHoverOpen
+      ? "lg:pointer-events-auto lg:visible lg:w-48 lg:translate-x-0 lg:shadow-xl"
+      : "lg:pointer-events-none lg:invisible lg:w-48 lg:-translate-x-full lg:shadow-none";
 
   return (
     <div className={`min-h-screen bg-[#f7f1ee] text-[#2e1520] ${pinned ? "lg:grid lg:grid-cols-[192px_minmax(0,1fr)]" : ""}`} style={{ "--cell": "0.8rem" } as CSSProperties}>
-      <aside onMouseEnter={keepSidebarHovered} onMouseLeave={hoverClose} aria-hidden={!pinned && !sidebarOpen} className={`bg-[#fdfaf8] text-[#2e1520] border-r border-[#e8d8d2] ${pinned ? "fixed inset-y-0 left-0 z-50 flex w-48 flex-col lg:sticky lg:top-0 lg:z-auto lg:h-dvh lg:w-auto" : `fixed inset-y-0 left-0 z-50 flex w-48 flex-col transition-transform duration-300 ${sidebarOpen ? "visible translate-x-0" : "pointer-events-none invisible -translate-x-full"}`}`}>
-        <div className="px-3 pb-2 pt-4"><p className="font-serif text-xl italic text-[#2e1520]">Glova Control</p></div>
-        <nav aria-label="Admin sections" className="flex flex-col gap-1 overflow-y-auto px-3 py-5">
+      {/* Mobile Dim Backdrop (< lg) */}
+      {mobileDrawerOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileDrawerOpen(false)}
+          className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] transition-opacity lg:hidden"
+        />
+      )}
+
+      {/* Slide-Over Sidebar Drawer on Mobile (w-72) · Pinned / Hover Sidebar on Desktop (lg:) */}
+      <aside
+        onMouseEnter={keepSidebarHovered}
+        onMouseLeave={hoverClose}
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-[#e8d8d2] bg-[#fdfaf8] text-[#2e1520] transition-transform duration-300 ${mobileStateClass} ${desktopStateClass}`}
+      >
+        <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-4 lg:px-3">
+          <div>
+            <p className="font-serif text-xl italic text-[#2e1520]">Glova Control</p>
+            <p className="text-[11px] text-[#6b5a56] lg:hidden">
+              {actor.name} · {actor.role === "super" ? "Super Admin" : actor.role === "warehouse" ? "Warehouse" : "B2B Sales"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(false)}
+            aria-label="Close navigation menu"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-[#dfc1b5] bg-white text-lg leading-none text-[#2e1520] lg:hidden"
+          >
+            ×
+          </button>
+        </div>
+
+        <nav aria-label="Admin sections" className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-4 lg:py-5">
           {allowedTabs.map((item) => {
             const active = tab === item.id;
             const count = counters[item.id];
             return (
-              <a key={item.id} href={`/admin?tab=${item.id}`} aria-current={active ? "page" : undefined} onClick={() => { if (!pinned) setSidebarOpen(false); }} className={`flex shrink-0 items-center gap-3 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs transition lg:justify-start ${active ? "border-s-2 border-[#9a5d52] bg-[#fdf0eb] font-semibold text-[#9a5d52]" : "text-[#6b5a56] hover:bg-[#fdf0eb] hover:text-[#9a5d52]"}`}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={item.icon} /></svg>
+              <a
+                key={item.id}
+                href={`/admin?tab=${item.id}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  if (!pinned) setDesktopHoverOpen(false);
+                }}
+                className={`flex shrink-0 items-center gap-3 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm transition lg:justify-start lg:py-1.5 lg:text-xs ${
+                  active
+                    ? "border-s-2 border-[#9a5d52] bg-[#fdf0eb] font-semibold text-[#9a5d52]"
+                    : "text-[#6b5a56] hover:bg-[#fdf0eb] hover:text-[#9a5d52]"
+                }`}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={item.icon} />
+                </svg>
                 <span className="flex-1">{item.label}</span>
                 {!!count && <span className="rounded-full bg-[#e3b3a8] px-2 py-0.5 text-[11px] font-semibold leading-4 text-[#2e1520]">{count}</span>}
               </a>
             );
           })}
         </nav>
-        <div className="mt-auto hidden items-center justify-between gap-2 px-3 pb-4 pt-3 text-xs lg:flex">
+
+        <div className="mt-auto flex items-center justify-between gap-2 border-t border-[#f1e4df] px-4 py-3.5 text-xs lg:border-t-0 lg:px-3 lg:pb-4 lg:pt-3">
           <a href="/" target="_blank" rel="noreferrer" className="text-[#9a5d52] underline underline-offset-4">View site ↗</a>
           <form action={logout}><button className="text-[#9a5d52] underline underline-offset-4">Logout</button></form>
         </div>
       </aside>
 
       <div className="min-w-0">
-        <header className="sticky top-0 z-30 flex flex-wrap items-center gap-3 border-b border-[#dfc1b5]/60 bg-[#f7f1ee]/95 px-4 py-3 backdrop-blur lg:px-8">
-          <button type="button" onMouseEnter={hoverOpen} onMouseLeave={hoverClose} onClick={toggleSidebar} aria-label={pinned || sidebarOpen ? "Close navigation sidebar" : "Open navigation sidebar"} aria-expanded={pinned || sidebarOpen} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#dfc1b5] bg-white text-xl text-[#2e1520] shadow-sm transition hover:border-[#9a5d52]">☰</button>
-          <button type="button" onClick={() => { setTerm(""); setOpen(true); }} className="flex min-w-0 flex-1 items-center gap-3 rounded-full border border-[#dfc1b5] bg-white px-4 py-2.5 text-start text-sm text-[#6b5a56] transition hover:border-[#9a5d52] lg:max-w-xl">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.8-3.8" /></svg>
-            <span className="truncate">Search orders, products, customers, leads…</span>
+        <header className="sticky top-0 z-30 flex items-center gap-2.5 border-b border-[#dfc1b5]/60 bg-[#f7f1ee]/95 px-3.5 py-2.5 backdrop-blur sm:gap-3 sm:px-4 sm:py-3 lg:px-8">
+          <button
+            type="button"
+            onMouseEnter={hoverOpen}
+            onMouseLeave={hoverClose}
+            onClick={toggleSidebar}
+            aria-label={mobileDrawerOpen || pinned || desktopHoverOpen ? "Close navigation sidebar" : "Open navigation sidebar"}
+            aria-expanded={mobileDrawerOpen || pinned || desktopHoverOpen}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#dfc1b5] bg-white text-xl text-[#2e1520] shadow-sm transition hover:border-[#9a5d52]"
+          >
+            ☰
+          </button>
+          <button
+            type="button"
+            onClick={() => { setTerm(""); setOpen(true); }}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-full border border-[#dfc1b5] bg-white px-3.5 py-2 text-start text-xs text-[#6b5a56] transition hover:border-[#9a5d52] sm:gap-3 sm:px-4 sm:py-2.5 sm:text-sm lg:max-w-xl"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true" className="shrink-0">
+              <circle cx="11" cy="11" r="6.5" />
+              <path d="m20 20-3.8-3.8" />
+            </svg>
+            <span className="truncate">Search orders, products, leads…</span>
             <kbd className="ms-auto hidden rounded border border-[#dfc1b5] px-1.5 text-[11px] text-[#9a5d52] sm:block">Alt+Shift+S</kbd>
           </button>
-          <div className="flex items-center gap-3 text-sm"><span className="hidden text-xs text-[#6b5a56] md:inline">{actor.name} · {actor.role === "super" ? "Super Admin" : actor.role === "warehouse" ? "Warehouse" : "B2B Sales"}</span>
+          <div className="flex shrink-0 items-center gap-2.5 text-xs sm:gap-3 sm:text-sm">
+            <span className="hidden text-xs text-[#6b5a56] md:inline">
+              {actor.name} · {actor.role === "super" ? "Super Admin" : actor.role === "warehouse" ? "Warehouse" : "B2B Sales"}
+            </span>
             <a href="/" target="_blank" rel="noreferrer" className="hidden text-[#9a5d52] underline underline-offset-4 lg:inline">View site ↗</a>
-            {actor.role === "super" && <a href="/admin?tab=settings" className="text-[#9a5d52] underline underline-offset-4 lg:hidden">Settings</a>}
+            {actor.role === "super" && <a href="/admin?tab=settings" className="hidden text-[#9a5d52] underline underline-offset-4 sm:inline lg:hidden">Settings</a>}
             <form action={logout} className="lg:hidden"><button className="text-[#9a5d52] underline underline-offset-4">Logout</button></form>
           </div>
         </header>
 
-        <main className="mx-auto max-w-[1500px] px-4 py-6 lg:px-8 lg:py-8">{lowStockAlert && badges.stock > 0 && <div role="alert" className="mb-4 rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-4 py-2.5 text-xs font-medium text-[#5b4310]">Low-stock alert: {badges.stock} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.</div>}{children}</main>
+        <main className="mx-auto max-w-[1500px] px-3.5 pt-4 pb-20 sm:px-4 sm:pt-6 lg:px-8 lg:py-8">
+          {lowStockAlert && badges.stock > 0 && (
+            <div role="alert" className="mb-4 rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-3.5 py-2.5 text-xs font-medium text-[#5b4310]">
+              Low-stock alert: {badges.stock} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.
+            </div>
+          )}
+          {children}
+        </main>
       </div>
 
+      {/* Sticky Mobile Bottom Quick-Nav Bar (< lg) */}
+      <nav
+        aria-label="Mobile quick navigation"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-[#dfc1b5]/80 bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/90 shadow-[0_-2px_12px_rgba(46,21,32,0.06)] lg:hidden"
+      >
+        <div className="mx-auto grid max-w-lg grid-cols-4">
+          {MOBILE_BOTTOM_NAV.map((item) => {
+            const active = tab === item.id;
+            const count = counters[item.id];
+            return (
+              <a
+                key={item.id}
+                href={`/admin?tab=${item.id}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setMobileDrawerOpen(false)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] transition ${
+                  active ? "font-semibold text-[#9a5d52]" : "font-medium text-[#6b5a56] hover:text-[#2e1520]"
+                }`}
+              >
+                {active && <span aria-hidden="true" className="absolute inset-x-4 top-0 h-0.5 rounded-b-full bg-[#9a5d52]" />}
+                <span className="relative inline-flex">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={active ? "2" : "1.7"} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={item.icon} />
+                  </svg>
+                  {!!count && (
+                    <span className="absolute -right-2.5 -top-1.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[#9a5d52] px-1 text-[9px] font-bold leading-4 text-white">
+                      {count}
+                    </span>
+                  )}
+                </span>
+                <span className="truncate">{item.label}</span>
+              </a>
+            );
+          })}
+        </div>
+      </nav>
+
       {open && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#2e1520]/60 p-4 backdrop-blur-sm" onClick={() => setOpen(false)}>
-          <div role="dialog" aria-modal="true" aria-label="Global search" className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#2e1520]/60 p-3 backdrop-blur-sm sm:p-4" onClick={() => setOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-label="Global search" className="max-h-[90vh] w-[95vw] max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="flex items-center gap-3 border-b border-[#dfc1b5]/60 px-4 py-3">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.8-3.8" /></svg>
               <input ref={inputRef} value={term} onChange={(event) => setTerm(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && results[0]) window.location.assign(results[0].href); }} placeholder="Search by order #, name, e-mail, phone, product or company…" className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
-              <button type="button" onClick={() => setOpen(false)} aria-label="Close search" className="h-8 w-8 rounded-full border border-[#dfc1b5] text-lg leading-none">×</button>
+              <button type="button" onClick={() => setOpen(false)} aria-label="Close search" className="h-8 w-8 shrink-0 rounded-full border border-[#dfc1b5] text-lg leading-none">×</button>
             </div>
-            <ul className="max-h-[60vh] overflow-y-auto p-2">
+            <ul className="max-h-[65vh] overflow-y-auto p-2">
               {results.length === 0 && <li className="px-4 py-8 text-center text-sm text-[#6b5a56]">No matches.</li>}
               {results.map((item, position) => (
                 <li key={`${item.type}-${item.href}-${position}`}>

@@ -21,9 +21,45 @@ const HIDDEN_MARKER = "#wms-hidden";
 const ACTIVE_MARKER = "#wms-active";
 
 const stripGlvPrefix = (value: string) => value.replace(/^\s*GLV-/i, "");
-const cleanBarcode = (value: string) => stripGlvPrefix(value.trim()).trim();
+const cleanBarcode = (value: string) => stripGlvPrefix(value.trim()).replace(/[\s-]+/g, "").trim();
 const cleanImageUrl = (value: string) => value.replace(/#wms-(?:hidden|active)$/i, "").trim();
-const normalizeCode = (value: string) => cleanBarcode(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+
+function normalizeBarcode(code: string): string {
+  const cleaned = code
+    .trim()
+    .replace(/^GLV-/i, "")
+    .replace(/[\s-]+/g, "")
+    .replace(/[^a-z0-9]/gi, "")
+    .toLowerCase();
+  if (!cleaned) return "";
+  return cleaned.replace(/^0+/, "") || "0";
+}
+
+function deriveInnerEanFromItf14(code: string): string | null {
+  const digits = code.trim().replace(/[\s-]+/g, "");
+  if (!/^\d{14}$/.test(digits)) return null;
+  if (digits.startsWith("0")) return digits.slice(1);
+  const inner12 = digits.slice(1, 13);
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) {
+    sum += i % 2 === 0 ? Number(inner12[i]) : Number(inner12[i]) * 3;
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return `${inner12}${check}`;
+}
+
+function barcodesMatch(a: string, b: string): boolean {
+  const normA = normalizeBarcode(a);
+  const normB = normalizeBarcode(b);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  const itfA = deriveInnerEanFromItf14(a);
+  if (itfA && normalizeBarcode(itfA) === normB) return true;
+  const itfB = deriveInnerEanFromItf14(b);
+  if (itfB && normalizeBarcode(itfB) === normA) return true;
+  return false;
+}
+
 const createClientBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 const stockValue = (batch: WarehouseBatch) => warehouseUnits(batch) * (batch.costPrice ?? 0);
 const money = (fils: number) => `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -48,13 +84,24 @@ function normalizeBatch(raw: WarehouseBatch & { hidden?: boolean }): WarehouseBa
 }
 
 function findMatchingWarehouseBatch(product: ProductRow, currentBatches: WarehouseBatchRow[]): WarehouseBatchRow | undefined {
-  const defaultCode = normalizeCode(String(product.id));
+  const productExt = product as ProductRow & { barcode?: string; sku?: string };
+  const candidateCodes = [String(product.id), productExt.barcode || "", productExt.sku || ""].filter(Boolean);
   const lowerTitle = product.name.trim().toLowerCase();
   return currentBatches.find((batch) => {
     if (batch.productId === product.id) return true;
-    const batchCode = normalizeCode(batch.barcode);
-    if (batchCode && batchCode === defaultCode) return true;
+    if (candidateCodes.some((candidate) => barcodesMatch(batch.barcode, candidate))) return true;
     if (lowerTitle && batch.title.trim().toLowerCase() === lowerTitle) return true;
+    return false;
+  });
+}
+
+function findMatchingStoreProduct(code: string, storeProducts: ProductRow[]): ProductRow | undefined {
+  if (!normalizeBarcode(code)) return undefined;
+  return storeProducts.find((product) => {
+    const productExt = product as ProductRow & { barcode?: string; sku?: string };
+    if (barcodesMatch(code, String(product.id))) return true;
+    if (productExt.barcode && barcodesMatch(code, productExt.barcode)) return true;
+    if (productExt.sku && barcodesMatch(code, productExt.sku)) return true;
     return false;
   });
 }
@@ -751,7 +798,10 @@ type DetectedBarcode = { rawValue?: string };
 type BrowserBarcodeDetector = {
   detect: (source: ImageBitmapSource) => Promise<DetectedBarcode[]>;
 };
-type BrowserBarcodeDetectorConstructor = new (options?: { formats?: string[] }) => BrowserBarcodeDetector;
+type BrowserBarcodeDetectorConstructor = {
+  new (options?: { formats?: string[] }): BrowserBarcodeDetector;
+  getSupportedFormats?: () => Promise<string[]>;
+};
 
 const BARCODE_FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"];
 
@@ -760,8 +810,15 @@ function getBarcodeDetectorCtor(): BrowserBarcodeDetectorConstructor | null {
   return (window as Window & { BarcodeDetector?: BrowserBarcodeDetectorConstructor }).BarcodeDetector ?? null;
 }
 
-function createBarcodeDetector(DetectorCtor: BrowserBarcodeDetectorConstructor): BrowserBarcodeDetector {
+async function createBarcodeDetector(DetectorCtor: BrowserBarcodeDetectorConstructor): Promise<BrowserBarcodeDetector> {
   try {
+    if (typeof DetectorCtor.getSupportedFormats === "function") {
+      const supported = await DetectorCtor.getSupportedFormats();
+      const filtered = BARCODE_FORMATS.filter((fmt) => supported.includes(fmt));
+      if (filtered.length > 0) {
+        return new DetectorCtor({ formats: filtered });
+      }
+    }
     return new DetectorCtor({ formats: BARCODE_FORMATS });
   } catch {
     return new DetectorCtor();
@@ -773,7 +830,7 @@ async function decodeBarcodeFromPhoto(file: File): Promise<{ code: string | null
   if (!DetectorCtor) {
     return { code: null, unsupported: true };
   }
-  const detector = createBarcodeDetector(DetectorCtor);
+  const detector = await createBarcodeDetector(DetectorCtor);
 
   const bitmap = await createImageBitmap(file);
   try {
@@ -1290,27 +1347,46 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     window.requestAnimationFrame(() => scrollVisibleBatchIntoView(batchId));
   }
 
+  async function handlePasteTitle() {
+    let pasted = "";
+    try {
+      if (navigator.clipboard?.readText) {
+        pasted = (await navigator.clipboard.readText()).trim();
+      }
+    } catch {
+      /* Clipboard read permission blocked — fall back to prompt */
+    }
+    if (!pasted && typeof window !== "undefined") {
+      const manual = window.prompt("Paste product title:");
+      pasted = (manual || "").trim();
+    }
+    if (!pasted) return;
+    setQuickTitle(pasted);
+    setScanSheet((prev) => (prev ? { ...prev, title: pasted } : prev));
+  }
+
   const resolveBarcodeLookup = useCallback(async (
     rawInput: string,
     options: { openSheet?: boolean; origin?: "photo" | "video" | "manual" } = { openSheet: true, origin: "manual" },
   ) => {
     const code = cleanBarcode(rawInput);
-    if (!code) return;
+    const codeNorm = normalizeBarcode(code);
+    if (!code || !codeNorm) return;
     if (options.origin) lastScanOriginRef.current = options.origin;
+
+    // Always populate Quick Add Barcode immediately
     setQuickBarcode(code);
 
     const shouldOpenSheet = options.openSheet !== false;
-    const defaultGoogleUrl = `https://www.google.com/search?q=${encodeURIComponent(`${code} skincare cosmetics`)}`;
-    const codeNorm = normalizeCode(code);
+    const defaultGoogleUrl = `https://www.google.com/search?q=${encodeURIComponent(code)}`;
 
-    // 1. Check local Warehouse Inventory batches first
-    const localBatch = batchesRef.current.find(
-      (batch) => Boolean(codeNorm) && normalizeCode(batch.barcode) === codeNorm,
-    );
+    // 1. Check local Warehouse Inventory batches first using strict normalizeBarcode (+ ITF-14 inner EAN match)
+    const localBatch = batchesRef.current.find((batch) => barcodesMatch(code, batch.barcode));
     if (localBatch) {
       const batchImg = cleanImageUrl(localBatch.image) || productById.get(localBatch.productId)?.image || "";
       const resolvedBrand = brandOf(localBatch);
       const costStr = localBatch.costPrice != null ? (localBatch.costPrice / 100).toFixed(2) : "";
+      setQuickBarcode(cleanBarcode(localBatch.barcode) || code);
       setQuickTitle(localBatch.title);
       setQuickBrand(resolvedBrand);
       setQuickImage(batchImg);
@@ -1324,7 +1400,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
       if (shouldOpenSheet) {
         setScanSheet({
-          code,
+          code: cleanBarcode(localBatch.barcode) || code,
           loading: false,
           mode: "existing",
           existingBatchId: localBatch.id,
@@ -1350,26 +1426,31 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       return;
     }
 
-    // 2. Check Store Catalog Products second
-    const localProduct = list.find(
-      (product) => Boolean(codeNorm) && normalizeCode(String(product.id)) === codeNorm,
-    );
+    // 2. Check Store Catalog Products second using strict normalizeBarcode
+    const localProduct = findMatchingStoreProduct(code, list);
     if (localProduct) {
       const displayTitle =
-        localProduct.brand && !localProduct.name.toLowerCase().startsWith(localProduct.brand.toLowerCase())
+        localProduct.brand && !localProduct.name.toLowerCase().includes(localProduct.brand.toLowerCase())
           ? `${localProduct.brand} · ${localProduct.name}`
           : localProduct.name;
       const econCost = economics[localProduct.id]?.costPrice ?? localProduct.costPrice ?? null;
       const costStr = econCost != null ? (econCost / 100).toFixed(2) : "";
       const imgUrl = cleanImageUrl(localProduct.image || "");
+      setQuickBarcode(code);
       setQuickProductId(String(localProduct.id));
       setQuickBrand(localProduct.brand || "");
       setQuickTitle(displayTitle);
       setQuickImage(imgUrl);
       setQuickCost(costStr);
+
+      // Also check if another warehouse batch is already linked to this store productId
+      const linkedWarehouseBatch = batchesRef.current.find((item) => item.productId === localProduct.id);
       setLookupStatus({
         tone: "success",
-        message: `✓ Matched Store Product: ${displayTitle}`,
+        message: linkedWarehouseBatch
+          ? `✓ Already in Warehouse ("${linkedWarehouseBatch.title}")`
+          : `✓ Matched Store Product: ${displayTitle}`,
+        matchedBatchId: linkedWarehouseBatch?.id,
       });
 
       if (shouldOpenSheet) {
@@ -1377,19 +1458,19 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           code,
           loading: false,
           mode: "existing",
-          existingBatchId: null,
+          existingBatchId: linkedWarehouseBatch?.id ?? null,
           productId: localProduct.id,
-          title: displayTitle,
+          title: linkedWarehouseBatch?.title || displayTitle,
           brand: localProduct.brand || "",
-          imageUrl: imgUrl,
-          currentStock: Math.max(0, localProduct.stock ?? 0),
-          sourceLabel: "Matched Store Product",
+          imageUrl: cleanImageUrl(linkedWarehouseBatch?.image || "") || imgUrl,
+          currentStock: linkedWarehouseBatch ? warehouseUnits(linkedWarehouseBatch) : Math.max(0, localProduct.stock ?? 0),
+          sourceLabel: linkedWarehouseBatch ? "Already in Warehouse" : "Matched Store Product",
           googleUrl: defaultGoogleUrl,
           boxes: "0",
-          unitsPerBox: "1",
+          unitsPerBox: String(Math.max(1, linkedWarehouseBatch?.unitsPerBox || 1)),
           looseUnits: "1",
-          expiry: "",
-          costAed: costStr,
+          expiry: linkedWarehouseBatch?.expiry || "",
+          costAed: linkedWarehouseBatch?.costPrice != null ? (linkedWarehouseBatch.costPrice / 100).toFixed(2) : costStr,
         });
       } else {
         window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
@@ -1397,8 +1478,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       return;
     }
 
-    // 3. Query multi-source K-Beauty lookup via /api/barcode-lookup
+    // 3. Query universal multi-sector lookup via /api/barcode-lookup
     setLookupBusy(true);
+    setQuickTitle("");
+    setQuickBrand("");
+    setQuickImage("");
     setLookupStatus({ tone: "info", message: "Looking up product..." });
     if (shouldOpenSheet) {
       setScanSheet({
@@ -1457,10 +1541,12 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           if (!matchedImage && catalogByTitle.image) matchedImage = cleanImageUrl(catalogByTitle.image);
         }
 
+        // Auto-populate ALL THREE fields in Quick Add Row: barcode, title (brand + product name), and imageUrl
+        setQuickBarcode(code);
         setQuickBrand(foundBrand);
         setQuickTitle(combinedTitle);
         setQuickImage(matchedImage);
-        if (matchedProductId) setQuickProductId(String(matchedProductId));
+        setQuickProductId(matchedProductId ? String(matchedProductId) : "0");
         if (matchedCostStr) setQuickCost(matchedCostStr);
 
         const existingForCatalog = matchedProductId
@@ -1469,7 +1555,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
         setLookupStatus({
           tone: "success",
-          message: `✓ Auto-filled${data.source ? ` via ${data.source}` : ""}${foundBrand ? ` (${foundBrand})` : ""}: ${combinedTitle}`,
+          message: `✓ Auto-filled${data.source ? ` via ${data.source}` : ""}: ${combinedTitle}`,
           googleUrl: resolvedGoogleUrl,
         });
 
@@ -1494,13 +1580,14 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               costAed: existingForCatalog.costPrice != null ? (existingForCatalog.costPrice / 100).toFixed(2) : matchedCostStr,
             });
           } else {
+            // Auto-populate ALL THREE fields in Instant Scan Result Sheet: code, title (brand + product name), and imageUrl
             setScanSheet({
               code,
               loading: false,
               mode: catalogByTitle ? "existing" : "new",
               existingBatchId: null,
               productId: matchedProductId,
-              title: foundTitle || combinedTitle,
+              title: combinedTitle,
               brand: foundBrand || catalogByTitle?.brand || "",
               imageUrl: matchedImage,
               currentStock: catalogByTitle ? Math.max(0, catalogByTitle.stock ?? 0) : 0,
@@ -1519,9 +1606,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           window.requestAnimationFrame(() => quickBoxesRef.current?.focus());
         }
       } else {
+        setQuickBarcode(code);
         setLookupStatus({
           tone: "warn",
-          message: `Barcode ${code} not found in public databases.`,
+          message: `Barcode ${code} not yet indexed online — use Paste Title or Search Google.`,
           googleUrl: resolvedGoogleUrl,
         });
         if (shouldOpenSheet) {
@@ -1535,7 +1623,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
             brand: "",
             imageUrl: "",
             currentStock: 0,
-            sourceLabel: "New Barcode — Enter Details",
+            sourceLabel: "New Barcode — Enter or Paste Title",
             googleUrl: resolvedGoogleUrl,
             boxes: "1",
             unitsPerBox: "1",
@@ -1548,6 +1636,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         }
       }
     } catch {
+      setQuickBarcode(code);
       setLookupStatus({
         tone: "warn",
         message: `Could not reach barcode lookup service for ${code}.`,
@@ -1564,7 +1653,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           brand: "",
           imageUrl: "",
           currentStock: 0,
-          sourceLabel: "New Barcode — Enter Details",
+          sourceLabel: "New Barcode — Enter or Paste Title",
           googleUrl: defaultGoogleUrl,
           boxes: "1",
           unitsPerBox: "1",
@@ -1640,7 +1729,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         ? batchesRef.current.find((item) => item.id === scanSheet.existingBatchId)
         : undefined) ??
       batchesRef.current.find(
-        (item) => Boolean(code) && normalizeCode(item.barcode) === normalizeCode(code),
+        (item) => Boolean(code) && barcodesMatch(code, item.barcode),
       );
 
     // Trigger next scan synchronously inside the user gesture so mobile browsers open native camera immediately
@@ -1762,9 +1851,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
     setQuickSubmitting(true);
     try {
-      const codeNorm = normalizeCode(barcode);
       const existing = batchesRef.current.find(
-        (batch) => Boolean(codeNorm) && normalizeCode(batch.barcode) === codeNorm,
+        (batch) => Boolean(normalizeBarcode(barcode)) && barcodesMatch(barcode, batch.barcode),
       );
 
       if (existing) {
@@ -1918,7 +2006,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           return;
         }
 
-        const detector = createBarcodeDetector(DetectorCtor);
+        const detector = await createBarcodeDetector(DetectorCtor);
+        if (cancelled) return;
         setScannerStatus("Live 1080p autofocus active — hold barcode steady in frame…");
         let busyFrame = false;
         scanIntervalRef.current = window.setInterval(() => {
@@ -2307,16 +2396,36 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         <section className="rounded-2xl border border-[#dfc1b5]/60 bg-white px-3.5 py-3 shadow-xs lg:py-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-serif text-lg italic text-[#9a5d52]">3 · Quick Barcode / Manual Add Row</h2>
-            {lookupBusy && (
-              <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-2.5 py-0.5 text-[11px] font-medium text-[#9a5d52]">
-                <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-[#9a5d52]/30 border-t-[#9a5d52]" aria-hidden="true" />
-                Looking up product...
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {lookupBusy && (
+                <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-2.5 py-0.5 text-[11px] font-medium text-[#9a5d52]">
+                  <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-[#9a5d52]/30 border-t-[#9a5d52]" aria-hidden="true" />
+                  Looking up product...
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void handlePasteTitle()}
+                title="Paste copied product title from clipboard"
+                className="inline-flex items-center gap-1 rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-2.5 py-0.5 text-[11px] font-semibold text-[#4a2535] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb]"
+              >
+                📋 Paste Title
+              </button>
+              {cleanBarcode(quickBarcode) && (
+                <a
+                  href={lookupStatus?.googleUrl || `https://www.google.com/search?q=${encodeURIComponent(cleanBarcode(quickBarcode))}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#9a5d52] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                >
+                  Search Google ↗
+                </a>
+              )}
+            </div>
           </div>
 
-          <form onSubmit={(event) => void handleQuickAddSubmit(event)} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex lg:flex-nowrap lg:items-end lg:gap-1.5 xl:gap-2">
-            <div className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-44">
+          <form onSubmit={(event) => void handleQuickAddSubmit(event)} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex lg:flex-nowrap lg:items-end lg:gap-1.5">
+            <div className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-38 xl:w-42">
               <span className={quickLabel}>BARCODE / SKU</span>
               <div className="flex items-center gap-1">
                 <input
@@ -2328,7 +2437,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     if (event.key === "Enter") {
                       event.preventDefault();
                       const cleaned = cleanBarcode(event.currentTarget.value);
-                      if (cleaned) void resolveBarcodeLookup(cleaned, { openSheet: true, origin: "manual" });
+                      if (cleaned) void resolveBarcodeLookup(cleaned, { openSheet: false, origin: "manual" });
                     }
                   }}
                   placeholder="Scan barcode"
@@ -2338,7 +2447,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 <label
                   title="Take Photo / Scan barcode (high-res rear camera)"
                   aria-label="Take Photo / Scan barcode"
-                  className="inline-flex h-[34px] w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#9a5d52] bg-[#fdf0eb] text-sm text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white lg:h-[30px] lg:w-8"
+                  className="inline-flex h-[34px] w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#9a5d52] bg-[#fdf0eb] text-sm text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white lg:h-[30px] lg:w-7"
                 >
                   📷
                   <input
@@ -2358,14 +2467,14 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   onClick={() => openCameraScanner(true)}
                   aria-label="Open live video scanner"
                   title="Live 1080p Camera Video / Manual Scanner"
-                  className="inline-flex h-[34px] w-8 shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-xs text-[#6b5a56] transition hover:border-[#9a5d52] hover:text-[#2e1520] lg:h-[30px] lg:w-7"
+                  className="inline-flex h-[34px] w-7 shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-xs text-[#6b5a56] transition hover:border-[#9a5d52] hover:text-[#2e1520] lg:h-[30px] lg:w-7"
                 >
                   🎥
                 </button>
               </div>
             </div>
 
-            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:min-w-[140px] lg:flex-1">
+            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:min-w-[135px] lg:flex-1">
               <span className={quickLabel}>PRODUCT TITLE</span>
               <input
                 ref={quickTitleRef}
@@ -2373,13 +2482,38 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 required
                 value={quickTitle}
                 onChange={(event) => setQuickTitle(event.currentTarget.value)}
-                placeholder="Product title"
+                placeholder="Brand · Product title"
                 aria-label="Product title"
-                className={`${input} w-full py-2 lg:min-w-[140px] lg:py-1.5`}
+                className={`${input} w-full py-2 lg:min-w-[135px] lg:py-1.5`}
               />
             </label>
 
-            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-32 xl:w-36">
+            <div className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-32 xl:w-36">
+              <span className={quickLabel}>PRODUCT IMAGE</span>
+              <div className="flex items-center gap-1.5">
+                {quickImage ? (
+                  <img
+                    src={quickImage}
+                    alt={quickTitle || "Product thumbnail"}
+                    className="h-[34px] w-[34px] min-w-[34px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-0.5 lg:h-[30px] lg:w-[30px] lg:min-w-[30px]"
+                  />
+                ) : (
+                  <span className="flex h-[34px] w-[34px] min-w-[34px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-[#fdfaf8] text-[9px] font-semibold text-[#9a5d52] lg:h-[30px] lg:w-[30px] lg:min-w-[30px]">
+                    IMG
+                  </span>
+                )}
+                <input
+                  name="imageUrl"
+                  value={quickImage}
+                  onChange={(event) => setQuickImage(event.currentTarget.value)}
+                  placeholder="Image URL (auto)"
+                  aria-label="Product image URL"
+                  className={`${input} min-w-0 flex-1 py-2 lg:py-1.5`}
+                />
+              </div>
+            </div>
+
+            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-28 xl:w-32">
               <span className={quickLabel}>CATALOG LINK</span>
               <select
                 name="productId"
@@ -2393,19 +2527,23 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   const value = economics[numericId]?.costPrice ?? linked?.costPrice;
                   setQuickCost(value == null ? "" : (value / 100).toFixed(2));
                   if (linked) {
-                    if (!quickTitle.trim()) setQuickTitle(linked.name);
+                    const formattedTitle =
+                      linked.brand && !linked.name.toLowerCase().includes(linked.brand.toLowerCase())
+                        ? `${linked.brand} · ${linked.name}`
+                        : linked.name;
+                    if (!quickTitle.trim()) setQuickTitle(formattedTitle);
                     if (!quickBrand.trim()) setQuickBrand(linked.brand || "");
                     if (!quickImage.trim() && linked.image) setQuickImage(linked.image);
                   }
                 }}
-                className={`${input} w-full truncate py-2 lg:w-32 lg:py-1.5 xl:w-36`}
+                className={`${input} w-full truncate py-2 lg:w-28 lg:py-1.5 xl:w-32`}
               >
                 <option value="0">No catalog link</option>
                 {list.map((product) => <option key={product.id} value={product.id}>{product.brand} · {product.name}</option>)}
               </select>
             </label>
 
-            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20">
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-16 xl:w-20">
               <span className={quickLabel}>BOXES</span>
               <input
                 ref={quickBoxesRef}
@@ -2417,11 +2555,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 min="0"
                 placeholder="Boxes"
                 aria-label="Boxes"
-                className={`${input} w-full py-2 lg:w-20 lg:py-1.5`}
+                className={`${input} w-full py-2 lg:w-16 lg:py-1.5 xl:w-20`}
               />
             </label>
 
-            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20 xl:w-24">
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20">
               <span className={quickLabel}>UNITS/BOX</span>
               <input
                 name="unitsPerBox"
@@ -2432,11 +2570,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 min="1"
                 placeholder="Units/Box"
                 aria-label="Units / Box"
-                className={`${input} w-full py-2 lg:w-20 lg:py-1.5 xl:w-24`}
+                className={`${input} w-full py-2 lg:w-20 lg:py-1.5`}
               />
             </label>
 
-            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20">
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-16 xl:w-20">
               <span className={quickLabel}>LOOSE</span>
               <input
                 name="looseUnits"
@@ -2447,11 +2585,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 min="0"
                 placeholder="Loose"
                 aria-label="Loose"
-                className={`${input} w-full py-2 lg:w-20 lg:py-1.5`}
+                className={`${input} w-full py-2 lg:w-16 lg:py-1.5 xl:w-20`}
               />
             </label>
 
-            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20 xl:w-24">
+            <label className="col-span-1 flex min-w-0 flex-col gap-1 lg:w-20">
               <span className={quickLabel}>COST AED</span>
               <input
                 id="quick-cost"
@@ -2464,11 +2602,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 step="0.01"
                 placeholder="Cost AED"
                 aria-label="Cost AED"
-                className={`${input} w-full py-2 lg:w-20 lg:py-1.5 xl:w-24`}
+                className={`${input} w-full py-2 lg:w-20 lg:py-1.5`}
               />
             </label>
 
-            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-28 xl:w-32">
+            <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-28 xl:w-30">
               <span className={quickLabel}>EXPIRY</span>
               <input
                 name="expiry"
@@ -2476,20 +2614,20 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 value={quickExpiry}
                 onChange={(event) => setQuickExpiry(event.currentTarget.value)}
                 aria-label="Expiry date"
-                className={`${input} w-full py-2 lg:w-28 lg:py-1.5 xl:w-32`}
+                className={`${input} w-full py-2 lg:w-28 lg:py-1.5 xl:w-30`}
               />
             </label>
 
             <button
               type="submit"
               disabled={quickSubmitting}
-              className="col-span-2 shrink-0 whitespace-nowrap rounded-full bg-[#2e1520] px-4 py-2.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50 sm:col-span-2 lg:py-1.5"
+              className="col-span-2 shrink-0 whitespace-nowrap rounded-full bg-[#2e1520] px-3.5 py-2.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50 sm:col-span-2 lg:py-1.5"
             >
               {quickSubmitting ? "Saving..." : "Add / Sync"}
             </button>
           </form>
 
-          {/* Auto-Lookup Result Preview Bar (Product Image + Brand + Status / Google Fallback) */}
+          {/* Auto-Lookup Result Preview Bar (Live Thumbnail + Brand + Paste Title + Search Google) */}
           {(lookupStatus || quickImage || quickBrand) && (
             <div
               role="status"
@@ -2505,7 +2643,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 <img
                   src={quickImage}
                   alt={quickTitle || "Looked up product"}
-                  className="h-10 w-10 min-w-[40px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-0.5"
+                  className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-0.5"
                 />
               )}
               {quickBrand && (
@@ -2523,6 +2661,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   Jump to row ↓
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => void handlePasteTitle()}
+                className="inline-flex items-center gap-1 rounded-full border border-[#dfc1b5] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#4a2535] transition hover:border-[#9a5d52]"
+              >
+                📋 Paste Title
+              </button>
               {lookupStatus?.googleUrl && (
                 <a
                   href={lookupStatus.googleUrl}
@@ -3194,7 +3339,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
                 <span className="inline-block h-7 w-7 animate-spin rounded-full border-3 border-[#dfc1b5] border-t-[#9a5d52]" aria-hidden="true" />
                 <p className="text-xs font-medium text-[#6b5a56]">
-                  Querying Open Beauty Facts, Open Products Facts, UPCitemdb &amp; K-Beauty web search…
+                  Searching Open Food Facts, Open Beauty Facts, Open Products Facts, UPCitemdb &amp; global web registries…
                 </p>
               </div>
             ) : scanSheet.mode === "existing" ? (
@@ -3347,48 +3492,98 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               </div>
             ) : (
               <div className="mt-3.5 space-y-3.5">
-                {/* New Barcode Auto-Fetched Preview + Search Google Fallback */}
-                <div className="flex items-start gap-3 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3">
-                  {scanSheet.imageUrl ? (
-                    <img
-                      src={scanSheet.imageUrl}
-                      alt={scanSheet.title || "Scanned product"}
-                      className="h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
-                    />
-                  ) : (
-                    <span className="flex h-16 w-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
-                      NEW
-                    </span>
-                  )}
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <label className="block">
-                      <span className={quickLabel}>PRODUCT TITLE</span>
-                      <input
-                        value={scanSheet.title}
-                        onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, title: event.target.value } : prev))}
-                        placeholder="Enter or edit product title…"
-                        className={`${input} mt-0.5 w-full py-2 text-xs font-semibold`}
+                {/* Auto-Populated Barcode + Title + Product Image (Live Thumbnail Preview) + Paste Title / Search Google */}
+                <div className="space-y-2.5 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3">
+                  <div className="flex items-start gap-3">
+                    {scanSheet.imageUrl ? (
+                      <img
+                        src={scanSheet.imageUrl}
+                        alt={scanSheet.title || "Scanned product"}
+                        className="h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
                       />
-                    </label>
-                    <div className="flex flex-wrap items-end gap-2">
-                      <label className="min-w-[120px] flex-1">
-                        <span className={quickLabel}>BRAND</span>
+                    ) : (
+                      <span className="flex h-16 w-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
+                        IMG
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <label className="block">
+                        <span className={quickLabel}>BARCODE / EAN / ITF-14</span>
                         <input
-                          value={scanSheet.brand}
-                          onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, brand: event.target.value } : prev))}
-                          placeholder="e.g. ANUA, MEDICUBE"
-                          className={`${input} mt-0.5 w-full py-1.5 text-xs`}
+                          name="barcode"
+                          value={scanSheet.code}
+                          onChange={(event) => {
+                            const nextCode = stripGlvPrefix(event.target.value);
+                            setQuickBarcode(nextCode);
+                            setScanSheet((prev) => (prev ? { ...prev, code: nextCode } : prev));
+                          }}
+                          placeholder="Scanned barcode…"
+                          className={`${input} mt-0.5 w-full py-1.5 font-mono text-xs font-semibold`}
                         />
                       </label>
-                      <a
-                        href={scanSheet.googleUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-full border border-[#9a5d52] bg-white px-3 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
-                      >
-                        Search Google ↗
-                      </a>
+                      <label className="block">
+                        <span className={quickLabel}>PRODUCT TITLE (BRAND · PRODUCT NAME)</span>
+                        <input
+                          name="title"
+                          value={scanSheet.title}
+                          onChange={(event) => {
+                            const nextTitle = event.target.value;
+                            setQuickTitle(nextTitle);
+                            setScanSheet((prev) => (prev ? { ...prev, title: nextTitle } : prev));
+                          }}
+                          placeholder="Auto-filled or paste product title…"
+                          className={`${input} mt-0.5 w-full py-2 text-xs font-semibold`}
+                        />
+                      </label>
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="block">
+                      <span className={quickLabel}>PRODUCT IMAGE URL (LIVE PREVIEW)</span>
+                      <input
+                        name="imageUrl"
+                        value={scanSheet.imageUrl}
+                        onChange={(event) => {
+                          const nextImg = event.target.value;
+                          setQuickImage(nextImg);
+                          setScanSheet((prev) => (prev ? { ...prev, imageUrl: nextImg } : prev));
+                        }}
+                        placeholder="https://… (auto-filled when available)"
+                        className={`${input} mt-0.5 w-full py-1.5 text-xs`}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className={quickLabel}>BRAND (OPTIONAL)</span>
+                      <input
+                        value={scanSheet.brand}
+                        onChange={(event) => {
+                          const nextBrand = event.target.value;
+                          setQuickBrand(nextBrand);
+                          setScanSheet((prev) => (prev ? { ...prev, brand: nextBrand } : prev));
+                        }}
+                        placeholder="e.g. Ferrero, Optimum Nutrition, ANUA"
+                        className={`${input} mt-0.5 w-full py-1.5 text-xs`}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handlePasteTitle()}
+                      className="inline-flex h-[30px] items-center gap-1 rounded-full border border-[#dfc1b5] bg-white px-3 text-[11px] font-semibold text-[#4a2535] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb]"
+                    >
+                      📋 Paste Title
+                    </button>
+                    <a
+                      href={scanSheet.googleUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-[30px] items-center gap-1 rounded-full border border-[#9a5d52] bg-white px-3 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                    >
+                      Search Google ↗
+                    </a>
                   </div>
                 </div>
 

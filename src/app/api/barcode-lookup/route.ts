@@ -9,9 +9,79 @@ type LookupResult = {
   googleUrl: string;
 };
 
-const STEP_TIMEOUT_MS = 3000;
+const STEP_TIMEOUT_MS = 2800;
 
-const KNOWN_BEAUTY_BRANDS = [
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+const KNOWN_GENERAL_TRADING_BRANDS = [
+  // Food, Beverages & Confectionery
+  "FERRERO ROCHER",
+  "FERRERO",
+  "NUTELLA",
+  "KINDER",
+  "RED BULL",
+  "MONSTER ENERGY",
+  "COCA-COLA",
+  "COCA COLA",
+  "PEPSI",
+  "NESCAFE",
+  "NESCAFÉ",
+  "NESTLE",
+  "NESTLÉ",
+  "LIPTON",
+  "PRINGLES",
+  "OREO",
+  "CADBURY",
+  "MARS",
+  "SNICKERS",
+  "TWIX",
+  "BOUNTY",
+  "MILKA",
+  "LINDT",
+  "TOBLERONE",
+  "HARIBO",
+  "LOACKER",
+  "LOTUS BISCOFF",
+  "ALMARAI",
+  "LACNOR",
+  "NADEC",
+  "INDOMIE",
+  "SAMYANG",
+  "NONGSHIM",
+  "OTTOGI",
+  "LOTTE",
+  "ORION",
+  "BINGGRAE",
+  "POKKA",
+  "LAVAZZA",
+  "ILLY",
+  "DAVIDOFF",
+  "HEINZ",
+  "KELLOGG'S",
+  "KELLOGGS",
+  "QUAKER",
+  // Sports Supplements & Nutrition
+  "OPTIMUM NUTRITION",
+  "MUSCLETECH",
+  "DYMATIZE",
+  "APPLIED NUTRITION",
+  "MYPROTEIN",
+  "CELLUCOR",
+  "BIOTECHUSA",
+  "SCITEC NUTRITION",
+  "GRENADE",
+  "BAREBELLS",
+  "QUEST NUTRITION",
+  "RULE 1",
+  "BSN",
+  "GHOST",
+  "NOW FOODS",
+  "NATURE'S BOUNTY",
+  "SOLGAR",
+  "CENTRUM",
+  "CALIFORNIA GOLD NUTRITION",
+  // Consumer Goods, Personal Care & Cosmetics
   "BEAUTY OF JOSEON",
   "HARUHARU WONDER",
   "PYUNKANG YUL",
@@ -79,22 +149,71 @@ const KNOWN_BEAUTY_BRANDS = [
   "MEDIHEAL",
   "ILLIYOON",
   "AESTURA",
-  "CNP LABORATORY",
-  "TONYMOLY",
-  "HOLIKA HOLIKA",
-  "NATURE REPUBLIC",
-  "THE FACE SHOP",
-  "d'Alba",
-  "DALBA",
+  "L'OREAL",
+  "L'ORÉAL",
+  "GARNIER",
+  "MAYBELLINE",
+  "NIVEA",
+  "EUCERIN",
+  "CERAVE",
+  "LA ROCHE-POSAY",
+  "CETAPHIL",
+  "NEUTROGENA",
+  "DOVE",
+  "VASSELINE",
+  "VASELINE",
+  "PANTENE",
+  "HEAD & SHOULDERS",
+  "GILLETTE",
+  "ORAL-B",
+  "COLGATE",
+  "DETTOL",
+  "UNILEVER",
 ];
 
 function cleanCode(raw: string | null): string {
   if (!raw) return "";
-  return raw.trim().replace(/^\s*GLV-/i, "").trim();
+  return raw.trim().replace(/^\s*GLV-/i, "").replace(/[\s-]+/g, "").trim();
+}
+
+function computeEan13CheckDigit(twelveDigits: string): string {
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const digit = Number(twelveDigits[i]);
+    sum += i % 2 === 0 ? digit : digit * 3;
+  }
+  const mod = sum % 10;
+  return String(mod === 0 ? 0 : 10 - mod);
+}
+
+/**
+ * Generates candidate lookup codes so EAN-13, UPC-A (12-digit), leading-zero EAN,
+ * and ITF-14 outer carton codes all resolve cleanly.
+ */
+function buildLookupCodeCandidates(code: string): string[] {
+  const candidates: string[] = [code];
+  const pushUnique = (val: string) => {
+    if (val && !candidates.includes(val)) candidates.push(val);
+  };
+
+  if (/^\d{14}$/.test(code)) {
+    if (code.startsWith("0")) {
+      pushUnique(code.slice(1));
+    } else {
+      const inner12 = code.slice(1, 13);
+      pushUnique(`${inner12}${computeEan13CheckDigit(inner12)}`);
+    }
+  } else if (/^\d{12}$/.test(code)) {
+    pushUnique(`0${code}`);
+  } else if (/^0\d{12}$/.test(code)) {
+    pushUnique(code.slice(1));
+  }
+
+  return candidates;
 }
 
 function buildGoogleUrl(code: string): string {
-  return `https://www.google.com/search?q=${encodeURIComponent(`${code} skincare cosmetics`)}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(code)}`;
 }
 
 function sanitizeImageUrl(url: unknown): string {
@@ -115,12 +234,12 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&mdash;|&#8212;/gi, "—")
     .replace(/&nbsp;|&#160;/gi, " ")
     .replace(/&#(\d+);/g, (_m, dec) => {
-      const code = Number(dec);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+      const num = Number(dec);
+      return Number.isFinite(num) && num > 0 ? String.fromCodePoint(num) : "";
     })
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
-      const code = parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+      const num = parseInt(hex, 16);
+      return Number.isFinite(num) && num > 0 ? String.fromCodePoint(num) : "";
     })
     .replace(/\s+/g, " ")
     .trim();
@@ -164,7 +283,7 @@ async function fetchTextWithTimeout(url: string, headers: Record<string, string>
   }
 }
 
-function parseOpenFactsPayload(payload: unknown, code: string, source: string): LookupResult | null {
+function parseOpenFactsPayload(payload: unknown, originalCode: string, source: string): LookupResult | null {
   if (!payload || typeof payload !== "object") return null;
   const record = payload as {
     status?: number | string;
@@ -175,9 +294,12 @@ function parseOpenFactsPayload(payload: unknown, code: string, source: string): 
   if (!product || typeof product !== "object") return null;
 
   const rawBrand = typeof product.brands === "string" ? product.brands.split(",")[0].trim() : "";
-  const rawTitle = [
+  const quantity = typeof product.quantity === "string" ? product.quantity.trim() : "";
+  const baseTitle = [
     product.product_name_en,
     product.product_name,
+    product.product_name_ar,
+    product.product_name_fr,
     product.product_name_ko,
     product.generic_name_en,
     product.generic_name,
@@ -185,10 +307,16 @@ function parseOpenFactsPayload(payload: unknown, code: string, source: string): 
     .find((candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0)
     ?.trim() ?? "";
 
+  const rawTitle =
+    baseTitle && quantity && !baseTitle.toLowerCase().includes(quantity.toLowerCase())
+      ? `${baseTitle} (${quantity})`
+      : baseTitle;
+
   const imageUrl =
     sanitizeImageUrl(product.image_front_url) ||
     sanitizeImageUrl(product.image_url) ||
-    sanitizeImageUrl(product.image_front_small_url);
+    sanitizeImageUrl(product.image_front_small_url) ||
+    sanitizeImageUrl(product.image_thumb_url);
 
   if (!rawTitle && !rawBrand) return null;
 
@@ -198,74 +326,73 @@ function parseOpenFactsPayload(payload: unknown, code: string, source: string): 
     brand: rawBrand,
     imageUrl,
     source,
-    googleUrl: buildGoogleUrl(code),
+    googleUrl: buildGoogleUrl(originalCode),
   };
 }
 
-async function lookupOpenBeautyFacts(code: string): Promise<LookupResult | null> {
-  const data = await fetchJsonWithTimeout(
-    `https://world.openbeautyfacts.org/api/v2/product/${encodeURIComponent(code)}.json`,
-    {
-      Accept: "application/json",
-      "User-Agent": "GlovaCosmeticsWMS/1.0 (https://glova.ae)",
-    },
-    STEP_TIMEOUT_MS,
-  );
-  return parseOpenFactsPayload(data, code, "Open Beauty Facts");
+async function lookupOpenFactsRegistry(
+  domain: string,
+  sourceName: string,
+  candidates: string[],
+  originalCode: string,
+): Promise<LookupResult | null> {
+  for (const candidate of candidates) {
+    const data = await fetchJsonWithTimeout(
+      `https://${domain}/api/v2/product/${encodeURIComponent(candidate)}.json`,
+      {
+        Accept: "application/json",
+        "User-Agent": "GlovaGeneralTradingWMS/2.0 (https://glova.ae)",
+      },
+      STEP_TIMEOUT_MS,
+    );
+    const parsed = parseOpenFactsPayload(data, originalCode, sourceName);
+    if (parsed) return parsed;
+  }
+  return null;
 }
 
-async function lookupOpenProductsFacts(code: string): Promise<LookupResult | null> {
-  const data = await fetchJsonWithTimeout(
-    `https://world.openproductsfacts.org/api/v2/product/${encodeURIComponent(code)}.json`,
-    {
-      Accept: "application/json",
-      "User-Agent": "GlovaCosmeticsWMS/1.0 (https://glova.ae)",
-    },
-    STEP_TIMEOUT_MS,
-  );
-  return parseOpenFactsPayload(data, code, "Open Products Facts");
-}
+async function lookupUpcItemDb(candidates: string[], originalCode: string): Promise<LookupResult | null> {
+  for (const candidate of candidates) {
+    const payload = await fetchJsonWithTimeout(
+      `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(candidate)}`,
+      {
+        Accept: "application/json",
+        "User-Agent": "GlovaGeneralTradingWMS/2.0",
+      },
+      STEP_TIMEOUT_MS,
+    );
+    if (!payload || typeof payload !== "object") continue;
+    const items = (payload as { items?: unknown[] }).items;
+    if (!Array.isArray(items) || items.length === 0) continue;
+    const first = items[0];
+    if (!first || typeof first !== "object") continue;
 
-async function lookupUpcItemDb(code: string): Promise<LookupResult | null> {
-  const payload = await fetchJsonWithTimeout(
-    `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`,
-    {
-      Accept: "application/json",
-      "User-Agent": "GlovaCosmeticsWMS/1.0",
-    },
-    STEP_TIMEOUT_MS,
-  );
-  if (!payload || typeof payload !== "object") return null;
-  const items = (payload as { items?: unknown[] }).items;
-  if (!Array.isArray(items) || items.length === 0) return null;
-  const first = items[0];
-  if (!first || typeof first !== "object") return null;
+    const entry = first as {
+      title?: unknown;
+      brand?: unknown;
+      images?: unknown;
+    };
 
-  const entry = first as {
-    title?: unknown;
-    brand?: unknown;
-    images?: unknown;
-  };
+    const title = typeof entry.title === "string" ? entry.title.trim() : "";
+    const brand = typeof entry.brand === "string" ? entry.brand.trim() : "";
+    const images = Array.isArray(entry.images) ? entry.images.map(sanitizeImageUrl).filter(Boolean) : [];
+    const imageUrl = images.find((url) => url.startsWith("https://")) ?? images[0] ?? "";
 
-  const title = typeof entry.title === "string" ? entry.title.trim() : "";
-  const brand = typeof entry.brand === "string" ? entry.brand.trim() : "";
-  const images = Array.isArray(entry.images) ? entry.images.map(sanitizeImageUrl).filter(Boolean) : [];
-  const imageUrl = images.find((url) => url.startsWith("https://")) ?? images[0] ?? "";
+    if (!title && !brand) continue;
 
-  if (!title && !brand) return null;
-
-  return {
-    found: true,
-    title: title || brand,
-    brand,
-    imageUrl,
-    source: "UPCitemdb",
-    googleUrl: buildGoogleUrl(code),
-  };
+    return {
+      found: true,
+      title: title || brand,
+      brand,
+      imageUrl,
+      source: "UPCitemdb",
+      googleUrl: buildGoogleUrl(originalCode),
+    };
+  }
+  return null;
 }
 
 function extractBrandFromTitle(cleanTitle: string): { brand: string; productTitle: string } {
-  // 1. Check bracketed [BRAND] Product Name pattern common in K-Beauty listings
   const bracketMatch = /^\[([^\]]{2,30})\]\s*(.+)$/.exec(cleanTitle);
   if (bracketMatch) {
     return {
@@ -274,9 +401,8 @@ function extractBrandFromTitle(cleanTitle: string): { brand: string; productTitl
     };
   }
 
-  // 2. Check known K-Beauty / global skincare brands
   const upper = cleanTitle.toUpperCase();
-  for (const known of KNOWN_BEAUTY_BRANDS) {
+  for (const known of KNOWN_GENERAL_TRADING_BRANDS) {
     const idx = upper.indexOf(known.toUpperCase());
     if (idx === 0) {
       const rest = cleanTitle.slice(known.length).replace(/^[\s·\-–—:|]+/, "").trim();
@@ -293,9 +419,8 @@ function extractBrandFromTitle(cleanTitle: string): { brand: string; productTitl
     }
   }
 
-  // 3. Fallback: leading capitalized token if followed by separator or 2+ product words
   const dashSplit = /^([A-Za-z0-9.&'+ ]{2,24})\s+[-–—:]\s+(.{6,})$/.exec(cleanTitle);
-  if (dashSplit && !/\d{6,}/.test(dashSplit[1])) {
+  if (dashSplit && !/\d{5,}/.test(dashSplit[1])) {
     return {
       brand: dashSplit[1].trim(),
       productTitle: dashSplit[2].trim(),
@@ -305,13 +430,17 @@ function extractBrandFromTitle(cleanTitle: string): { brand: string; productTitl
   return { brand: "", productTitle: cleanTitle };
 }
 
-function cleanSearchTitle(raw: string, code: string): string {
-  let text = raw
-    // Remove barcode prefix/suffix like "8809643061032 - " or "(8809643061032)"
-    .replace(new RegExp(`\\(?\\b${code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b\\)?`, "gi"), " ")
-    .replace(/^\s*(?:EAN|UPC|Barcode|GTIN|SKU)\s*[:#-]?\s*/i, "")
-    // Strip common storefront / marketplace suffixes
-    .replace(/\s*[|\-–—:]\s*(?:Olive\s*Young|YesStyle|Stylevana|Jolse|StyleKorean|Soko\s*Glam|Amazon(?:\.[a-z.]+)?|eBay|Shopee|Lazada|Coupang|Watsons|Sephora|Noon|Namshi|Carrefour|iHerb|Lookfantastic|Cult\s*Beauty|Barcode\s*Lookup|UPCitemdb|EAN-Search|Open\s*Beauty\s*Facts|Incidecoder|Skinsort|Hwahae).*$/i, "")
+function cleanSearchTitle(raw: string, codes: string[]): string {
+  let text = raw;
+  for (const c of codes) {
+    text = text.replace(new RegExp(`\\(?\\b${c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b\\)?`, "gi"), " ");
+  }
+  text = text
+    .replace(/^\s*(?:EAN(?:-13)?|UPC(?:-A)?|ITF(?:-14)?|Barcode|GTIN|SKU)\s*[:#-]?\s*/i, "")
+    .replace(
+      /\s*[|\-–—:]\s*(?:Amazon(?:\.[a-z.]+)?|eBay|Walmart|Target|Carrefour(?:\s*UAE)?|Noon|Namshi|Spinneys|Lulu(?:\s*Hypermarket)?|Talabat|Instashop|iHerb|Olive\s*Young|YesStyle|Stylevana|Jolse|StyleKorean|Sephora|Watsons|Boots|Shopee|Lazada|Coupang|Barcode\s*Lookup|Barcode\s*Index|UPCitemdb|EAN-Search|Open\s*Food\s*Facts|Open\s*Beauty\s*Facts|Open\s*Products\s*Facts|Go-UPC|Buycott|Incidecoder|Skinsort|MyFitnessPal|FatSecret).*$/i,
+      "",
+    )
     .replace(/\s*\.\.\.\s*$/, "")
     .replace(/^[\s|\-–—:,]+|[\s|\-–—:,]+$/g, "")
     .replace(/\s+/g, " ")
@@ -325,77 +454,132 @@ function cleanSearchTitle(raw: string, code: string): string {
 
 function isUsableProductCandidate(candidate: string): boolean {
   if (!candidate || candidate.length < 5) return false;
-  if (/^(?:no results|duckduckgo|barcode lookup|ean search|upc lookup|search results|access denied)/i.test(candidate)) {
+  if (
+    /^(?:no results|duckduckgo|bing|barcode lookup|ean search|upc lookup|search results|access denied|just a moment|verify you are human)/i.test(
+      candidate,
+    )
+  ) {
     return false;
   }
-  const alphaCount = (candidate.match(/[A-Za-z\u00C0-\u024F\uAC00-\uD7AF]/g) || []).length;
+  if (/^https?:\/\//i.test(candidate)) return false;
+  const alphaCount = (candidate.match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF\uAC00-\uD7AF]/g) || []).length;
   return alphaCount >= 4;
 }
 
-async function lookupWebSearchSnippet(code: string): Promise<LookupResult | null> {
+async function fetchWebProductImage(query: string): Promise<string> {
   const html = await fetchTextWithTimeout(
-    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`${code} skincare`)}`,
+    `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2&first=1`,
     {
       Accept: "text/html,application/xhtml+xml",
       "Accept-Language": "en-US,en;q=0.9",
-      "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+      "User-Agent": BROWSER_USER_AGENT,
     },
+    2400,
+  );
+  if (!html) return "";
+
+  // Prefer Bing's clean HTTPS cached thumbnail (turl) or direct HTTPS product image (murl)
+  const turlMatch = /turl&quot;:&quot;(https:\/\/[^&"]+)&quot;/i.exec(html);
+  if (turlMatch?.[1]) return decodeHtmlEntities(turlMatch[1]);
+
+  const murlMatch = /murl&quot;:&quot;(https:\/\/[^&"]+\.(?:jpg|jpeg|png|webp))&quot;/i.exec(html);
+  if (murlMatch?.[1]) return decodeHtmlEntities(murlMatch[1]);
+
+  const thumbMatch = /<img[^>]+src="(https:\/\/tse\d+\.mm\.bing\.net\/th\?[^"]+)"/i.exec(html);
+  if (thumbMatch?.[1]) return decodeHtmlEntities(thumbMatch[1]);
+
+  return "";
+}
+
+async function lookupWebSearchFallback(candidates: string[], originalCode: string): Promise<LookupResult | null> {
+  const headers = {
+    Accept: "text/html,application/xhtml+xml",
+    "Accept-Language": "en-US,en;q=0.9",
+    "User-Agent": BROWSER_USER_AGENT,
+  };
+
+  const titleCandidates: string[] = [];
+  let discoveredImage = "";
+
+  // 5a) Query Bing Web Search for "{code}" across all product categories
+  const bingHtml = await fetchTextWithTimeout(
+    `https://www.bing.com/search?q=${encodeURIComponent(`"${originalCode}"`)}`,
+    headers,
     STEP_TIMEOUT_MS,
   );
-  if (!html || /No\s+results\s+found/i.test(html)) return null;
-
-  const candidates: string[] = [];
-  const blocks = html.split(/class="result\s+results_links/i).slice(1, 10);
-  for (const block of blocks) {
-    if (!block.includes(code)) continue;
-    const titleMatch = /<a[^>]*class="[^"]*result__a[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
-    if (titleMatch) {
-      const cleaned = cleanSearchTitle(decodeHtmlEntities(titleMatch[1]), code);
-      if (isUsableProductCandidate(cleaned)) candidates.push(cleaned);
+  if (bingHtml && !/class="b_no"/i.test(bingHtml)) {
+    const algoBlocks = bingHtml.split(/<li[^>]*class="[^"]*b_algo[^"]*"[^>]*>/i).slice(1, 9);
+    for (const block of algoBlocks) {
+      const hasCode = candidates.some((c) => block.includes(c));
+      if (!hasCode && algoBlocks.length > 2) continue;
+      const h2Match = /<h2[^>]*>\s*<a[^>]*>([\s\S]*?)<\/a>\s*<\/h2>/i.exec(block);
+      if (h2Match) {
+        const cleaned = cleanSearchTitle(decodeHtmlEntities(h2Match[1]), candidates);
+        if (isUsableProductCandidate(cleaned)) titleCandidates.push(cleaned);
+      }
+      if (!discoveredImage) {
+        const imgMatch = /<img[^>]+(?:src|data-src-hq)="(https:\/\/(?:th\.bing\.com|tse\d+\.mm\.bing\.net)\/[^"]+)"/i.exec(block);
+        if (imgMatch?.[1]) discoveredImage = decodeHtmlEntities(imgMatch[1]);
+      }
     }
   }
 
-  if (candidates.length === 0) {
-    const snippetRegex = /<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
-    let sMatch: RegExpExecArray | null = snippetRegex.exec(html);
-    while (sMatch && candidates.length < 4) {
-      const decoded = decodeHtmlEntities(sMatch[1]);
-      if (decoded.includes(code)) {
-        const firstSentence = decoded.split(/[.|•]/)[0] || "";
-        const cleaned = cleanSearchTitle(firstSentence, code);
-        if (isUsableProductCandidate(cleaned)) {
-          candidates.push(cleaned);
+  // 5b) Query DuckDuckGo HTML Search if Bing returned no usable title
+  if (titleCandidates.length === 0) {
+    const ddgHtml = await fetchTextWithTimeout(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(originalCode)}`,
+      headers,
+      STEP_TIMEOUT_MS,
+    );
+    if (ddgHtml && !/No\s+results\s+found/i.test(ddgHtml)) {
+      const blocks = ddgHtml.split(/class="result\s+results_links/i).slice(1, 10);
+      for (const block of blocks) {
+        if (!candidates.some((c) => block.includes(c))) continue;
+        const aMatch = /<a[^>]*class="[^"]*result__a[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+        if (aMatch) {
+          const cleaned = cleanSearchTitle(decodeHtmlEntities(aMatch[1]), candidates);
+          if (isUsableProductCandidate(cleaned)) titleCandidates.push(cleaned);
+        }
+        if (!discoveredImage) {
+          const ddgImg = /<img[^>]+src="((?:https?:)?\/\/external-content\.duckduckgo\.com\/iu\/\?[^"]+)"/i.exec(block);
+          if (ddgImg?.[1]) {
+            const rawImg = decodeHtmlEntities(ddgImg[1]);
+            discoveredImage = rawImg.startsWith("//") ? `https:${rawImg}` : rawImg;
+          }
         }
       }
-      sMatch = snippetRegex.exec(html);
     }
   }
 
-  if (candidates.length === 0) return null;
+  if (titleCandidates.length === 0) return null;
 
-  // Prefer a candidate that matches a known beauty brand if available
   const bestCandidate =
-    candidates.find((cand) => KNOWN_BEAUTY_BRANDS.some((b) => cand.toUpperCase().includes(b.toUpperCase()))) ??
-    candidates[0];
+    titleCandidates.find((cand) =>
+      KNOWN_GENERAL_TRADING_BRANDS.some((b) => cand.toUpperCase().includes(b.toUpperCase())),
+    ) ?? titleCandidates[0];
 
   const { brand, productTitle } = extractBrandFromTitle(bestCandidate);
   const finalTitle = productTitle || bestCandidate;
   if (!isUsableProductCandidate(finalTitle)) return null;
 
+  if (!discoveredImage) {
+    discoveredImage = await fetchWebProductImage(`${originalCode} ${brand ? `${brand} ` : ""}${finalTitle}`);
+  }
+
   return {
     found: true,
     title: finalTitle,
     brand,
-    imageUrl: "",
+    imageUrl: discoveredImage,
     source: "Web Search",
-    googleUrl: buildGoogleUrl(code),
+    googleUrl: buildGoogleUrl(originalCode),
   };
 }
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const code = cleanCode(searchParams.get("code"));
-  const fallbackGoogleUrl = buildGoogleUrl(code || "skincare");
+  const fallbackGoogleUrl = buildGoogleUrl(code || "barcode");
 
   if (!code || code.length < 4 || code.length > 64 || !/^[A-Za-z0-9._-]+$/.test(code)) {
     return Response.json({
@@ -407,21 +591,49 @@ export async function GET(request: Request) {
     } satisfies LookupResult);
   }
 
-  // 1) Open Beauty Facts (3s timeout)
-  const beautyMatch = await lookupOpenBeautyFacts(code);
-  if (beautyMatch) return Response.json(beautyMatch);
+  const candidates = buildLookupCodeCandidates(code);
 
-  // 2) Open Products Facts (3s timeout)
-  const productsMatch = await lookupOpenProductsFacts(code);
-  if (productsMatch) return Response.json(productsMatch);
+  // 1) Open Food Facts (Food, Beverages, Snacks & Sports Supplements)
+  const foodMatch = await lookupOpenFactsRegistry("world.openfoodfacts.org", "Open Food Facts", candidates, code);
+  if (foodMatch) {
+    if (!foodMatch.imageUrl) {
+      foodMatch.imageUrl = await fetchWebProductImage(`${code} ${foodMatch.brand} ${foodMatch.title}`);
+    }
+    return Response.json(foodMatch);
+  }
 
-  // 3) UPCitemdb Trial (3s timeout)
-  const upcMatch = await lookupUpcItemDb(code);
-  if (upcMatch) return Response.json(upcMatch);
+  // 2) Open Beauty Facts (Cosmetics, Skincare & Personal Care)
+  const beautyMatch = await lookupOpenFactsRegistry("world.openbeautyfacts.org", "Open Beauty Facts", candidates, code);
+  if (beautyMatch) {
+    if (!beautyMatch.imageUrl) {
+      beautyMatch.imageUrl = await fetchWebProductImage(`${code} ${beautyMatch.brand} ${beautyMatch.title}`);
+    }
+    return Response.json(beautyMatch);
+  }
 
-  // 4) DuckDuckGo HTML Web Search Snippet Fallback for Korean (880...) & unindexed cosmetics (3s timeout)
-  const webSnippetMatch = await lookupWebSearchSnippet(code);
-  if (webSnippetMatch) return Response.json(webSnippetMatch);
+  // 3) Open Products Facts (General Consumer Goods, Household & Electronics)
+  const productsMatch = await lookupOpenFactsRegistry("world.openproductsfacts.org", "Open Products Facts", candidates, code);
+  if (productsMatch) {
+    if (!productsMatch.imageUrl) {
+      productsMatch.imageUrl = await fetchWebProductImage(`${code} ${productsMatch.brand} ${productsMatch.title}`);
+    }
+    return Response.json(productsMatch);
+  }
+
+  // 4) UPCitemdb Public Trial Registry
+  const upcMatch = await lookupUpcItemDb(candidates, code);
+  if (upcMatch) {
+    if (!upcMatch.imageUrl) {
+      upcMatch.imageUrl = await fetchWebProductImage(`${code} ${upcMatch.brand} ${upcMatch.title}`);
+    }
+    return Response.json(upcMatch);
+  }
+
+  // 5) Universal Web Search HTML Fallback (Bing + DuckDuckGo + Thumbnail Extraction)
+  const webMatch = await lookupWebSearchFallback(candidates, code);
+  if (webMatch) {
+    return Response.json(webMatch);
+  }
 
   return Response.json({
     found: false,

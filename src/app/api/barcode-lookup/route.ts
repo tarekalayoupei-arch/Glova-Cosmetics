@@ -9,79 +9,14 @@ type LookupResult = {
   googleUrl: string;
 };
 
+const SERPER_TIMEOUT_MS = 3500;
 const STEP_TIMEOUT_MS = 2800;
 
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 const KNOWN_GENERAL_TRADING_BRANDS = [
-  // Food, Beverages & Confectionery
-  "FERRERO ROCHER",
-  "FERRERO",
-  "NUTELLA",
-  "KINDER",
-  "RED BULL",
-  "MONSTER ENERGY",
-  "COCA-COLA",
-  "COCA COLA",
-  "PEPSI",
-  "NESCAFE",
-  "NESCAFÉ",
-  "NESTLE",
-  "NESTLÉ",
-  "LIPTON",
-  "PRINGLES",
-  "OREO",
-  "CADBURY",
-  "MARS",
-  "SNICKERS",
-  "TWIX",
-  "BOUNTY",
-  "MILKA",
-  "LINDT",
-  "TOBLERONE",
-  "HARIBO",
-  "LOACKER",
-  "LOTUS BISCOFF",
-  "ALMARAI",
-  "LACNOR",
-  "NADEC",
-  "INDOMIE",
-  "SAMYANG",
-  "NONGSHIM",
-  "OTTOGI",
-  "LOTTE",
-  "ORION",
-  "BINGGRAE",
-  "POKKA",
-  "LAVAZZA",
-  "ILLY",
-  "DAVIDOFF",
-  "HEINZ",
-  "KELLOGG'S",
-  "KELLOGGS",
-  "QUAKER",
-  // Sports Supplements & Nutrition
-  "OPTIMUM NUTRITION",
-  "MUSCLETECH",
-  "DYMATIZE",
-  "APPLIED NUTRITION",
-  "MYPROTEIN",
-  "CELLUCOR",
-  "BIOTECHUSA",
-  "SCITEC NUTRITION",
-  "GRENADE",
-  "BAREBELLS",
-  "QUEST NUTRITION",
-  "RULE 1",
-  "BSN",
-  "GHOST",
-  "NOW FOODS",
-  "NATURE'S BOUNTY",
-  "SOLGAR",
-  "CENTRUM",
-  "CALIFORNIA GOLD NUTRITION",
-  // Consumer Goods, Personal Care & Cosmetics
+  // Cosmetics, K-Beauty & Personal Care
   "BEAUTY OF JOSEON",
   "HARUHARU WONDER",
   "PYUNKANG YUL",
@@ -149,6 +84,13 @@ const KNOWN_GENERAL_TRADING_BRANDS = [
   "MEDIHEAL",
   "ILLIYOON",
   "AESTURA",
+  "CNP LABORATORY",
+  "TONYMOLY",
+  "HOLIKA HOLIKA",
+  "NATURE REPUBLIC",
+  "THE FACE SHOP",
+  "D'ALBA",
+  "DALBA",
   "L'OREAL",
   "L'ORÉAL",
   "GARNIER",
@@ -159,8 +101,17 @@ const KNOWN_GENERAL_TRADING_BRANDS = [
   "LA ROCHE-POSAY",
   "CETAPHIL",
   "NEUTROGENA",
+  "THE ORDINARY",
+  "PAULA'S CHOICE",
+  "BIODERMA",
+  "AVENE",
+  "AVÈNE",
+  "VICHY",
+  "OLAPLEX",
+  "KERASTASE",
+  "KÉRASTASE",
+  "SHEAMOISTURE",
   "DOVE",
-  "VASSELINE",
   "VASELINE",
   "PANTENE",
   "HEAD & SHOULDERS",
@@ -169,6 +120,72 @@ const KNOWN_GENERAL_TRADING_BRANDS = [
   "COLGATE",
   "DETTOL",
   "UNILEVER",
+  // Food, Beverages & Confectionery
+  "FERRERO ROCHER",
+  "FERRERO",
+  "NUTELLA",
+  "KINDER",
+  "RED BULL",
+  "MONSTER ENERGY",
+  "COCA-COLA",
+  "COCA COLA",
+  "PEPSI",
+  "NESCAFE",
+  "NESCAFÉ",
+  "NESTLE",
+  "NESTLÉ",
+  "LIPTON",
+  "PRINGLES",
+  "OREO",
+  "CADBURY",
+  "MARS",
+  "SNICKERS",
+  "TWIX",
+  "BOUNTY",
+  "MILKA",
+  "LINDT",
+  "TOBLERONE",
+  "HARIBO",
+  "LOACKER",
+  "LOTUS BISCOFF",
+  "ALMARAI",
+  "LACNOR",
+  "NADEC",
+  "INDOMIE",
+  "SAMYANG",
+  "NONGSHIM",
+  "OTTOGI",
+  "LOTTE",
+  "ORION",
+  "BINGGRAE",
+  "POKKA",
+  "LAVAZZA",
+  "ILLY",
+  "DAVIDOFF",
+  "HEINZ",
+  "KELLOGG'S",
+  "KELLOGGS",
+  "QUAKER",
+  // Sports Supplements & Nutrition
+  "OPTIMUM NUTRITION",
+  "MUSCLETECH",
+  "DYMATIZE",
+  "APPLIED NUTRITION",
+  "MYPROTEIN",
+  "CELLUCOR",
+  "BIOTECHUSA",
+  "SCITEC NUTRITION",
+  "GRENADE",
+  "BAREBELLS",
+  "QUEST NUTRITION",
+  "RULE 1",
+  "BSN",
+  "GHOST",
+  "NOW FOODS",
+  "NATURE'S BOUNTY",
+  "SOLGAR",
+  "CENTRUM",
+  "CALIFORNIA GOLD NUTRITION",
 ];
 
 function cleanCode(raw: string | null): string {
@@ -219,7 +236,12 @@ function buildGoogleUrl(code: string): string {
 function sanitizeImageUrl(url: unknown): string {
   if (typeof url !== "string") return "";
   const trimmed = url.trim();
-  return /^https?:\/\//i.test(trimmed) ? trimmed : "";
+  if (!/^https?:\/\//i.test(trimmed)) return "";
+  if (/\.(?:svg|ico)(?:$|\?)/i.test(trimmed)) return "";
+  if (/(?:favicon|sprite|spacer|1x1|pixel\.gif|logo[-_.]?(?:header|footer|small|dark|light)?\.)/i.test(trimmed)) {
+    return "";
+  }
+  return trimmed;
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -245,7 +267,11 @@ function decodeHtmlEntities(input: string): string {
     .trim();
 }
 
-async function fetchJsonWithTimeout(url: string, headers: Record<string, string>, timeoutMs = STEP_TIMEOUT_MS): Promise<unknown> {
+async function fetchJsonWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = STEP_TIMEOUT_MS,
+): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -264,7 +290,40 @@ async function fetchJsonWithTimeout(url: string, headers: Record<string, string>
   }
 }
 
-async function fetchTextWithTimeout(url: string, headers: Record<string, string>, timeoutMs = STEP_TIMEOUT_MS): Promise<string | null> {
+async function postJsonWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+  timeoutMs = SERPER_TIMEOUT_MS,
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...headers,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTextWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = STEP_TIMEOUT_MS,
+): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -281,6 +340,289 @@ async function fetchTextWithTimeout(url: string, headers: Record<string, string>
   } finally {
     clearTimeout(timer);
   }
+}
+
+function extractBrandFromTitle(cleanTitle: string): { brand: string; productTitle: string } {
+  const bracketMatch = /^\[([^\]]{2,30})\]\s*(.+)$/.exec(cleanTitle);
+  if (bracketMatch) {
+    return {
+      brand: bracketMatch[1].trim(),
+      productTitle: bracketMatch[2].trim(),
+    };
+  }
+
+  const upper = cleanTitle.toUpperCase();
+  for (const known of KNOWN_GENERAL_TRADING_BRANDS) {
+    const idx = upper.indexOf(known.toUpperCase());
+    if (idx === 0) {
+      const rest = cleanTitle.slice(known.length).replace(/^[\s·\-–—:|]+/, "").trim();
+      return {
+        brand: known,
+        productTitle: rest || cleanTitle,
+      };
+    }
+    if (idx > 0) {
+      return {
+        brand: known,
+        productTitle: cleanTitle,
+      };
+    }
+  }
+
+  const dashSplit = /^([A-Za-z0-9.&'+ ]{2,24})\s+[-–—:]\s+(.{6,})$/.exec(cleanTitle);
+  if (dashSplit && !/\d{5,}/.test(dashSplit[1])) {
+    return {
+      brand: dashSplit[1].trim(),
+      productTitle: dashSplit[2].trim(),
+    };
+  }
+
+  return { brand: "", productTitle: cleanTitle };
+}
+
+const MARKETPLACE_SUFFIX_PATTERN =
+  /\s*(?:[|\-–—:•·]|\bat\b|\bon\b)\s*(?:Amazon(?:\.[a-z.]{2,6})?|Noon(?:\.com)?|Olive\s*Young(?:\s*Global)?|iHerb(?:\.com)?|Carrefour(?:\s*UAE)?|Namshi|Spinneys(?:\s*UAE)?|Lulu(?:\s*Hypermarket)?|Talabat(?:\s*Mart)?|Instashop|Life\s*Pharmacy|Aster(?:\s*Online|\s*Pharmacy)?|Boots(?:\s*UAE)?|Sephora(?:\s*UAE|\s*Middle\s*East)?|Faces(?:\.ae|\s*UAE)?|6thStreet|Mumzworld|FirstCry|Desertcart(?:\s*UAE)?|Ubuy(?:\s*UAE)?|Sharaf\s*DG|YesStyle|Stylevana|Jolse|StyleKorean|Soko\s*Glam|Lookfantastic|Cult\s*Beauty|Beauty\s*Bay|Nykaa|Watsons|Shopee|Lazada|Coupang|Gmarket|eBay|Walmart|Target|Costco|Kroger|Tesco|Sainsbury'?s|Open\s*Beauty\s*Facts|Open\s*Food\s*Facts|Open\s*Products\s*Facts|UPCitemdb|Barcode\s*Lookup|Barcode\s*Index|Barcode\s*Monster|Barcode\s*Spider|EAN-Search|EANdata|Go-UPC|Buycott|Incidecoder|Skinsort|CosDNA|Hwahae|MyFitnessPal|FatSecret| Fragrantica)(?:\b.*)?$/i;
+
+function cleanSearchTitle(raw: string, codes: string[]): string {
+  let text = decodeHtmlEntities(raw);
+  for (const c of codes) {
+    text = text.replace(new RegExp(`\\(?\\b${c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b\\)?`, "gi"), " ");
+  }
+
+  text = text
+    .replace(/^\s*(?:Buy|Shop|Order)\s+/i, "")
+    .replace(/^\s*(?:EAN(?:-13)?|UPC(?:-A)?|ITF(?:-14)?|Barcode|GTIN(?:-13|-14)?|SKU)\s*[:#\-–—]?\s*/i, "")
+    .replace(/\s+(?:Online\s+(?:at\s+Best\s+Price|in\s+(?:UAE|Dubai|KSA|Saudi\s+Arabia))|in\s+(?:UAE|Dubai)(?:\s+at\s+Best\s+Price)?).*$/i, "");
+
+  // Run suffix strip twice in case of stacked suffixes like "Product - Olive Young | Amazon.ae"
+  for (let pass = 0; pass < 2; pass += 1) {
+    text = text.replace(MARKETPLACE_SUFFIX_PATTERN, "").trim();
+  }
+
+  // Strip trailing domain-only suffix like "| example.ae" or "- store.com"
+  text = text
+    .replace(/\s*[|\-–—:]\s*[A-Za-z0-9-]+\.(?:com|ae|co\.uk|org|net|kr|jp|de|fr|it|es|io|shop|store)\s*$/i, "")
+    .replace(/\s*\.\.\.\s*$/, "")
+    .replace(/^[\s|\-–—:,•·]+|[\s|\-–—:,•·]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (text.length > 140) {
+    text = text.slice(0, 140).trim();
+  }
+  return text;
+}
+
+function isUsableProductCandidate(candidate: string): boolean {
+  if (!candidate || candidate.length < 4) return false;
+  if (
+    /^(?:no results|duckduckgo|bing|google|barcode lookup|barcode search|ean search|upc lookup|upc database|search results|access denied|just a moment|verify you are human|page not found|404\b|amazon\.|noon\.com|olive young|iherb)/i.test(
+      candidate,
+    )
+  ) {
+    return false;
+  }
+  if (/^https?:\/\//i.test(candidate)) return false;
+  if (/^\d+$/.test(candidate.replace(/\s+/g, ""))) return false;
+  const alphaCount = (candidate.match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF\uAC00-\uD7AF]/g) || []).length;
+  return alphaCount >= 4;
+}
+
+type SerperSearchPayload = {
+  knowledgeGraph?: {
+    title?: unknown;
+    imageUrl?: unknown;
+    attributes?: Record<string, unknown>;
+  };
+  shopping?: {
+    title?: unknown;
+    source?: unknown;
+    imageUrl?: unknown;
+  }[];
+  organic?: {
+    title?: unknown;
+    snippet?: unknown;
+    link?: unknown;
+    imageUrl?: unknown;
+  }[];
+};
+
+type SerperImagesPayload = {
+  images?: {
+    title?: unknown;
+    imageUrl?: unknown;
+    thumbnailUrl?: unknown;
+    imageWidth?: unknown;
+    imageHeight?: unknown;
+  }[];
+};
+
+function pickBestSerperImage(
+  imagesPayload: SerperImagesPayload | null,
+  searchPayload: SerperSearchPayload | null,
+): string {
+  const httpsDirect: string[] = [];
+  const httpsThumbs: string[] = [];
+  const httpFallback: string[] = [];
+
+  const recordCandidate = (rawUrl: unknown, isThumb = false) => {
+    const clean = sanitizeImageUrl(rawUrl);
+    if (!clean) return;
+    if (clean.startsWith("https://")) {
+      if (isThumb) httpsThumbs.push(clean);
+      else httpsDirect.push(clean);
+    } else {
+      httpFallback.push(clean);
+    }
+  };
+
+  if (imagesPayload && Array.isArray(imagesPayload.images)) {
+    for (const img of imagesPayload.images) {
+      if (!img || typeof img !== "object") continue;
+      const w = typeof img.imageWidth === "number" ? img.imageWidth : 200;
+      const h = typeof img.imageHeight === "number" ? img.imageHeight : 200;
+      if (w < 48 || h < 48) continue;
+      recordCandidate(img.imageUrl, false);
+      recordCandidate(img.thumbnailUrl, true);
+    }
+  }
+
+  if (searchPayload?.knowledgeGraph) {
+    recordCandidate(searchPayload.knowledgeGraph.imageUrl, false);
+  }
+
+  if (Array.isArray(searchPayload?.shopping)) {
+    for (const item of searchPayload.shopping) {
+      recordCandidate(item?.imageUrl, false);
+    }
+  }
+
+  if (Array.isArray(searchPayload?.organic)) {
+    for (const item of searchPayload.organic) {
+      recordCandidate(item?.imageUrl, true);
+    }
+  }
+
+  return httpsDirect[0] ?? httpsThumbs[0] ?? httpFallback[0] ?? "";
+}
+
+/**
+ * Primary Global Barcode Lookup via Serper Google Search + Google Images API (`SERPER_API_KEY`).
+ * Queries `/search` and `/images` in parallel (`gl: "ae"`, `3.5s` timeout).
+ */
+async function lookupSerperGoogle(
+  apiKey: string,
+  candidates: string[],
+  originalCode: string,
+): Promise<LookupResult | null> {
+  const headers = { "X-API-KEY": apiKey };
+
+  for (const queryCode of candidates.slice(0, 2)) {
+    const [rawSearch, rawImages] = await Promise.all([
+      postJsonWithTimeout(
+        "https://google.serper.dev/search",
+        headers,
+        { q: queryCode, gl: "ae" },
+        SERPER_TIMEOUT_MS,
+      ),
+      postJsonWithTimeout(
+        "https://google.serper.dev/images",
+        headers,
+        { q: queryCode, gl: "ae" },
+        SERPER_TIMEOUT_MS,
+      ),
+    ]);
+
+    const searchPayload =
+      rawSearch && typeof rawSearch === "object" ? (rawSearch as SerperSearchPayload) : null;
+    const imagesPayload =
+      rawImages && typeof rawImages === "object" ? (rawImages as SerperImagesPayload) : null;
+
+    const titleCandidates: string[] = [];
+
+    // 1. Organic Google Search results (primary clean product titles)
+    if (Array.isArray(searchPayload?.organic)) {
+      for (const item of searchPayload.organic.slice(0, 8)) {
+        if (typeof item?.title !== "string") continue;
+        const cleaned = cleanSearchTitle(item.title, candidates);
+        if (isUsableProductCandidate(cleaned)) {
+          titleCandidates.push(cleaned);
+        }
+      }
+    }
+
+    // 2. Knowledge Graph & Google Shopping titles if present
+    if (typeof searchPayload?.knowledgeGraph?.title === "string") {
+      const cleanedKg = cleanSearchTitle(searchPayload.knowledgeGraph.title, candidates);
+      if (isUsableProductCandidate(cleanedKg)) {
+        titleCandidates.unshift(cleanedKg);
+      }
+    }
+
+    if (Array.isArray(searchPayload?.shopping)) {
+      for (const shopItem of searchPayload.shopping.slice(0, 4)) {
+        if (typeof shopItem?.title !== "string") continue;
+        const cleanedShop = cleanSearchTitle(shopItem.title, candidates);
+        if (isUsableProductCandidate(cleanedShop)) {
+          titleCandidates.push(cleanedShop);
+        }
+      }
+    }
+
+    // 3. Google Images titles as backup if web organic had no clean title
+    if (titleCandidates.length === 0 && Array.isArray(imagesPayload?.images)) {
+      for (const imgItem of imagesPayload.images.slice(0, 5)) {
+        if (typeof imgItem?.title !== "string") continue;
+        const cleanedImgTitle = cleanSearchTitle(imgItem.title, candidates);
+        if (isUsableProductCandidate(cleanedImgTitle)) {
+          titleCandidates.push(cleanedImgTitle);
+        }
+      }
+    }
+
+    if (titleCandidates.length === 0) continue;
+
+    // Prefer a candidate containing a recognized General Trading / K-Beauty brand when available
+    const chosenCandidate =
+      titleCandidates.find((cand) =>
+        KNOWN_GENERAL_TRADING_BRANDS.some((b) => cand.toUpperCase().includes(b.toUpperCase())),
+      ) ?? titleCandidates[0];
+
+    let { brand, productTitle } = extractBrandFromTitle(chosenCandidate);
+    const kgBrand = searchPayload?.knowledgeGraph?.attributes?.Brand;
+    if (!brand && typeof kgBrand === "string" && kgBrand.trim()) {
+      brand = kgBrand.trim();
+    }
+
+    const finalTitle = productTitle || chosenCandidate;
+    if (!isUsableProductCandidate(finalTitle)) continue;
+
+    let imageUrl = pickBestSerperImage(imagesPayload, searchPayload);
+
+    // If barcode-only image search had 0 photos, fetch image by resolved product title
+    if (!imageUrl) {
+      const followUpImages = await postJsonWithTimeout(
+        "https://google.serper.dev/images",
+        headers,
+        { q: `${brand ? `${brand} ` : ""}${finalTitle}`, gl: "ae" },
+        2000,
+      );
+      if (followUpImages && typeof followUpImages === "object") {
+        imageUrl = pickBestSerperImage(followUpImages as SerperImagesPayload, null);
+      }
+    }
+
+    return {
+      found: true,
+      title: finalTitle,
+      brand,
+      imageUrl,
+      source: "Google Search",
+      googleUrl: buildGoogleUrl(originalCode),
+    };
+  }
+
+  return null;
 }
 
 function parseOpenFactsPayload(payload: unknown, originalCode: string, source: string): LookupResult | null {
@@ -392,80 +734,6 @@ async function lookupUpcItemDb(candidates: string[], originalCode: string): Prom
   return null;
 }
 
-function extractBrandFromTitle(cleanTitle: string): { brand: string; productTitle: string } {
-  const bracketMatch = /^\[([^\]]{2,30})\]\s*(.+)$/.exec(cleanTitle);
-  if (bracketMatch) {
-    return {
-      brand: bracketMatch[1].trim(),
-      productTitle: bracketMatch[2].trim(),
-    };
-  }
-
-  const upper = cleanTitle.toUpperCase();
-  for (const known of KNOWN_GENERAL_TRADING_BRANDS) {
-    const idx = upper.indexOf(known.toUpperCase());
-    if (idx === 0) {
-      const rest = cleanTitle.slice(known.length).replace(/^[\s·\-–—:|]+/, "").trim();
-      return {
-        brand: known,
-        productTitle: rest || cleanTitle,
-      };
-    }
-    if (idx > 0) {
-      return {
-        brand: known,
-        productTitle: cleanTitle,
-      };
-    }
-  }
-
-  const dashSplit = /^([A-Za-z0-9.&'+ ]{2,24})\s+[-–—:]\s+(.{6,})$/.exec(cleanTitle);
-  if (dashSplit && !/\d{5,}/.test(dashSplit[1])) {
-    return {
-      brand: dashSplit[1].trim(),
-      productTitle: dashSplit[2].trim(),
-    };
-  }
-
-  return { brand: "", productTitle: cleanTitle };
-}
-
-function cleanSearchTitle(raw: string, codes: string[]): string {
-  let text = raw;
-  for (const c of codes) {
-    text = text.replace(new RegExp(`\\(?\\b${c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b\\)?`, "gi"), " ");
-  }
-  text = text
-    .replace(/^\s*(?:EAN(?:-13)?|UPC(?:-A)?|ITF(?:-14)?|Barcode|GTIN|SKU)\s*[:#-]?\s*/i, "")
-    .replace(
-      /\s*[|\-–—:]\s*(?:Amazon(?:\.[a-z.]+)?|eBay|Walmart|Target|Carrefour(?:\s*UAE)?|Noon|Namshi|Spinneys|Lulu(?:\s*Hypermarket)?|Talabat|Instashop|iHerb|Olive\s*Young|YesStyle|Stylevana|Jolse|StyleKorean|Sephora|Watsons|Boots|Shopee|Lazada|Coupang|Barcode\s*Lookup|Barcode\s*Index|UPCitemdb|EAN-Search|Open\s*Food\s*Facts|Open\s*Beauty\s*Facts|Open\s*Products\s*Facts|Go-UPC|Buycott|Incidecoder|Skinsort|MyFitnessPal|FatSecret).*$/i,
-      "",
-    )
-    .replace(/\s*\.\.\.\s*$/, "")
-    .replace(/^[\s|\-–—:,]+|[\s|\-–—:,]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (text.length > 140) {
-    text = text.slice(0, 140).trim();
-  }
-  return text;
-}
-
-function isUsableProductCandidate(candidate: string): boolean {
-  if (!candidate || candidate.length < 5) return false;
-  if (
-    /^(?:no results|duckduckgo|bing|barcode lookup|ean search|upc lookup|search results|access denied|just a moment|verify you are human)/i.test(
-      candidate,
-    )
-  ) {
-    return false;
-  }
-  if (/^https?:\/\//i.test(candidate)) return false;
-  const alphaCount = (candidate.match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF\uAC00-\uD7AF]/g) || []).length;
-  return alphaCount >= 4;
-}
-
 async function fetchWebProductImage(query: string): Promise<string> {
   const html = await fetchTextWithTimeout(
     `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2&first=1`,
@@ -478,7 +746,6 @@ async function fetchWebProductImage(query: string): Promise<string> {
   );
   if (!html) return "";
 
-  // Prefer Bing's clean HTTPS cached thumbnail (turl) or direct HTTPS product image (murl)
   const turlMatch = /turl&quot;:&quot;(https:\/\/[^&"]+)&quot;/i.exec(html);
   if (turlMatch?.[1]) return decodeHtmlEntities(turlMatch[1]);
 
@@ -501,7 +768,6 @@ async function lookupWebSearchFallback(candidates: string[], originalCode: strin
   const titleCandidates: string[] = [];
   let discoveredImage = "";
 
-  // 5a) Query Bing Web Search for "{code}" across all product categories
   const bingHtml = await fetchTextWithTimeout(
     `https://www.bing.com/search?q=${encodeURIComponent(`"${originalCode}"`)}`,
     headers,
@@ -524,7 +790,6 @@ async function lookupWebSearchFallback(candidates: string[], originalCode: strin
     }
   }
 
-  // 5b) Query DuckDuckGo HTML Search if Bing returned no usable title
   if (titleCandidates.length === 0) {
     const ddgHtml = await fetchTextWithTimeout(
       `https://html.duckduckgo.com/html/?q=${encodeURIComponent(originalCode)}`,
@@ -593,16 +858,16 @@ export async function GET(request: Request) {
 
   const candidates = buildLookupCodeCandidates(code);
 
-  // 1) Open Food Facts (Food, Beverages, Snacks & Sports Supplements)
-  const foodMatch = await lookupOpenFactsRegistry("world.openfoodfacts.org", "Open Food Facts", candidates, code);
-  if (foodMatch) {
-    if (!foodMatch.imageUrl) {
-      foodMatch.imageUrl = await fetchWebProductImage(`${code} ${foodMatch.brand} ${foodMatch.title}`);
+  // 1) Primary Lookup: Serper Google Search & Google Images API (when SERPER_API_KEY is configured)
+  const serperApiKey = process.env.SERPER_API_KEY?.trim();
+  if (serperApiKey) {
+    const serperMatch = await lookupSerperGoogle(serperApiKey, candidates, code);
+    if (serperMatch) {
+      return Response.json(serperMatch);
     }
-    return Response.json(foodMatch);
   }
 
-  // 2) Open Beauty Facts (Cosmetics, Skincare & Personal Care)
+  // 2) Fallback: Open Beauty Facts
   const beautyMatch = await lookupOpenFactsRegistry("world.openbeautyfacts.org", "Open Beauty Facts", candidates, code);
   if (beautyMatch) {
     if (!beautyMatch.imageUrl) {
@@ -611,7 +876,16 @@ export async function GET(request: Request) {
     return Response.json(beautyMatch);
   }
 
-  // 3) Open Products Facts (General Consumer Goods, Household & Electronics)
+  // 3) Fallback: Open Food Facts
+  const foodMatch = await lookupOpenFactsRegistry("world.openfoodfacts.org", "Open Food Facts", candidates, code);
+  if (foodMatch) {
+    if (!foodMatch.imageUrl) {
+      foodMatch.imageUrl = await fetchWebProductImage(`${code} ${foodMatch.brand} ${foodMatch.title}`);
+    }
+    return Response.json(foodMatch);
+  }
+
+  // 4) Fallback: Open Products Facts
   const productsMatch = await lookupOpenFactsRegistry("world.openproductsfacts.org", "Open Products Facts", candidates, code);
   if (productsMatch) {
     if (!productsMatch.imageUrl) {
@@ -620,7 +894,7 @@ export async function GET(request: Request) {
     return Response.json(productsMatch);
   }
 
-  // 4) UPCitemdb Public Trial Registry
+  // 5) Fallback: UPCitemdb Public Trial Registry
   const upcMatch = await lookupUpcItemDb(candidates, code);
   if (upcMatch) {
     if (!upcMatch.imageUrl) {
@@ -629,7 +903,7 @@ export async function GET(request: Request) {
     return Response.json(upcMatch);
   }
 
-  // 5) Universal Web Search HTML Fallback (Bing + DuckDuckGo + Thumbnail Extraction)
+  // 6) Fallback: Direct Web Search HTML Snippet
   const webMatch = await lookupWebSearchFallback(candidates, code);
   if (webMatch) {
     return Response.json(webMatch);

@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { enquiries, orders, products, subscribers } from "@/db/schema";
+import { enquiries, orders, products, settings, subscribers } from "@/db/schema";
 import { closeAdminSession, getAdminActor, openAdminSession, openStaffSession } from "@/lib/admin-auth";
 import type { AdminRole } from "@/lib/team";
 import { removeStaffAccount, saveStaffAccount, setStaffActive } from "@/lib/team";
@@ -11,7 +11,7 @@ import { DEFAULT_MAINTENANCE_MESSAGE, defaultSettings, getSettings, saveSettings
 import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
 import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
-import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, syncWarehouseStock, warehouseUnits } from "@/lib/operations";
+import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, warehouseUnits } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/operations";
 
 async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
@@ -139,6 +139,10 @@ export async function saveProduct(fd: FormData) {
   await guard(["super"]);
   const id = Number(fd.get("id"));
   const data = productFromForm(fd);
+  if (id) {
+    const meta = await getProductCatalogMeta();
+    if (meta[id]?.locked) data.visible = false;
+  }
   // The Arabic fields are saved once their columns exist; until then the product is still saved.
   const arabic = await arabicFieldsFromForm(fd);
   if (id) await db.update(products).set({ ...data, ...arabic }).where(eq(products.id, id));
@@ -190,6 +194,28 @@ export async function getProductVideoUrl(id: number) {
   return entry ? entry.slice(6) : "";
 }
 
+const PRODUCT_CATALOG_META_ROW = 41;
+export type ProductCatalogMeta = { locked?: boolean; barcode?: string };
+
+async function getProductCatalogMeta(): Promise<Record<string, ProductCatalogMeta>> {
+  try {
+    const [row] = await db.select().from(settings).where(eq(settings.id, PRODUCT_CATALOG_META_ROW));
+    if (!row) return {};
+    const parsed = JSON.parse(row.data) as { products?: Record<string, ProductCatalogMeta> };
+    return parsed?.products && typeof parsed.products === "object" ? parsed.products : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveProductCatalogMeta(map: Record<string, ProductCatalogMeta>) {
+  const json = JSON.stringify({ products: map });
+  await db
+    .insert(settings)
+    .values({ id: PRODUCT_CATALOG_META_ROW, data: json })
+    .onConflictDoUpdate({ target: settings.id, set: { data: json } });
+}
+
 export async function quickEditProduct(fd: FormData) {
   const field = String(fd.get("field") ?? "");
   const actor = await guard(field === "stock" ? ["super", "warehouse"] : ["super"]);
@@ -201,6 +227,12 @@ export async function quickEditProduct(fd: FormData) {
     return;
   }
   if (!id) return revalidatePath("/admin", "page");
+  const catalogMeta = await getProductCatalogMeta();
+  const isLocked = Boolean(catalogMeta[id]?.locked);
+  if (isLocked) {
+    revalidatePath("/admin", "page");
+    return;
+  }
   if (["costPrice", "wholesalePrice", "wholesaleMoq"].includes(field)) {
     const map = await getProductEconomics();
     const current = map[id] || {};
@@ -243,8 +275,17 @@ export async function bulkProducts(fd: FormData) {
   const ids = listIds(fd);
   const action = String(fd.get("action") ?? "");
   if (ids.length) {
-    if (action === "badge") await db.update(products).set({ badge: String(fd.get("badge") ?? "").trim().slice(0, 40) }).where(inArray(products.id, ids));
-    else await db.update(products).set({ visible: action === "show" }).where(inArray(products.id, ids));
+    if (action === "badge") {
+      await db.update(products).set({ badge: String(fd.get("badge") ?? "").trim().slice(0, 40) }).where(inArray(products.id, ids));
+    } else if (action === "show") {
+      const catalogMeta = await getProductCatalogMeta();
+      const unlockedIds = ids.filter((id) => !catalogMeta[id]?.locked);
+      if (unlockedIds.length) {
+        await db.update(products).set({ visible: true }).where(inArray(products.id, unlockedIds));
+      }
+    } else {
+      await db.update(products).set({ visible: false }).where(inArray(products.id, ids));
+    }
     revalidatePath("/", "layout");
   }
   revalidatePath("/admin", "page");
@@ -501,35 +542,433 @@ export async function deleteStaff(fd: FormData) {
 }
 
 
-/* ------------------------------------------------------ full WMS inventory actions */
+/* ------------------------------------------------------ full WMS ↔ Catalog two-way sync actions */
+type StoredWarehouseBatch = WarehouseBatch & { hidden?: boolean };
+
 const nonNegative = (value: FormDataEntryValue | null, fallback = 0) => {
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(0, Math.round(number)) : fallback;
 };
-const cleanStoredBarcode = (value: string) => value.trim().replace(/^\s*GLV-/i, "").trim();
-const barcodeKey = (value: string) => cleanStoredBarcode(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+const cleanStoredBarcode = (value: string) => value.trim().replace(/^\s*GLV-/i, "").replace(/[\s-]+/g, "").trim();
+const cleanStoredImageUrl = (value: string) => value.replace(/#wms-(?:hidden|active)$/i, "").trim();
+
+function normalizeBarcode(code: string): string {
+  const cleaned = code
+    .trim()
+    .replace(/^GLV-/i, "")
+    .replace(/[\s-]+/g, "")
+    .replace(/[^a-z0-9]/gi, "")
+    .toLowerCase();
+  if (!cleaned) return "";
+  return cleaned.replace(/^0+/, "") || "0";
+}
+
+function deriveInnerEanFromItf14(code: string): string | null {
+  const digits = code.trim().replace(/[\s-]+/g, "");
+  if (!/^\d{14}$/.test(digits)) return null;
+  if (digits.startsWith("0")) return digits.slice(1);
+  const inner12 = digits.slice(1, 13);
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) {
+    sum += i % 2 === 0 ? Number(inner12[i]) : Number(inner12[i]) * 3;
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return `${inner12}${check}`;
+}
+
+function barcodesMatch(a: string, b: string): boolean {
+  const normA = normalizeBarcode(a);
+  const normB = normalizeBarcode(b);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  const itfA = deriveInnerEanFromItf14(a);
+  if (itfA && normalizeBarcode(itfA) === normB) return true;
+  const itfB = deriveInnerEanFromItf14(b);
+  if (itfB && normalizeBarcode(itfB) === normA) return true;
+  return false;
+}
+
+const barcodeKey = (value: string) => normalizeBarcode(value);
 const newBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
+function isStoredBatchHidden(batch: StoredWarehouseBatch | undefined): boolean {
+  if (!batch) return false;
+  if (typeof batch.hidden === "boolean") return batch.hidden;
+  return /#wms-hidden$/i.test(batch.image || "");
+}
+
+function isBatchLinkedToProduct(
+  batch: StoredWarehouseBatch,
+  product: { id: number; name: string; brand: string },
+  metaBarcode?: string,
+): boolean {
+  if (batch.productId > 0 && batch.productId === product.id) return true;
+  if (metaBarcode && barcodesMatch(batch.barcode, metaBarcode)) return true;
+  if (barcodesMatch(batch.barcode, String(product.id))) return true;
+  return false;
+}
+
+/**
+ * Reconciles `products.stock` in PostgreSQL for every product linked to warehouse batches
+ * (by `productId` or normalized `barcode`), summing ONLY active (`!hidden`) warehouse units.
+ * Also handles `forceZeroProductIds` when the last batch of a product is deleted.
+ */
+async function syncLinkedProductsStockFromWarehouse(
+  batches: StoredWarehouseBatch[],
+  forceRecalcProductIds: number[] = [],
+): Promise<{
+  syncedStocks: Record<number, number>;
+  meta: Record<string, ProductCatalogMeta>;
+  storeProducts: Awaited<ReturnType<typeof getAllProducts>>;
+}> {
+  const [storeProducts, meta] = await Promise.all([getAllProducts(), getProductCatalogMeta()]);
+  const syncedStocks: Record<number, number> = {};
+  let metaDirty = false;
+  let batchesDirty = false;
+
+  const forcedSet = new Set(forceRecalcProductIds.filter((id) => id > 0));
+
+  for (const product of storeProducts) {
+    const productMeta = meta[product.id] || {};
+    const linkedBatches = batches.filter((batch) =>
+      isBatchLinkedToProduct(batch, product, productMeta.barcode),
+    );
+
+    if (linkedBatches.length > 0) {
+      for (const batch of linkedBatches) {
+        if (!batch.productId) {
+          batch.productId = product.id;
+          batchesDirty = true;
+        }
+        const cleanedBatchCode = cleanStoredBarcode(batch.barcode);
+        if (
+          cleanedBatchCode &&
+          cleanedBatchCode !== String(product.id) &&
+          !productMeta.barcode
+        ) {
+          meta[product.id] = { ...productMeta, barcode: cleanedBatchCode };
+          productMeta.barcode = cleanedBatchCode;
+          metaDirty = true;
+        }
+      }
+
+      const activeUnits = linkedBatches
+        .filter((batch) => !isStoredBatchHidden(batch))
+        .reduce((sum, batch) => sum + warehouseUnits(batch), 0);
+
+      syncedStocks[product.id] = activeUnits;
+      if (product.stock !== activeUnits) {
+        product.stock = activeUnits;
+        await db.update(products).set({ stock: activeUnits }).where(eq(products.id, product.id));
+      }
+    } else if (forcedSet.has(product.id)) {
+      syncedStocks[product.id] = 0;
+      if (product.stock !== 0) {
+        product.stock = 0;
+        await db.update(products).set({ stock: 0 }).where(eq(products.id, product.id));
+      }
+    }
+  }
+
+  if (metaDirty) await saveProductCatalogMeta(meta);
+  if (batchesDirty) await saveWarehouseBatches(batches);
+
+  return { syncedStocks, meta, storeProducts };
+}
+
+function countUnlockedLowStock(
+  storeProducts: { id: number; stock: number | null }[],
+  meta: Record<string, ProductCatalogMeta>,
+  syncedStocks: Record<number, number>,
+): number {
+  let count = 0;
+  for (const product of storeProducts) {
+    if (meta[product.id]?.locked) continue;
+    const effectiveStock = product.id in syncedStocks ? syncedStocks[product.id] : product.stock;
+    if (effectiveStock !== null && effectiveStock <= 10) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export async function getActiveLowStockCount(): Promise<{ count: number }> {
+  await guard(["super", "warehouse", "b2b"]);
+  const rawBatches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
+  const { syncedStocks, meta, storeProducts } = await syncLinkedProductsStockFromWarehouse(rawBatches);
+  return { count: countUnlockedLowStock(storeProducts, meta, syncedStocks) };
+}
+
+export type UnlinkedWarehouseBatchView = {
+  id: string;
+  title: string;
+  barcode: string;
+  image: string;
+  boxes: number;
+  unitsPerBox: number;
+  looseUnits: number;
+  totalUnits: number;
+  costPrice: number | null;
+  expiry: string;
+};
+
+export async function getProductsWarehouseSyncState(): Promise<{
+  meta: Record<number, ProductCatalogMeta>;
+  syncedStocks: Record<number, number>;
+  unlinkedBatches: UnlinkedWarehouseBatchView[];
+  activeLowStockCount: number;
+}> {
+  await guard(["super", "warehouse", "b2b"]);
+  const rawBatches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
+  const { syncedStocks, meta, storeProducts } = await syncLinkedProductsStockFromWarehouse(rawBatches);
+
+  const productIds = new Set(storeProducts.map((p) => p.id));
+  const lowerProductNames = new Set(
+    storeProducts.flatMap((p) => {
+      const base = p.name.trim().toLowerCase();
+      const withBrand = p.brand.trim() ? `${p.brand.trim()} · ${p.name.trim()}`.toLowerCase() : "";
+      return [base, withBrand].filter(Boolean);
+    }),
+  );
+
+  const unlinkedBatches: UnlinkedWarehouseBatchView[] = [];
+  for (const batch of rawBatches) {
+    if (isStoredBatchHidden(batch)) continue;
+    const alreadyById = batch.productId > 0 && productIds.has(batch.productId);
+    const alreadyByCode = storeProducts.some((product) =>
+      isBatchLinkedToProduct(batch, product, meta[product.id]?.barcode),
+    );
+    const batchTitleLower = batch.title.trim().toLowerCase();
+    const alreadyByTitle = Boolean(batchTitleLower) && lowerProductNames.has(batchTitleLower);
+
+    if (alreadyById || alreadyByCode || alreadyByTitle) continue;
+
+    unlinkedBatches.push({
+      id: batch.id,
+      title: batch.title || "Untitled warehouse item",
+      barcode: cleanStoredBarcode(batch.barcode),
+      image: cleanStoredImageUrl(batch.image || ""),
+      boxes: batch.boxes,
+      unitsPerBox: batch.unitsPerBox,
+      looseUnits: batch.looseUnits,
+      totalUnits: warehouseUnits(batch),
+      costPrice: batch.costPrice,
+      expiry: batch.expiry,
+    });
+  }
+
+  const numericMeta: Record<number, ProductCatalogMeta> = {};
+  for (const [key, val] of Object.entries(meta)) {
+    const numId = Number(key);
+    if (Number.isFinite(numId) && numId > 0) numericMeta[numId] = val;
+  }
+
+  return {
+    meta: numericMeta,
+    syncedStocks,
+    unlinkedBatches,
+    activeLowStockCount: countUnlockedLowStock(storeProducts, meta, syncedStocks),
+  };
+}
+
+export async function toggleProductLock(
+  productId: number,
+  explicitLocked?: boolean,
+): Promise<{ locked: boolean; visible: boolean; activeLowStockCount: number }> {
+  const actor = await guard(["super", "warehouse"]);
+  if (!productId) return { locked: false, visible: false, activeLowStockCount: 0 };
+
+  const meta = await getProductCatalogMeta();
+  const currentLocked = Boolean(meta[productId]?.locked);
+  const nextLocked = typeof explicitLocked === "boolean" ? explicitLocked : !currentLocked;
+  meta[productId] = { ...meta[productId], locked: nextLocked };
+  await saveProductCatalogMeta(meta);
+
+  let currentVisible = false;
+  if (nextLocked) {
+    await db.update(products).set({ visible: false }).where(eq(products.id, productId));
+    currentVisible = false;
+  } else {
+    const [row] = await db.select({ visible: products.visible }).from(products).where(eq(products.id, productId)).limit(1);
+    currentVisible = Boolean(row?.visible);
+  }
+
+  await recordAudit(actor.name, nextLocked ? "Product lock" : "Product unlock", `Product #${productId}`);
+  const rawBatches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
+  const { syncedStocks, storeProducts } = await syncLinkedProductsStockFromWarehouse(rawBatches);
+
+  revalidatePath("/", "layout");
+  revalidatePath("/admin", "page");
+
+  return {
+    locked: nextLocked,
+    visible: currentVisible,
+    activeLowStockCount: countUnlockedLowStock(storeProducts, meta, syncedStocks),
+  };
+}
+
+function splitBrandAndTitle(rawTitle: string): { brand: string; title: string } {
+  const trimmed = rawTitle.trim();
+  if (trimmed.includes(" · ")) {
+    const [first, ...rest] = trimmed.split(" · ");
+    const candidateBrand = first.trim();
+    const remainder = rest.join(" · ").trim();
+    if (candidateBrand && remainder) {
+      return { brand: candidateBrand, title: trimmed };
+    }
+  }
+  return { brand: "", title: trimmed || "Warehouse Product" };
+}
+
+export async function publishWarehouseBatchesToCatalog(
+  batchIds: string[],
+): Promise<{ createdCount: number; activeLowStockCount: number }> {
+  const actor = await guard(["super", "warehouse"]);
+  const wantedIds = new Set(batchIds.map((id) => String(id).trim()).filter(Boolean));
+  if (wantedIds.size === 0) {
+    const { count } = await getActiveLowStockCount();
+    return { createdCount: 0, activeLowStockCount: count };
+  }
+
+  const [rawBatches, storeProducts, economics, meta] = await Promise.all([
+    getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
+    getAllProducts(),
+    getProductEconomics(),
+    getProductCatalogMeta(),
+  ]);
+
+  const productIds = new Set(storeProducts.map((p) => p.id));
+  const selectedBatches = rawBatches.filter(
+    (batch) => wantedIds.has(batch.id) && !isStoredBatchHidden(batch) && !(batch.productId > 0 && productIds.has(batch.productId)),
+  );
+
+  // Group selected batches by normalized barcode (or batch.id if no barcode) so multi-lot selections create 1 clean product
+  const groups = new Map<string, StoredWarehouseBatch[]>();
+  for (const batch of selectedBatches) {
+    const norm = normalizeBarcode(batch.barcode);
+    const groupKey = norm ? `code:${norm}` : `id:${batch.id}`;
+    // Also gather any other active unlinked batches sharing the exact same normalized barcode so total warehouse stock matches
+    const matchingPeers = norm
+      ? rawBatches.filter(
+          (candidate) =>
+            !isStoredBatchHidden(candidate) &&
+            !(candidate.productId > 0 && productIds.has(candidate.productId)) &&
+            barcodesMatch(candidate.barcode, batch.barcode),
+        )
+      : [batch];
+    if (!groups.has(groupKey)) {
+      groups.set(groupKey, matchingPeers);
+    }
+  }
+
+  let createdCount = 0;
+  for (const [, batchGroup] of groups) {
+    const primary = batchGroup[0];
+    if (!primary) continue;
+    const cleanCode = cleanStoredBarcode(primary.barcode);
+    // Skip if already linked to an existing product by barcode
+    const existingProduct = storeProducts.find((p) => isBatchLinkedToProduct(primary, p, meta[p.id]?.barcode));
+    if (existingProduct) {
+      for (const b of batchGroup) b.productId = existingProduct.id;
+      continue;
+    }
+
+    const { brand, title } = splitBrandAndTitle(primary.title);
+    const cleanImg = cleanStoredImageUrl(primary.image || "");
+    const totalActiveUnits = batchGroup
+      .filter((b) => !isStoredBatchHidden(b))
+      .reduce((sum, b) => sum + warehouseUnits(b), 0);
+    const costFils = primary.costPrice ?? null;
+
+    const [inserted] = await db
+      .insert(products)
+      .values({
+        brand,
+        name: title.slice(0, 240),
+        size: "",
+        category: "General",
+        description: title,
+        price: costFils ?? 0,
+        image: cleanImg,
+        lifestyleImage: "",
+        rating: 4.8,
+        visible: true,
+        featured: false,
+        stock: totalActiveUnits,
+        badge: "",
+        sortOrder: 0,
+      })
+      .returning({ id: products.id });
+
+    if (inserted?.id) {
+      createdCount += 1;
+      productIds.add(inserted.id);
+      for (const b of rawBatches) {
+        if (batchGroup.some((member) => member.id === b.id) || (cleanCode && barcodesMatch(b.barcode, cleanCode))) {
+          b.productId = inserted.id;
+        }
+      }
+      if (costFils !== null) {
+        economics[inserted.id] = { ...economics[inserted.id], costPrice: costFils };
+      }
+      meta[inserted.id] = {
+        ...meta[inserted.id],
+        locked: false,
+        barcode: cleanCode || String(inserted.id),
+      };
+      await recordAudit(actor.name, "Publish from Warehouse", `${title} (#${inserted.id}, stock ${totalActiveUnits})`);
+    }
+  }
+
+  await Promise.all([
+    saveWarehouseBatches(rawBatches),
+    saveProductEconomics(economics),
+    saveProductCatalogMeta(meta),
+  ]);
+
+  const { syncedStocks, storeProducts: refreshedProducts } = await syncLinkedProductsStockFromWarehouse(rawBatches);
+
+  revalidatePath("/", "layout");
+  revalidatePath("/admin", "page");
+
+  return {
+    createdCount,
+    activeLowStockCount: countUnlockedLowStock(refreshedProducts, meta, syncedStocks),
+  };
+}
 
 export async function saveWarehouseBatch(fd: FormData) {
   await guard(["super", "warehouse"]);
-  const batches = await getWarehouseBatches();
+  const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
   const id = String(fd.get("batchId") || newBatchId());
   const afterBatchId = String(fd.get("afterBatchId") || "");
   const productId = nonNegative(fd.get("productId"));
   const previous = batches.find((batch) => batch.id === id);
   const rawBarcode = cleanStoredBarcode(String(fd.get("barcode") ?? ""));
-  const batch: WarehouseBatch = {
-    id, productId,
+  const rawImage = String(fd.get("image") || previous?.image || "");
+  const hidden = fd.has("hidden")
+    ? fd.get("hidden") === "true"
+    : /#wms-hidden$/i.test(rawImage)
+      ? true
+      : /#wms-active$/i.test(rawImage)
+        ? false
+        : isStoredBatchHidden(previous);
+  const cleanImg = cleanStoredImageUrl(rawImage);
+
+  const batch: StoredWarehouseBatch = {
+    id,
+    productId,
     barcode: (rawBarcode || cleanStoredBarcode(previous?.barcode || "") || (productId ? String(productId) : newBatchId())).slice(0, 100),
     title: String(fd.get("title") || previous?.title || "Untitled product").slice(0, 240),
-    image: String(fd.get("image") || previous?.image || ""),
+    image: cleanImg,
     boxes: nonNegative(fd.get("boxes")),
     unitsPerBox: Math.max(1, nonNegative(fd.get("unitsPerBox"), 1)),
     looseUnits: nonNegative(fd.get("looseUnits")),
     expiry: String(fd.get("expiry") || "").slice(0, 10),
     costPrice: String(fd.get("costPrice") || "") === "" ? null : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)),
+    hidden,
   };
-  let next: WarehouseBatch[];
+  let next: StoredWarehouseBatch[];
   if (previous) {
     next = batches.map((item) => (item.id === id ? batch : item));
   } else if (afterBatchId) {
@@ -541,39 +980,43 @@ export async function saveWarehouseBatch(fd: FormData) {
     next = [...batches, batch];
   }
   await saveWarehouseBatches(next);
-  if (productId) {
-    await syncWarehouseStock(productId, next);
+
+  const forceIds = previous?.productId && previous.productId !== batch.productId ? [previous.productId] : [];
+  await syncLinkedProductsStockFromWarehouse(next, forceIds);
+
+  const linkedProductId = batch.productId;
+  if (linkedProductId) {
     const economics = await getProductEconomics();
-    economics[productId] = { ...economics[productId], costPrice: batch.costPrice };
+    economics[linkedProductId] = { ...economics[linkedProductId], costPrice: batch.costPrice };
     await saveProductEconomics(economics);
   }
-  if (previous?.productId && previous.productId !== productId) await syncWarehouseStock(previous.productId, next);
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
 }
 
 export async function duplicateWarehouseBatch(sourceId: string, preferredId?: string): Promise<{ batch: WarehouseBatch | null; batches: WarehouseBatch[] }> {
   await guard(["super", "warehouse"]);
-  const batches = await getWarehouseBatches();
+  const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
   const sourceIndex = batches.findIndex((item) => item.id === sourceId);
   if (sourceIndex < 0) return { batch: null, batches };
   const source = batches[sourceIndex];
   const cloneId = preferredId && !batches.some((item) => item.id === preferredId) ? preferredId : newBatchId();
-  const clone: WarehouseBatch = {
+  const clone: StoredWarehouseBatch = {
     id: cloneId,
     productId: source.productId,
     barcode: cleanStoredBarcode(source.barcode) || (source.productId ? String(source.productId) : cloneId),
     title: source.title,
-    image: source.image,
+    image: cleanStoredImageUrl(source.image || ""),
     boxes: 0,
     unitsPerBox: Math.max(1, source.unitsPerBox || 1),
     looseUnits: 0,
     expiry: "",
     costPrice: source.costPrice,
+    hidden: false,
   };
   const next = [...batches];
   next.splice(sourceIndex + 1, 0, clone);
   await saveWarehouseBatches(next);
-  if (clone.productId) await syncWarehouseStock(clone.productId, next);
+  await syncLinkedProductsStockFromWarehouse(next);
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
   return { batch: clone, batches: next };
 }
@@ -581,19 +1024,30 @@ export async function duplicateWarehouseBatch(sourceId: string, preferredId?: st
 export async function deleteWarehouseBatch(fd: FormData) {
   await guard(["super", "warehouse"]);
   const id = String(fd.get("batchId") || "");
-  const batches = await getWarehouseBatches();
+  const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
   const previous = batches.find((batch) => batch.id === id);
   const next = batches.filter((batch) => batch.id !== id);
   await saveWarehouseBatches(next);
-  if (previous?.productId) await syncWarehouseStock(previous.productId, next);
+  const forceIds = previous?.productId ? [previous.productId] : [];
+  await syncLinkedProductsStockFromWarehouse(next, forceIds);
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
 }
 
 export async function pullWarehouseProducts(): Promise<{ added: number; synced: number; total: number; batches: WarehouseBatch[] }> {
   await guard(["super", "warehouse"]);
-  const [storeProducts, rawBatches, economics] = await Promise.all([getAllProducts(), getWarehouseBatches(), getProductEconomics()]);
-  const batches = rawBatches.map((batch) => ({ ...batch, barcode: cleanStoredBarcode(batch.barcode) }));
-  const byProductId = new Map<number, WarehouseBatch[]>();
+  const [storeProducts, rawBatches, economics, meta] = await Promise.all([
+    getAllProducts(),
+    getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
+    getProductEconomics(),
+    getProductCatalogMeta(),
+  ]);
+  const batches: StoredWarehouseBatch[] = rawBatches.map((batch) => ({
+    ...batch,
+    barcode: cleanStoredBarcode(batch.barcode),
+    image: cleanStoredImageUrl(batch.image || ""),
+    hidden: isStoredBatchHidden(batch),
+  }));
+  const byProductId = new Map<number, StoredWarehouseBatch[]>();
   for (const batch of batches) {
     if (!batch.productId) continue;
     const group = byProductId.get(batch.productId) ?? [];
@@ -618,7 +1072,7 @@ export async function pullWarehouseProducts(): Promise<{ added: number; synced: 
     batches.push({
       id: newBatchId(),
       productId: product.id,
-      barcode: String(product.id),
+      barcode: meta[product.id]?.barcode || String(product.id),
       title: product.name,
       image: product.image,
       boxes: 0,
@@ -626,18 +1080,19 @@ export async function pullWarehouseProducts(): Promise<{ added: number; synced: 
       looseUnits: product.stock ?? 0,
       expiry: "",
       costPrice: economics[product.id]?.costPrice ?? null,
+      hidden: false,
     });
     added += 1;
   }
   await saveWarehouseBatches(batches);
-  await Promise.all(storeProducts.map((product) => syncWarehouseStock(product.id, batches)));
+  await syncLinkedProductsStockFromWarehouse(batches);
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
   return { added, synced, total: storeProducts.length, batches };
 }
 
 export async function quickWarehouseAdd(fd: FormData) {
   await guard(["super", "warehouse"]);
-  const batches = await getWarehouseBatches();
+  const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
   const barcode = cleanStoredBarcode(String(fd.get("barcode") || ""));
   const title = String(fd.get("title") || "").trim();
   const boxes = nonNegative(fd.get("boxes"));
@@ -645,17 +1100,29 @@ export async function quickWarehouseAdd(fd: FormData) {
   const looseUnits = nonNegative(fd.get("looseUnits"));
   const units = boxes * unitsPerBox + looseUnits;
   const productId = nonNegative(fd.get("productId"));
-  const existing = batches.find((batch) => barcodeKey(batch.barcode) === barcodeKey(barcode) && barcodeKey(barcode));
+  const existing = batches.find((batch) => Boolean(barcodeKey(barcode)) && barcodesMatch(batch.barcode, barcode));
   if (existing) {
+    existing.hidden = false;
     existing.looseUnits += units;
     if (title) existing.title = title;
   } else {
     const product = productId ? (await getAllProducts()).find((item) => item.id === productId) : undefined;
-    batches.push({ id: newBatchId(), productId, barcode: barcode || (productId ? String(productId) : newBatchId()), title: title || product?.name || "New warehouse item", image: product?.image || "", boxes, unitsPerBox, looseUnits, expiry: String(fd.get("expiry") || ""), costPrice: String(fd.get("costPrice") || "") === "" ? product ? (await getProductEconomics())[productId]?.costPrice ?? null : null : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)) });
+    batches.push({
+      id: newBatchId(),
+      productId,
+      barcode: barcode || (productId ? String(productId) : newBatchId()),
+      title: title || product?.name || "New warehouse item",
+      image: product?.image || "",
+      boxes,
+      unitsPerBox,
+      looseUnits,
+      expiry: String(fd.get("expiry") || ""),
+      costPrice: String(fd.get("costPrice") || "") === "" ? (product ? (await getProductEconomics())[productId]?.costPrice ?? null : null) : Math.max(0, Math.round(Number(fd.get("costPrice")) * 100)),
+      hidden: false,
+    });
   }
   await saveWarehouseBatches(batches);
-  if (existing?.productId) await syncWarehouseStock(existing.productId, batches);
-  else if (productId) await syncWarehouseStock(productId, batches);
+  await syncLinkedProductsStockFromWarehouse(batches);
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
 }
 
@@ -687,31 +1154,57 @@ export async function importSupplierInvoice(fd: FormData): Promise<{ created: nu
   await guard(["super", "warehouse"]);
   const text = String(fd.get("invoiceText") || "").slice(0, 250000);
   const rows = parseSupplierText(text);
-  const [rawBatches, storeProducts, economics] = await Promise.all([getWarehouseBatches(), getAllProducts(), getProductEconomics()]);
-  const batches = rawBatches.map((batch) => ({ ...batch, barcode: cleanStoredBarcode(batch.barcode) }));
-  let created = 0; let updated = 0; const touched = new Set<number>();
+  const [rawBatches, storeProducts, economics, meta] = await Promise.all([
+    getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
+    getAllProducts(),
+    getProductEconomics(),
+    getProductCatalogMeta(),
+  ]);
+  const batches: StoredWarehouseBatch[] = rawBatches.map((batch) => ({
+    ...batch,
+    barcode: cleanStoredBarcode(batch.barcode),
+    image: cleanStoredImageUrl(batch.image || ""),
+    hidden: isStoredBatchHidden(batch),
+  }));
+  let created = 0; let updated = 0;
   for (const row of rows) {
     const cleanedRowBarcode = cleanStoredBarcode(row.barcode);
     const key = barcodeKey(cleanedRowBarcode);
-    const existing = batches.find((batch) => key && barcodeKey(batch.barcode) === key);
-    const product = storeProducts.find((item) => key === barcodeKey(String(item.id)) || (row.title && item.name.toLowerCase() === row.title.toLowerCase()));
+    const existing = batches.find((batch) => Boolean(key) && barcodesMatch(batch.barcode, cleanedRowBarcode));
+    const product = storeProducts.find(
+      (item) =>
+        (Boolean(key) && (barcodesMatch(cleanedRowBarcode, String(item.id)) || (meta[item.id]?.barcode && barcodesMatch(cleanedRowBarcode, meta[item.id]!.barcode!)))) ||
+        (row.title && item.name.toLowerCase() === row.title.toLowerCase()),
+    );
     if (existing) {
+      existing.hidden = false;
       existing.looseUnits += row.boxes * row.unitsPerBox + row.looseUnits;
       if (row.costPrice !== null) existing.costPrice = row.costPrice;
       if (row.expiry) existing.expiry = row.expiry;
       if (row.title) existing.title = row.title;
       if (!existing.image && product?.image) existing.image = product.image;
-      if (existing.productId) touched.add(existing.productId);
+      if (!existing.productId && product?.id) existing.productId = product.id;
       updated++;
     } else {
       const productId = product?.id ?? 0;
-      batches.push({ id: newBatchId(), productId, barcode: cleanedRowBarcode || (product ? String(product.id) : newBatchId()), title: row.title || product?.name || "Supplier item", image: product?.image || "", boxes: row.boxes, unitsPerBox: row.unitsPerBox, looseUnits: row.looseUnits, expiry: row.expiry, costPrice: row.costPrice ?? (productId ? economics[productId]?.costPrice ?? null : null) });
-      if (productId) touched.add(productId);
+      batches.push({
+        id: newBatchId(),
+        productId,
+        barcode: cleanedRowBarcode || (product ? meta[product.id]?.barcode || String(product.id) : newBatchId()),
+        title: row.title || product?.name || "Supplier item",
+        image: product?.image || "",
+        boxes: row.boxes,
+        unitsPerBox: row.unitsPerBox,
+        looseUnits: row.looseUnits,
+        expiry: row.expiry,
+        costPrice: row.costPrice ?? (productId ? economics[productId]?.costPrice ?? null : null),
+        hidden: false,
+      });
       created++;
     }
   }
   await saveWarehouseBatches(batches);
-  await Promise.all([...touched].map((id) => syncWarehouseStock(id, batches)));
+  await syncLinkedProductsStockFromWarehouse(batches);
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
   return { created, updated, total: rows.length, batches };
 }

@@ -1,13 +1,41 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { useFormStatus } from "react-dom";
-import { bulkProducts, getProductVideoUrl, quickEditProduct } from "./actions";
+import {
+  bulkProducts,
+  getProductVideoUrl,
+  getProductsWarehouseSyncState,
+  publishWarehouseBatchesToCatalog,
+  quickEditProduct,
+  toggleProductLock,
+} from "./actions";
+import type { ProductCatalogMeta, UnlinkedWarehouseBatchView } from "./actions";
 import ExportCsv from "./ExportCsv";
 import { WholesalePrintButton } from "./WholesaleCatalog";
 
-export type ProductRow = { id: number; name: string; nameAr: string; brand: string; category: string; size: string; description: string; price: number; stock: number | null; visible: boolean; featured: boolean; badge: string; image: string; costPrice?: number | null; wholesalePrice?: number | null; wholesaleMoq?: number | null };
+export type ProductRow = {
+  id: number;
+  name: string;
+  nameAr: string;
+  brand: string;
+  category: string;
+  size: string;
+  description: string;
+  price: number;
+  stock: number | null;
+  visible: boolean;
+  featured: boolean;
+  badge: string;
+  image: string;
+  costPrice?: number | null;
+  wholesalePrice?: number | null;
+  wholesaleMoq?: number | null;
+  locked?: boolean;
+  barcode?: string;
+};
 
 function Saving() {
   const { pending } = useFormStatus();
@@ -35,10 +63,23 @@ const onEnter = (event: KeyboardEvent<HTMLInputElement>) => {
 };
 
 const panel = "rounded-2xl border border-[#dfc1b5]/60 bg-white shadow-xs";
-const input = "rounded-lg border border-[#dfc1b5] bg-white px-3 py-1.5 text-[13px] outline-none focus:border-[#9a5d52]";
-const dark = "rounded-full bg-[#2e1520] px-4 py-2 text-xs font-medium text-white transition hover:opacity-90";
+const input = "rounded-lg border border-[#dfc1b5] bg-white px-3 py-1.5 text-[13px] outline-none focus:border-[#9a5d52] disabled:cursor-not-allowed disabled:bg-stone-100 disabled:text-stone-400";
+const dark = "rounded-full bg-[#2e1520] px-4 py-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50";
+const outlineBtn = "rounded-full border border-[#9a5d52] bg-white px-3.5 py-1.5 text-xs font-medium text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white disabled:opacity-50";
+
+function dispatchStockBadge(count: number) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("glova:stock-badge", { detail: { count } }));
+  }
+}
+
+function formatAed(fils: number | null | undefined): string {
+  if (fils == null) return "—";
+  return `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 export default function ProductsManager({ list, currency, lowStockAlert = true, showProfit = true }: { list: ProductRow[]; currency: string; lowStockAlert?: boolean; showProfit?: boolean }) {
+  const router = useRouter();
   const [query, setQuery] = useState("");
   const [brand, setBrand] = useState("all");
   const [category, setCategory] = useState("all");
@@ -46,41 +87,285 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
   const [selected, setSelected] = useState<number[]>([]);
   const [videoUrls, setVideoUrls] = useState<Record<number, string>>({});
 
+  // Two-way Warehouse ↔ Products sync & Lock/Archive state
+  const [catalogMeta, setCatalogMeta] = useState<Record<number, ProductCatalogMeta>>({});
+  const [syncedStocks, setSyncedStocks] = useState<Record<number, number>>({});
+  const [lockOverrides, setLockOverrides] = useState<Record<number, boolean>>({});
+  const [visibleOverrides, setVisibleOverrides] = useState<Record<number, boolean>>({});
+  const [lockingIds, setLockingIds] = useState<Record<number, boolean>>({});
+
+  // Pull from Warehouse modal state
+  const [unlinkedBatches, setUnlinkedBatches] = useState<UnlinkedWarehouseBatchView[]>([]);
+  const [pullModalOpen, setPullModalOpen] = useState(false);
+  const [pullLoading, setPullLoading] = useState(false);
+  const [pullQuery, setPullQuery] = useState("");
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(() => new Set());
+  const [publishing, setPublishing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState("");
+
+  const noticeTimerRef = useRef<number | undefined>(undefined);
+  const pullSearchRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshWarehouseSync = useCallback(async () => {
+    const snapshot = await getProductsWarehouseSyncState();
+    setCatalogMeta(snapshot.meta);
+    setSyncedStocks(snapshot.syncedStocks);
+    setUnlinkedBatches(snapshot.unlinkedBatches);
+    dispatchStockBadge(snapshot.activeLowStockCount);
+    return snapshot;
+  }, []);
+
   useEffect(() => {
     let active = true;
-    Promise.all(list.map(async (product) => [product.id, await getProductVideoUrl(product.id)] as const)).then((entries) => {
-      if (active) setVideoUrls(Object.fromEntries(entries));
-    }).catch(() => { /* Video fields remain editable even if metadata cannot load. */ });
+    Promise.all(list.map(async (product) => [product.id, await getProductVideoUrl(product.id)] as const))
+      .then((entries) => {
+        if (active) setVideoUrls(Object.fromEntries(entries));
+      })
+      .catch(() => { /* Video fields remain editable even if metadata cannot load. */ });
+
+    getProductsWarehouseSyncState()
+      .then((snapshot) => {
+        if (!active) return;
+        setCatalogMeta(snapshot.meta);
+        setSyncedStocks(snapshot.syncedStocks);
+        setUnlinkedBatches(snapshot.unlinkedBatches);
+        setLockOverrides({});
+        setVisibleOverrides({});
+        dispatchStockBadge(snapshot.activeLowStockCount);
+      })
+      .catch(() => { /* Fallback to initial server list if sync fails. */ });
+
     return () => { active = false; };
   }, [list]);
 
-  const brands = useMemo(() => [...new Set(list.map((product) => product.brand).filter(Boolean))].sort(), [list]);
-  const categories = useMemo(() => [...new Set(list.map((product) => product.category))].sort(), [list]);
+  useEffect(() => () => {
+    window.clearTimeout(noticeTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!pullModalOpen) return;
+    const frame = window.requestAnimationFrame(() => pullSearchRef.current?.focus());
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !publishing) setPullModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pullModalOpen, publishing]);
+
+  const enrichedList = useMemo(
+    () =>
+      list.map((product) => {
+        const meta = catalogMeta[product.id];
+        const isLocked =
+          product.id in lockOverrides
+            ? lockOverrides[product.id]
+            : Boolean(meta?.locked ?? product.locked);
+        const effectiveStock = product.id in syncedStocks ? syncedStocks[product.id] : product.stock;
+        const effectiveVisible = isLocked
+          ? false
+          : product.id in visibleOverrides
+            ? visibleOverrides[product.id]
+            : product.visible;
+        const barcode = meta?.barcode || product.barcode || "";
+        const warehouseLinked = product.id in syncedStocks;
+        return {
+          ...product,
+          stock: effectiveStock,
+          visible: effectiveVisible,
+          locked: isLocked,
+          barcode,
+          warehouseLinked,
+        };
+      }),
+    [list, catalogMeta, lockOverrides, syncedStocks, visibleOverrides],
+  );
+
+  // Exclude locked products from ALL Low-Stock Alerts & Sidebar Badge Counts
+  const activeLowStockCount = useMemo(
+    () => enrichedList.filter((product) => !product.locked && product.stock !== null && product.stock <= 10).length,
+    [enrichedList],
+  );
+  const lockedCount = useMemo(
+    () => enrichedList.filter((product) => product.locked).length,
+    [enrichedList],
+  );
+
+  useEffect(() => {
+    dispatchStockBadge(activeLowStockCount);
+  }, [activeLowStockCount]);
+
+  const brands = useMemo(() => [...new Set(enrichedList.map((product) => product.brand).filter(Boolean))].sort(), [enrichedList]);
+  const categories = useMemo(() => [...new Set(enrichedList.map((product) => product.category))].sort(), [enrichedList]);
+
   const shown = useMemo(() => {
     const wanted = query.trim().toLowerCase();
-    return list.filter((product) => (brand === "all" || product.brand === brand) && (category === "all" || product.category === category)
-      && (stock === "all" || (stock === "out" ? product.stock === 0 : stock === "low" ? product.stock !== null && product.stock <= 5 : product.stock === null || product.stock > 5))
-      && (!wanted || `${product.name} ${product.nameAr} ${product.brand} ${product.category}`.toLowerCase().includes(wanted)));
-  }, [list, query, brand, category, stock]);
+    return enrichedList.filter((product) => {
+      const brandMatch = brand === "all" || product.brand === brand;
+      const catMatch = category === "all" || product.category === category;
+      const stockMatch =
+        stock === "all"
+          ? true
+          : stock === "locked"
+            ? Boolean(product.locked)
+            : stock === "out"
+              ? !product.locked && product.stock === 0
+              : stock === "low"
+                ? !product.locked && product.stock !== null && product.stock <= 5
+                : !product.locked && (product.stock === null || product.stock > 5);
+      const searchMatch =
+        !wanted ||
+        `${product.name} ${product.nameAr} ${product.brand} ${product.category} ${product.barcode}`.toLowerCase().includes(wanted);
+      return brandMatch && catMatch && stockMatch && searchMatch;
+    });
+  }, [enrichedList, query, brand, category, stock]);
+
+  const filteredUnlinkedBatches = useMemo(() => {
+    const wanted = pullQuery.trim().toLowerCase();
+    if (!wanted) return unlinkedBatches;
+    const tokens = wanted.split(/\s+/).filter(Boolean);
+    return unlinkedBatches.filter((batch) => {
+      const haystack = `${batch.title} ${batch.barcode} ${batch.totalUnits}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }, [unlinkedBatches, pullQuery]);
+
   const toggle = (id: number) => setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
 
-  const csv = [["ID", "Name", "Name (Arabic)", "Brand", "Category", "Size", "Description", "Price (AED)", "Stock", "Badge", "Visible", "Featured"],
-    ...shown.map((product) => [product.id, product.name, product.nameAr, product.brand, product.category, product.size, product.description, (product.price / 100).toFixed(2), product.stock ?? "", product.badge, product.visible ? "Yes" : "No", product.featured ? "Yes" : "No"])];
+  async function handleToggleLock(product: ProductRow & { locked?: boolean }) {
+    if (lockingIds[product.id]) return;
+    const nextLocked = !product.locked;
+
+    setLockingIds((current) => ({ ...current, [product.id]: true }));
+    setLockOverrides((current) => ({ ...current, [product.id]: nextLocked }));
+    if (nextLocked) {
+      setVisibleOverrides((current) => ({ ...current, [product.id]: false }));
+    }
+
+    try {
+      const res = await toggleProductLock(product.id, nextLocked);
+      setCatalogMeta((current) => ({
+        ...current,
+        [product.id]: { ...current[product.id], locked: res.locked },
+      }));
+      setVisibleOverrides((current) => ({ ...current, [product.id]: res.visible }));
+      dispatchStockBadge(res.activeLowStockCount);
+      router.refresh();
+    } finally {
+      setLockingIds((current) => {
+        const next = { ...current };
+        delete next[product.id];
+        return next;
+      });
+    }
+  }
+
+  function openPullFromWarehouseModal() {
+    setPullQuery("");
+    setSelectedBatchIds(new Set());
+    setPullModalOpen(true);
+    setPullLoading(true);
+    void refreshWarehouseSync().finally(() => setPullLoading(false));
+  }
+
+  function closePullFromWarehouseModal() {
+    if (publishing) return;
+    setPullModalOpen(false);
+  }
+
+  function toggleBatchSelection(batchId: string) {
+    setSelectedBatchIds((current) => {
+      const next = new Set(current);
+      if (next.has(batchId)) next.delete(batchId);
+      else next.add(batchId);
+      return next;
+    });
+  }
+
+  function selectAllUnlinked() {
+    setSelectedBatchIds(new Set(filteredUnlinkedBatches.map((batch) => batch.id)));
+  }
+
+  function clearUnlinkedSelection() {
+    setSelectedBatchIds(new Set());
+  }
+
+  async function handlePublishSelected() {
+    if (publishing || selectedBatchIds.size === 0) return;
+    setPublishing(true);
+    window.clearTimeout(noticeTimerRef.current);
+    try {
+      const res = await publishWarehouseBatchesToCatalog(Array.from(selectedBatchIds));
+      await refreshWarehouseSync();
+      setPullModalOpen(false);
+      setSelectedBatchIds(new Set());
+      setSyncNotice(`✓ Published ${res.createdCount} ${res.createdCount === 1 ? "product" : "products"} from Warehouse`);
+      noticeTimerRef.current = window.setTimeout(() => setSyncNotice(""), 4000);
+      dispatchStockBadge(res.activeLowStockCount);
+      router.refresh();
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  const csv = [
+    ["ID", "Name", "Name (Arabic)", "Brand", "Category", "Barcode", "Size", "Description", "Price (AED)", "Stock", "Badge", "Visible", "Featured", "Locked"],
+    ...shown.map((product) => [
+      product.id,
+      product.name,
+      product.nameAr,
+      product.brand,
+      product.category,
+      product.barcode || "",
+      product.size,
+      product.description,
+      (product.price / 100).toFixed(2),
+      product.stock ?? "",
+      product.badge,
+      product.visible ? "Yes" : "No",
+      product.featured ? "Yes" : "No",
+      product.locked ? "Yes" : "No",
+    ]),
+  ];
 
   return (
     <section className={panel} aria-labelledby="catalog-title">
-      {lowStockAlert && list.some((product) => product.stock !== null && product.stock <= 10) && (
+      {lowStockAlert && activeLowStockCount > 0 && (
         <div role="alert" className="border-b border-[#e8c987] bg-[#fbf3dd] px-4 py-2 text-xs font-medium text-[#5b4310]">
-          Low-stock alert: {list.filter((product) => product.stock !== null && product.stock <= 10).length} product(s) at 10 units or fewer.
+          Low-stock alert: {activeLowStockCount} active product(s) at 10 units or fewer
+          {lockedCount > 0 ? ` (${lockedCount} locked product${lockedCount === 1 ? "" : "s"} excluded)` : ""}.
         </div>
       )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f1e4df] p-4">
         <div>
           <h2 id="catalog-title" className="font-serif text-2xl italic text-[#9a5d52]">Catalog &amp; inventory</h2>
-          <p className="text-xs text-[#6b5a56]">{list.length} products · edit price, stock, badge, visibility and the featured star directly.</p>
+          <p className="text-xs text-[#6b5a56]">
+            {enrichedList.length} products
+            {lockedCount > 0 ? ` · ${lockedCount} locked/archived` : ""} · live two-way warehouse stock sync enabled.
+          </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <WholesalePrintButton items={list} currency={currency} />
+        <div className="flex flex-wrap items-center gap-2">
+          {syncNotice && (
+            <span role="status" className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-3 py-1 text-xs font-semibold text-[#1d5634]">
+              {syncNotice}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={openPullFromWarehouseModal}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#2e1520] px-4 py-2 text-xs font-medium text-white transition hover:opacity-90"
+          >
+            <span>Pull from Warehouse</span>
+            {unlinkedBatches.length > 0 && (
+              <span className="rounded-full bg-[#e3b3a8] px-1.5 py-0.2 text-[10px] font-bold text-[#2e1520]">
+                {unlinkedBatches.length}
+              </span>
+            )}
+          </button>
+          <WholesalePrintButton items={enrichedList} currency={currency} />
           <ExportCsv filename="glova-catalog.csv" rows={csv} label="Export catalog CSV" />
         </div>
       </div>
@@ -90,7 +375,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search name, Arabic name, brand…"
+          placeholder="Search name, Arabic name, brand, barcode…"
           aria-label="Search products"
           className={`${input} col-span-2 py-2 md:min-w-52 md:flex-1`}
         />
@@ -105,8 +390,9 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
         <select value={stock} onChange={(event) => setStock(event.target.value)} aria-label="Filter by stock" className={`${input} col-span-2 py-2 md:col-span-1`}>
           <option value="all">Any stock level</option>
           <option value="low">Low stock (≤ 5)</option>
-          <option value="out">Out of stock</option>
+          <option value="out">Out of stock (0)</option>
           <option value="ok">In stock</option>
+          <option value="locked">Locked / Archived ({lockedCount})</option>
         </select>
       </div>
 
@@ -130,90 +416,185 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
         {shown.length === 0 && (
           <p className="py-10 text-center text-sm text-[#6b5a56]">No products match.</p>
         )}
-        {shown.map((product) => (
-          <article key={product.id} className="space-y-2.5 rounded-xl border border-[#dfc1b5]/70 bg-white p-3.5 shadow-xs">
-            <div className="flex items-start gap-3">
-              <input
-                type="checkbox"
-                aria-label={`Select ${product.name}`}
-                checked={selected.includes(product.id)}
-                onChange={() => toggle(product.id)}
-                className="mt-1 h-4 w-4 shrink-0 accent-[#9a5d52]"
-              />
-              <img src={product.image} alt="" className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1" />
-              <div className="min-w-0 flex-1">
-                <p className="line-clamp-2 text-xs font-semibold leading-4 text-[#2e1520]">{product.name}</p>
-                {product.nameAr && <p className="mt-0.5 truncate text-xs text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
-                <p className="mt-0.5 text-[11px] text-[#6b5a56]">{product.brand || "—"} · {product.category}</p>
+        {shown.map((product) => {
+          const isLocked = Boolean(product.locked);
+          return (
+            <article
+              key={product.id}
+              className={`space-y-2.5 rounded-xl border p-3.5 shadow-xs transition-opacity ${
+                isLocked ? "border-stone-200 bg-stone-50 opacity-60" : "border-[#dfc1b5]/70 bg-white"
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${product.name}`}
+                  checked={selected.includes(product.id)}
+                  onChange={() => toggle(product.id)}
+                  className="mt-1 h-4 w-4 shrink-0 accent-[#9a5d52]"
+                />
+                {product.image ? (
+                  <img src={product.image} alt="" className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1" />
+                ) : (
+                  <span className="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[10px] font-medium text-[#9a5d52]">
+                    IMG
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="line-clamp-2 text-xs font-semibold leading-4 text-[#2e1520]">{product.name}</p>
+                    {isLocked && (
+                      <span className="rounded-full border border-stone-300 bg-stone-200/80 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-stone-700">
+                        Locked
+                      </span>
+                    )}
+                    {product.warehouseLinked && (
+                      <span className="rounded-full border border-[#dfc1b5] bg-[#fdf0eb] px-2 py-0.5 text-[9px] font-semibold text-[#9a5d52]" title="Stock synced from active Warehouse batches">
+                        WMS
+                      </span>
+                    )}
+                  </div>
+                  {product.nameAr && <p className="mt-0.5 truncate text-xs text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
+                  <p className="mt-0.5 text-[11px] text-[#6b5a56]">
+                    {product.brand || "—"} · {product.category}
+                    {product.barcode ? ` · ${product.barcode}` : ""}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(lockingIds[product.id])}
+                      onClick={() => void handleToggleLock(product)}
+                      aria-pressed={isLocked}
+                      aria-label={isLocked ? `Unlock ${product.name}` : `Lock and archive ${product.name}`}
+                      title={isLocked ? "Locked (hidden from shop & alerts) — click to unlock" : "Lock / Freeze product (hide from shop & exclude from low-stock alerts)"}
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded-full border transition ${
+                        isLocked
+                          ? "border-stone-700 bg-stone-700 text-white hover:bg-[#2e1520]"
+                          : "border-[#dfc1b5] bg-white text-[#6b5a56] hover:border-[#9a5d52] hover:text-[#2e1520]"
+                      }`}
+                    >
+                      {isLocked ? (
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="4" y="11" width="16" height="10" rx="2" />
+                          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                        </svg>
+                      ) : (
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="4" y="11" width="16" height="10" rx="2" />
+                          <path d="M8 11V7a4 4 0 0 1 7.9-1" />
+                        </svg>
+                      )}
+                    </button>
+                    <a href={`/admin?tab=products&edit=${product.id}`} className="rounded-full border border-[#9a5d52] px-2.5 py-0.5 text-[11px] font-medium text-[#9a5d52]">
+                      Edit
+                    </a>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Quick id={product.id} field="visible">
+                      <label className="flex items-center gap-1 text-[10px] text-[#6b5a56]">
+                        <input
+                          key={`m-vis-${product.id}-${product.visible}-${isLocked}`}
+                          type="checkbox"
+                          name="value"
+                          value="true"
+                          disabled={isLocked}
+                          defaultChecked={product.visible}
+                          onChange={(event) => event.currentTarget.form?.requestSubmit()}
+                          aria-label={`${product.name} visible in shop`}
+                          className="h-4 w-4 accent-[#9a5d52] disabled:cursor-not-allowed"
+                        />
+                        Vis
+                      </label>
+                    </Quick>
+                    <Quick id={product.id} field="featured">
+                      <input
+                        key={`m-feat-${product.id}-${product.featured}`}
+                        type="checkbox"
+                        name="value"
+                        value="true"
+                        disabled={isLocked}
+                        defaultChecked={product.featured}
+                        onChange={(event) => event.currentTarget.form?.requestSubmit()}
+                        aria-label={`${product.name} featured`}
+                        className="h-5 w-5 cursor-pointer appearance-none text-xl leading-none text-[#e0b35a] outline-none before:content-['☆'] checked:before:content-['★'] disabled:cursor-not-allowed"
+                      />
+                    </Quick>
+                  </div>
+                </div>
               </div>
-              <div className="flex shrink-0 flex-col items-end gap-1.5">
-                <a href={`/admin?tab=products&edit=${product.id}`} className="rounded-full border border-[#9a5d52] px-2.5 py-0.5 text-[11px] font-medium text-[#9a5d52]">
-                  Edit
-                </a>
-                <div className="flex items-center gap-2">
-                  <Quick id={product.id} field="visible">
-                    <label className="flex items-center gap-1 text-[10px] text-[#6b5a56]">
-                      <input type="checkbox" name="value" value="true" defaultChecked={product.visible} onChange={(event) => event.currentTarget.form?.requestSubmit()} aria-label={`${product.name} visible in shop`} className="h-4 w-4 accent-[#9a5d52]" />
-                      Vis
-                    </label>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-0.5">
+                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">RETAIL</span>
+                  <Quick id={product.id} field="price">
+                    <input key={`m-price-${product.id}-${product.price}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={(product.price / 100).toFixed(2)} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
                   </Quick>
-                  <Quick id={product.id} field="featured">
-                    <input type="checkbox" name="value" value="true" defaultChecked={product.featured} onChange={(event) => event.currentTarget.form?.requestSubmit()} aria-label={`${product.name} featured`} className="h-5 w-5 cursor-pointer appearance-none text-xl leading-none text-[#e0b35a] outline-none before:content-['☆'] checked:before:content-['★']" />
+                </div>
+                <div className="space-y-0.5">
+                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">COST</span>
+                  <Quick id={product.id} field="costPrice">
+                    <input key={`m-cost-${product.id}-${product.costPrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
+                  </Quick>
+                </div>
+                <div className="space-y-0.5">
+                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">STOCK</span>
+                  <Quick id={product.id} field="stock">
+                    <input
+                      key={`m-stock-${product.id}-${product.stock ?? "null"}`}
+                      name="value"
+                      type="number"
+                      min="0"
+                      step="1"
+                      disabled={isLocked}
+                      defaultValue={product.stock ?? ""}
+                      placeholder="—"
+                      onBlur={(event) => save(event.currentTarget)}
+                      onKeyDown={onEnter}
+                      aria-label={`Stock of ${product.name}`}
+                      className={`${input} w-full py-2 text-xs ${
+                        !isLocked && product.stock === 0
+                          ? "bg-[#fdecea]"
+                          : !isLocked && product.stock !== null && product.stock <= 5
+                            ? "bg-[#fbf3dd]"
+                            : ""
+                      }`}
+                    />
+                  </Quick>
+                </div>
+                <div className="space-y-0.5">
+                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">WHOLESALE</span>
+                  <Quick id={product.id} field="wholesalePrice">
+                    <input key={`m-ws-${product.id}-${product.wholesalePrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.wholesalePrice != null ? (product.wholesalePrice / 100).toFixed(2) : ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
+                  </Quick>
+                </div>
+                <div className="space-y-0.5">
+                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">MOQ</span>
+                  <Quick id={product.id} field="wholesaleMoq">
+                    <input key={`m-moq-${product.id}-${product.wholesaleMoq ?? "null"}`} name="value" type="number" min="0" step="1" disabled={isLocked} defaultValue={product.wholesaleMoq ?? ""} placeholder="MOQ" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale MOQ of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
+                  </Quick>
+                </div>
+                <div className="space-y-0.5">
+                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">BADGE</span>
+                  <Quick id={product.id} field="badge">
+                    <input key={`m-badge-${product.id}-${product.badge}`} name="value" maxLength={40} disabled={isLocked} defaultValue={product.badge} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Badge of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
                   </Quick>
                 </div>
               </div>
-            </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              <div className="space-y-0.5">
-                <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">RETAIL</span>
-                <Quick id={product.id} field="price">
-                  <input name="value" type="number" step="0.01" min="0" defaultValue={(product.price / 100).toFixed(2)} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
-                </Quick>
-              </div>
-              <div className="space-y-0.5">
-                <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">COST</span>
-                <Quick id={product.id} field="costPrice">
-                  <input name="value" type="number" step="0.01" min="0" defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
-                </Quick>
-              </div>
-              <div className="space-y-0.5">
-                <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">STOCK</span>
-                <Quick id={product.id} field="stock">
-                  <input name="value" type="number" min="0" step="1" defaultValue={product.stock ?? ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Stock of ${product.name}`} className={`${input} w-full py-2 text-xs ${product.stock === 0 ? "bg-[#fdecea]" : product.stock !== null && product.stock <= 5 ? "bg-[#fbf3dd]" : ""}`} />
-                </Quick>
-              </div>
-              <div className="space-y-0.5">
-                <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">WHOLESALE</span>
-                <Quick id={product.id} field="wholesalePrice">
-                  <input name="value" type="number" step="0.01" min="0" defaultValue={product.wholesalePrice != null ? (product.wholesalePrice / 100).toFixed(2) : ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
-                </Quick>
-              </div>
-              <div className="space-y-0.5">
-                <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">MOQ</span>
-                <Quick id={product.id} field="wholesaleMoq">
-                  <input name="value" type="number" min="0" step="1" defaultValue={product.wholesaleMoq ?? ""} placeholder="MOQ" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale MOQ of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
-                </Quick>
-              </div>
-              <div className="space-y-0.5">
-                <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">BADGE</span>
-                <Quick id={product.id} field="badge">
-                  <input name="value" maxLength={40} defaultValue={product.badge} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Badge of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
-                </Quick>
-              </div>
-            </div>
-
-            {showProfit && product.costPrice != null && (
-              <div className="flex items-center justify-between rounded-lg bg-[#fdfaf8] px-2.5 py-1.5 text-[11px]">
-                <span className="font-semibold text-[#1d5634]">Profit: {currency}{((product.price - product.costPrice) / 100).toFixed(2)}</span>
-                <span className="text-[#6b5a56]">Margin: {product.price > 0 ? `${Math.round(((product.price - product.costPrice) / product.price) * 100)}%` : "—"}</span>
-              </div>
-            )}
-          </article>
-        ))}
+              {showProfit && product.costPrice != null && (
+                <div className="flex items-center justify-between rounded-lg bg-[#fdfaf8] px-2.5 py-1.5 text-[11px]">
+                  <span className="font-semibold text-[#1d5634]">Profit: {currency}{((product.price - product.costPrice) / 100).toFixed(2)}</span>
+                  <span className="text-[#6b5a56]">Margin: {product.price > 0 ? `${Math.round(((product.price - product.costPrice) / product.price) * 100)}%` : "—"}</span>
+                </div>
+              )}
+            </article>
+          );
+        })}
       </div>
 
-      {/* Desktop Sticky Table (md: and up — untouched) */}
+      {/* Desktop Sticky Table (md: and up) */}
       <div className="hidden max-h-[calc(100dvh-210px)] overflow-auto rounded-b-2xl md:block">
         <table className="w-full min-w-0 table-fixed text-left text-xs">
           <colgroup>
@@ -226,10 +607,10 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
             <col className="w-[7%]" />
             <col className="w-[5%]" />
             <col className="w-[6%]" />
-            <col className="w-[9%]" />
+            <col className="w-[8%]" />
             <col className="w-[5%]" />
             <col className="w-[5%]" />
-            <col className="w-[6%]" />
+            <col className="w-[7%]" />
           </colgroup>
           <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[11px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
             <tr>
@@ -239,38 +620,301 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
           </thead>
           <tbody>
             {shown.length === 0 && <tr><td colSpan={showProfit ? 14 : 12} className="px-3 py-10 text-center text-[#6b5a56]">No products match.</td></tr>}
-            {shown.map((product) => (
-              <tr key={product.id} className="border-t border-[#f1e4df]">
-                <td className="px-1.5 py-1.5"><input type="checkbox" aria-label={`Select ${product.name}`} checked={selected.includes(product.id)} onChange={() => toggle(product.id)} className="accent-[#9a5d52]" /></td>
-                <td className="px-1.5 py-1.5">
-                  <div className="flex items-center gap-2">
-                    <img src={product.image} alt="" className="h-9 w-9 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1" />
-                    <div className="min-w-0">
-                      <p className="truncate font-medium">{product.name}</p>
-                      {product.nameAr && <p className="truncate text-xs text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
-                      <Quick id={product.id} field="videoUrl">
-                        <input name="value" type="url" value={videoUrls[product.id] || ""} onChange={(event) => setVideoUrls((current) => ({ ...current, [product.id]: event.target.value }))} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} placeholder="Video URL (MP4 / YouTube)" aria-label={`Video URL for ${product.name}`} className={`${input} mt-1 w-full min-w-0 text-[10px]`} />
-                      </Quick>
+            {shown.map((product) => {
+              const isLocked = Boolean(product.locked);
+              return (
+                <tr
+                  key={product.id}
+                  className={`border-t transition-opacity ${
+                    isLocked ? "border-stone-200 bg-stone-50 opacity-60" : "border-[#f1e4df]"
+                  }`}
+                >
+                  <td className="px-1.5 py-1.5"><input type="checkbox" aria-label={`Select ${product.name}`} checked={selected.includes(product.id)} onChange={() => toggle(product.id)} className="accent-[#9a5d52]" /></td>
+                  <td className="px-1.5 py-1.5">
+                    <div className="flex items-center gap-2">
+                      {product.image ? (
+                        <img src={product.image} alt="" className="h-9 w-9 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1" />
+                      ) : (
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#fdf0eb] text-[9px] font-medium text-[#9a5d52]">IMG</span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate font-medium">{product.name}</p>
+                          {isLocked && (
+                            <span className="shrink-0 rounded-full border border-stone-300 bg-stone-200/80 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-stone-700">
+                              Locked
+                            </span>
+                          )}
+                        </div>
+                        {product.nameAr && <p className="truncate text-xs text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
+                        <Quick id={product.id} field="videoUrl">
+                          <input name="value" type="url" disabled={isLocked} value={videoUrls[product.id] || ""} onChange={(event) => setVideoUrls((current) => ({ ...current, [product.id]: event.target.value }))} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} placeholder="Video URL (MP4 / YouTube)" aria-label={`Video URL for ${product.name}`} className={`${input} mt-1 w-full min-w-0 text-[10px]`} />
+                        </Quick>
+                      </div>
                     </div>
-                  </div>
-                </td>
-                <td className="px-1.5 py-1.5 text-xs text-[#6b5a56]">{product.brand || "—"}<br />{product.category}</td>
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="price"><input name="value" type="number" step="0.01" min="0" defaultValue={(product.price / 100).toFixed(2)} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Price of ${product.name}`} className={`${input} w-16`} /></Quick></td>
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="costPrice"><input name="value" type="number" step="0.01" min="0" defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-14`} /></Quick></td>
-                {showProfit && <td className="px-1.5 py-1.5 text-xs font-semibold text-[#1d5634]">{product.costPrice != null ? `${currency}${((product.price - product.costPrice) / 100).toFixed(2)}` : "—"}</td>}
-                {showProfit && <td className="px-1.5 py-1.5 text-xs">{product.costPrice != null && product.price > 0 ? `${Math.round(((product.price - product.costPrice) / product.price) * 100)}%` : "—"}</td>}
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="wholesalePrice"><input name="value" type="number" step="0.01" min="0" defaultValue={product.wholesalePrice != null ? (product.wholesalePrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale price of ${product.name}`} className={`${input} w-14`} /></Quick></td>
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="wholesaleMoq"><input name="value" type="number" min="0" step="1" defaultValue={product.wholesaleMoq ?? ""} placeholder="MOQ" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale MOQ of ${product.name}`} className={`${input} w-14`} /></Quick></td>
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="stock"><input name="value" type="number" min="0" step="1" defaultValue={product.stock ?? ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Stock of ${product.name}`} className={`${input} w-14 ${product.stock === 0 ? "bg-[#fdecea]" : product.stock !== null && product.stock <= 5 ? "bg-[#fbf3dd]" : ""}`} /></Quick></td>
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="badge"><input name="value" maxLength={40} defaultValue={product.badge} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Badge of ${product.name}`} className={`${input} w-20`} /></Quick></td>
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="visible"><input type="checkbox" name="value" value="true" defaultChecked={product.visible} onChange={(event) => event.currentTarget.form?.requestSubmit()} aria-label={`${product.name} visible in shop`} className="h-4 w-4 accent-[#9a5d52]" /></Quick></td>
-                <td className="px-1.5 py-1.5"><Quick id={product.id} field="featured"><input type="checkbox" name="value" value="true" defaultChecked={product.featured} onChange={(event) => event.currentTarget.form?.requestSubmit()} aria-label={`${product.name} featured`} className="h-5 w-5 cursor-pointer appearance-none text-xl leading-none text-[#e0b35a] outline-none before:content-['☆'] checked:before:content-['★']" /></Quick></td>
-                <td className="px-1.5 py-1.5"><a href={`/admin?tab=products&edit=${product.id}`} className="text-xs text-[#9a5d52] underline underline-offset-4">Edit</a></td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="px-1.5 py-1.5 text-xs text-[#6b5a56]">
+                    {product.brand || "—"}<br />{product.category}
+                    {product.barcode && <span className="mt-0.5 block truncate font-mono text-[10px] text-[#9a5d52]">{product.barcode}</span>}
+                  </td>
+                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="price"><input key={`price-${product.id}-${product.price}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={(product.price / 100).toFixed(2)} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Price of ${product.name}`} className={`${input} w-16`} /></Quick></td>
+                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="costPrice"><input key={`cost-${product.id}-${product.costPrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-14`} /></Quick></td>
+                  {showProfit && <td className="px-1.5 py-1.5 text-xs font-semibold text-[#1d5634]">{product.costPrice != null ? `${currency}${((product.price - product.costPrice) / 100).toFixed(2)}` : "—"}</td>}
+                  {showProfit && <td className="px-1.5 py-1.5 text-xs">{product.costPrice != null && product.price > 0 ? `${Math.round(((product.price - product.costPrice) / product.price) * 100)}%` : "—"}</td>}
+                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="wholesalePrice"><input key={`ws-${product.id}-${product.wholesalePrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.wholesalePrice != null ? (product.wholesalePrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale price of ${product.name}`} className={`${input} w-14`} /></Quick></td>
+                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="wholesaleMoq"><input key={`moq-${product.id}-${product.wholesaleMoq ?? "null"}`} name="value" type="number" min="0" step="1" disabled={isLocked} defaultValue={product.wholesaleMoq ?? ""} placeholder="MOQ" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale MOQ of ${product.name}`} className={`${input} w-14`} /></Quick></td>
+                  <td className="px-1.5 py-1.5">
+                    <Quick id={product.id} field="stock">
+                      <input
+                        key={`stock-${product.id}-${product.stock ?? "null"}`}
+                        name="value"
+                        type="number"
+                        min="0"
+                        step="1"
+                        disabled={isLocked}
+                        defaultValue={product.stock ?? ""}
+                        placeholder="—"
+                        onBlur={(event) => save(event.currentTarget)}
+                        onKeyDown={onEnter}
+                        aria-label={`Stock of ${product.name}`}
+                        title={product.warehouseLinked ? "Synced with active Warehouse Inventory batches" : undefined}
+                        className={`${input} w-14 ${
+                          !isLocked && product.stock === 0
+                            ? "bg-[#fdecea]"
+                            : !isLocked && product.stock !== null && product.stock <= 5
+                              ? "bg-[#fbf3dd]"
+                              : ""
+                        }`}
+                      />
+                    </Quick>
+                    {product.warehouseLinked && (
+                      <span className="mt-0.5 block text-[9px] font-medium text-[#9a5d52]">WMS synced</span>
+                    )}
+                  </td>
+                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="badge"><input key={`badge-${product.id}-${product.badge}`} name="value" maxLength={40} disabled={isLocked} defaultValue={product.badge} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Badge of ${product.name}`} className={`${input} w-18`} /></Quick></td>
+                  <td className="px-1.5 py-1.5">
+                    <Quick id={product.id} field="visible">
+                      <input
+                        key={`vis-${product.id}-${product.visible}-${isLocked}`}
+                        type="checkbox"
+                        name="value"
+                        value="true"
+                        disabled={isLocked}
+                        defaultChecked={product.visible}
+                        onChange={(event) => event.currentTarget.form?.requestSubmit()}
+                        aria-label={`${product.name} visible in shop`}
+                        className="h-4 w-4 accent-[#9a5d52] disabled:cursor-not-allowed"
+                      />
+                    </Quick>
+                  </td>
+                  <td className="px-1.5 py-1.5">
+                    <Quick id={product.id} field="featured">
+                      <input
+                        key={`feat-${product.id}-${product.featured}`}
+                        type="checkbox"
+                        name="value"
+                        value="true"
+                        disabled={isLocked}
+                        defaultChecked={product.featured}
+                        onChange={(event) => event.currentTarget.form?.requestSubmit()}
+                        aria-label={`${product.name} featured`}
+                        className="h-5 w-5 cursor-pointer appearance-none text-xl leading-none text-[#e0b35a] outline-none before:content-['☆'] checked:before:content-['★'] disabled:cursor-not-allowed"
+                      />
+                    </Quick>
+                  </td>
+                  <td className="px-1.5 py-1.5">
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        disabled={Boolean(lockingIds[product.id])}
+                        onClick={() => void handleToggleLock(product)}
+                        aria-pressed={isLocked}
+                        aria-label={isLocked ? `Unlock ${product.name}` : `Lock and archive ${product.name}`}
+                        title={isLocked ? "Locked (hidden from shop & excluded from low-stock alerts) — click to unlock" : "Lock / Freeze product (hide from storefront & exclude from low-stock alerts)"}
+                        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border transition ${
+                          isLocked
+                            ? "border-stone-700 bg-stone-700 text-white hover:bg-[#2e1520]"
+                            : "border-[#dfc1b5] bg-white text-[#6b5a56] hover:border-[#9a5d52] hover:bg-[#fdf0eb] hover:text-[#2e1520]"
+                        }`}
+                      >
+                        {isLocked ? (
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="4" y="11" width="16" height="10" rx="2" />
+                            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                          </svg>
+                        ) : (
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="4" y="11" width="16" height="10" rx="2" />
+                            <path d="M8 11V7a4 4 0 0 1 7.9-1" />
+                          </svg>
+                        )}
+                      </button>
+                      <a href={`/admin?tab=products&edit=${product.id}`} className="text-xs text-[#9a5d52] underline underline-offset-4">
+                        Edit
+                      </a>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
+
+      {/* Interactive Pull from Warehouse Modal */}
+      {pullModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2e1520]/60 p-3 backdrop-blur-xs sm:p-4"
+          onClick={closePullFromWarehouseModal}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pull-from-warehouse-title"
+            className="flex max-h-[90vh] w-[95vw] max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#dfc1b5] bg-white shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] px-5 py-4">
+              <div>
+                <h3 id="pull-from-warehouse-title" className="font-serif text-2xl italic text-[#9a5d52]">
+                  Pull from Warehouse
+                </h3>
+                <p className="mt-0.5 text-xs text-[#6b5a56]">
+                  Select active warehouse batches not yet listed in Catalog Products. Imported products sync their title, barcode, image, cost price, and live warehouse stock.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={publishing}
+                onClick={closePullFromWarehouseModal}
+                aria-label="Close Pull from Warehouse modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#dfc1b5] text-lg leading-none text-[#2e1520] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb] disabled:opacity-40"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 border-b border-[#f1e4df] bg-[#fdfaf8] px-5 py-3">
+              <input
+                ref={pullSearchRef}
+                value={pullQuery}
+                onChange={(event) => setPullQuery(event.target.value)}
+                placeholder="Search unlinked warehouse batches by title or barcode..."
+                aria-label="Search unlinked warehouse batches"
+                className={`${input} min-w-[220px] flex-1 py-2`}
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={selectAllUnlinked}
+                  disabled={filteredUnlinkedBatches.length === 0 || publishing}
+                  className={outlineBtn}
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={clearUnlinkedSelection}
+                  disabled={selectedBatchIds.size === 0 || publishing}
+                  className="rounded-full border border-[#dfc1b5] bg-white px-3.5 py-1.5 text-xs font-medium text-[#6b5a56] transition hover:border-[#9a5d52] hover:text-[#2e1520] disabled:opacity-40"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 divide-y divide-[#f1e4df] overflow-y-auto px-5">
+              {pullLoading ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-[#6b5a56]">
+                  <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[#dfc1b5] border-t-[#9a5d52]" aria-hidden="true" />
+                  <span>Loading active warehouse batches…</span>
+                </div>
+              ) : filteredUnlinkedBatches.length === 0 ? (
+                <p className="py-12 text-center text-sm text-[#6b5a56]">
+                  {unlinkedBatches.length === 0
+                    ? "All active warehouse batches are already linked to Catalog Products."
+                    : "No unlinked warehouse batches match your search."}
+                </p>
+              ) : (
+                filteredUnlinkedBatches.map((batch) => {
+                  const checked = selectedBatchIds.has(batch.id);
+                  return (
+                    <label
+                      key={batch.id}
+                      className={`flex cursor-pointer items-center gap-3 py-2.5 transition hover:bg-[#fdfaf8] ${
+                        checked ? "bg-[#fdf0eb]/50" : ""
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={publishing}
+                        onChange={() => toggleBatchSelection(batch.id)}
+                        className="h-4 w-4 shrink-0 accent-[#9a5d52]"
+                      />
+                      {batch.image ? (
+                        <img
+                          src={batch.image}
+                          alt={batch.title}
+                          className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
+                        />
+                      ) : (
+                        <span className="flex h-11 w-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">
+                          IMG
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-semibold text-[#2e1520]">{batch.title}</p>
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-[#6b5a56]">
+                          Barcode: {batch.barcode || "—"}
+                          {batch.expiry ? ` · Exp: ${batch.expiry}` : ""}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-end">
+                        <span className="block tabular-nums text-xs font-bold text-[#2e1520]">
+                          {batch.totalUnits.toLocaleString("en-US")} {batch.totalUnits === 1 ? "unit" : "units"}
+                        </span>
+                        <span className="mt-0.5 block tabular-nums text-[11px] font-medium text-[#6b5a56]">
+                          Cost: {formatAed(batch.costPrice)}
+                        </span>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#f1e4df] bg-[#fdfaf8] px-5 py-3.5">
+              <span className="text-xs text-[#6b5a56]">
+                <strong className="text-[#2e1520]">{selectedBatchIds.size}</strong> of {unlinkedBatches.length} unlinked active batches selected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={publishing}
+                  onClick={closePullFromWarehouseModal}
+                  className="rounded-full border border-[#dfc1b5] bg-white px-4 py-2 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedBatchIds.size === 0 || publishing}
+                  onClick={() => void handlePublishSelected()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#2e1520] px-5 py-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+                >
+                  {publishing && (
+                    <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />
+                  )}
+                  {publishing
+                    ? `Publishing (${selectedBatchIds.size})...`
+                    : `Publish Selected to Catalog (${selectedBatchIds.size})`}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   );
 }

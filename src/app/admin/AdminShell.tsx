@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { AdminRole } from "@/lib/team";
-import { logout } from "./actions";
+import { getActiveLowStockCount, logout } from "./actions";
 
 export type SearchItem = { type: "Order" | "Product" | "Customer" | "Lead"; label: string; hint: string; href: string };
 export type Tab = "overview" | "orders" | "crm" | "products" | "warehouse" | "wholesale" | "promotions" | "subscribers" | "team" | "settings";
@@ -38,8 +38,35 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
   const [desktopHoverOpen, setDesktopHoverOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [term, setTerm] = useState("");
+  const [activeStockBadge, setActiveStockBadge] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    let mounted = true;
+    const refreshActiveCount = () => {
+      getActiveLowStockCount()
+        .then((res) => {
+          if (mounted) setActiveStockBadge(res.count);
+        })
+        .catch(() => { /* Keep server-rendered badge if sync check fails. */ });
+    };
+    refreshActiveCount();
+
+    const onBadgeUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ count?: number }>).detail;
+      if (typeof detail?.count === "number") {
+        setActiveStockBadge(detail.count);
+      } else {
+        refreshActiveCount();
+      }
+    };
+    window.addEventListener("glova:stock-badge", onBadgeUpdate);
+    return () => {
+      mounted = false;
+      window.removeEventListener("glova:stock-badge", onBadgeUpdate);
+    };
+  }, [tab, badges.stock]);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -121,7 +148,8 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
     return list.slice(0, 12);
   }, [filteredIndex, term]);
 
-  const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: badges.stock };
+  const effectiveStockBadge = activeStockBadge ?? badges.stock;
+  const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: effectiveStockBadge };
 
   const mobileStateClass = mobileDrawerOpen
     ? "visible translate-x-0 shadow-2xl"
@@ -237,9 +265,9 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
         </header>
 
         <main className="mx-auto max-w-[1500px] px-3.5 pt-4 pb-20 sm:px-4 sm:pt-6 lg:px-8 lg:py-8">
-          {lowStockAlert && badges.stock > 0 && (
+          {lowStockAlert && effectiveStockBadge > 0 && (
             <div role="alert" className="mb-4 rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-3.5 py-2.5 text-xs font-medium text-[#5b4310]">
-              Low-stock alert: {badges.stock} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.
+              Low-stock alert: {effectiveStockBadge} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.
             </div>
           )}
           {children}

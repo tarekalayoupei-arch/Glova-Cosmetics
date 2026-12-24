@@ -63,6 +63,11 @@ function barcodesMatch(a: string, b: string): boolean {
 const createClientBatchId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 const stockValue = (batch: WarehouseBatch) => warehouseUnits(batch) * (batch.costPrice ?? 0);
 const money = (fils: number) => `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const notifyCatalogStockSync = () => {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("glova:stock-badge"));
+  }
+};
 
 function normalizeBatch(raw: WarehouseBatch & { hidden?: boolean }): WarehouseBatchRow {
   const rawImg = raw.image || "";
@@ -1000,6 +1005,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const fallbackImage = productById.get(batch.productId)?.image || "";
     inFlightRef.current[id] = (inFlightRef.current[id] ?? 0) + 1;
     void saveWarehouseBatch(batchToFormData(batch, fallbackImage)).finally(() => {
+      notifyCatalogStockSync();
       window.setTimeout(() => {
         const remaining = (inFlightRef.current[id] ?? 1) - 1;
         if (remaining <= 0) delete inFlightRef.current[id];
@@ -1296,6 +1302,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         });
 
     void persistPromise.finally(() => {
+      notifyCatalogStockSync();
       window.setTimeout(() => {
         const remaining = (inFlightRef.current[cloneId] ?? 1) - 1;
         if (remaining <= 0) delete inFlightRef.current[cloneId];
@@ -1321,7 +1328,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     }
     const fd = new FormData();
     fd.set("batchId", id);
-    void deleteWarehouseBatch(fd).then(() => router.refresh());
+    void deleteWarehouseBatch(fd).then(() => {
+      notifyCatalogStockSync();
+      router.refresh();
+    });
   }
 
   const stopCameraStream = useCallback(() => {

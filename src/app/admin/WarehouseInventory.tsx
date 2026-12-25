@@ -799,6 +799,26 @@ type ScanSheetState = {
   costAed: string;
 };
 
+type DuplicateConfirmState = {
+  source: "quickAdd" | "scanSheet";
+  scanNext: boolean;
+  existingBatch: WarehouseBatchRow;
+  incoming: {
+    barcode: string;
+    productId: number;
+    title: string;
+    hasExplicitTitle: boolean;
+    image: string;
+    boxes: number;
+    unitsPerBox: number;
+    looseUnits: number;
+    hasExplicitUnitsPerBox: boolean;
+    expiry: string;
+    costPrice: number | null;
+    fallbackCost: number | null;
+  };
+};
+
 type DetectedBarcode = { rawValue?: string };
 type BrowserBarcodeDetector = {
   detect: (source: ImageBitmapSource) => Promise<DetectedBarcode[]>;
@@ -936,6 +956,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const [scannerManualCode, setScannerManualCode] = useState("");
   const [scanSheet, setScanSheet] = useState<ScanSheetState | null>(null);
   const [scanSheetSaving, setScanSheetSaving] = useState(false);
+  const [duplicateConfirm, setDuplicateConfirm] = useState<DuplicateConfirmState | null>(null);
+  const [duplicateBusy, setDuplicateBusy] = useState(false);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -1722,6 +1744,195 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     }
   }
 
+  function resetQuickAddFields() {
+    setQuickBarcode("");
+    setQuickTitle("");
+    setQuickBrand("");
+    setQuickImage("");
+    setQuickProductId("0");
+    setQuickBoxes("");
+    setQuickUnitsPerBox("");
+    setQuickLoose("");
+    setQuickExpiry("");
+    setQuickCost("");
+    setLookupStatus(null);
+  }
+
+  function triggerFollowUpScan() {
+    if (lastScanOriginRef.current === "video") {
+      openCameraScanner(true);
+    } else {
+      scanNextPhotoInputRef.current?.click();
+    }
+  }
+
+  function handleConfirmUpdateExisting() {
+    if (!duplicateConfirm || duplicateBusy) return;
+    const { existingBatch, incoming, source, scanNext } = duplicateConfirm;
+    const latestExisting =
+      batchesRef.current.find((item) => item.id === existingBatch.id) ?? existingBatch;
+
+    const effectiveUnitsPerBox = incoming.hasExplicitUnitsPerBox
+      ? incoming.unitsPerBox
+      : Math.max(1, latestExisting.unitsPerBox || 1);
+    const addedUnits = incoming.boxes * effectiveUnitsPerBox + incoming.looseUnits;
+    const hasMetadataPatch =
+      Boolean(incoming.expiry) ||
+      incoming.costPrice !== null ||
+      (incoming.hasExplicitTitle && incoming.title !== latestExisting.title);
+
+    if (scanNext) {
+      setDuplicateConfirm(null);
+      setScanSheet(null);
+      triggerFollowUpScan();
+    } else {
+      setDuplicateConfirm(null);
+      if (source === "scanSheet") setScanSheet(null);
+    }
+
+    if (source === "quickAdd") resetQuickAddFields();
+
+    // If 0 boxes & 0 loose units were entered (and no metadata change), jump directly to & focus the original row for editing
+    if (addedUnits === 0 && !hasMetadataPatch && !latestExisting.hidden) {
+      setQuery("");
+      setBrandFilter("all");
+      flashHighlightBatch(latestExisting.id);
+      if (!scanNext) {
+        window.requestAnimationFrame(() => focusVisibleBatchInput(latestExisting.id, "boxes"));
+      }
+      return;
+    }
+
+    setDuplicateBusy(true);
+    window.clearTimeout(pullTimerRef.current);
+
+    const finalImg = cleanImageUrl(latestExisting.image) || cleanImageUrl(incoming.image);
+    const updatedBatch: WarehouseBatchRow = {
+      ...latestExisting,
+      hidden: false,
+      barcode: cleanBarcode(latestExisting.barcode) || incoming.barcode,
+      title: incoming.hasExplicitTitle && incoming.title ? incoming.title : latestExisting.title,
+      image: finalImg,
+      boxes: latestExisting.boxes + incoming.boxes,
+      unitsPerBox: effectiveUnitsPerBox,
+      looseUnits: latestExisting.looseUnits + incoming.looseUnits,
+      expiry: incoming.expiry || latestExisting.expiry,
+      costPrice: incoming.costPrice !== null ? incoming.costPrice : latestExisting.costPrice,
+    };
+
+    inFlightRef.current[latestExisting.id] = (inFlightRef.current[latestExisting.id] ?? 0) + 1;
+    const next = batchesRef.current.map((item) => (item.id === latestExisting.id ? updatedBatch : item));
+    batchesRef.current = next;
+    setBatches(next);
+    setPullFeedback(
+      addedUnits > 0
+        ? `✓ Updated original "${updatedBatch.title}" (+${addedUnits} units)`
+        : `✓ Updated original "${updatedBatch.title}"`,
+    );
+    pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
+
+    if (!scanNext) {
+      setQuery("");
+      setBrandFilter("all");
+      flashHighlightBatch(latestExisting.id);
+    }
+
+    void saveWarehouseBatch(batchToFormData(updatedBatch, finalImg))
+      .then(() => {
+        notifyCatalogStockSync();
+        router.refresh();
+      })
+      .finally(() => {
+        window.setTimeout(() => {
+          const rem = (inFlightRef.current[latestExisting.id] ?? 1) - 1;
+          if (rem <= 0) delete inFlightRef.current[latestExisting.id];
+          else inFlightRef.current[latestExisting.id] = rem;
+        }, 0);
+        setDuplicateBusy(false);
+      });
+  }
+
+  function handleConfirmDuplicateNewLot() {
+    if (!duplicateConfirm || duplicateBusy) return;
+    const { existingBatch, incoming, source, scanNext } = duplicateConfirm;
+
+    if (scanNext) {
+      setDuplicateConfirm(null);
+      setScanSheet(null);
+      triggerFollowUpScan();
+    } else {
+      setDuplicateConfirm(null);
+      if (source === "scanSheet") setScanSheet(null);
+    }
+
+    if (source === "quickAdd") resetQuickAddFields();
+
+    setDuplicateBusy(true);
+    window.clearTimeout(pullTimerRef.current);
+
+    const newId = createClientBatchId();
+    const resolvedImage =
+      cleanImageUrl(incoming.image) ||
+      cleanImageUrl(existingBatch.image) ||
+      productById.get(incoming.productId || existingBatch.productId)?.image ||
+      "";
+    const createdLot: WarehouseBatchRow = {
+      id: newId,
+      productId: incoming.productId || existingBatch.productId || 0,
+      barcode: incoming.barcode || cleanBarcode(existingBatch.barcode) || newId,
+      title: incoming.title || existingBatch.title || "Warehouse item",
+      image: resolvedImage,
+      boxes: incoming.boxes,
+      unitsPerBox: incoming.hasExplicitUnitsPerBox
+        ? incoming.unitsPerBox
+        : Math.max(1, existingBatch.unitsPerBox || 1),
+      looseUnits: incoming.looseUnits,
+      expiry: incoming.expiry,
+      costPrice: incoming.costPrice ?? incoming.fallbackCost ?? existingBatch.costPrice ?? null,
+      hidden: false,
+    };
+
+    inFlightRef.current[newId] = (inFlightRef.current[newId] ?? 0) + 1;
+    const current = batchesRef.current;
+    const existingIdx = current.findIndex((item) => item.id === existingBatch.id);
+    const next = [...current];
+    if (existingIdx >= 0) next.splice(existingIdx + 1, 0, createdLot);
+    else next.unshift(createdLot);
+    batchesRef.current = next;
+    setBatches(next);
+
+    setPullFeedback(`✓ Created new batch / lot for "${createdLot.title}" (${warehouseUnits(createdLot)} units)`);
+    pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
+
+    if (!scanNext) {
+      setQuery("");
+      setBrandFilter("all");
+      flashHighlightBatch(newId);
+      window.requestAnimationFrame(() => focusVisibleBatchInput(newId, createdLot.expiry ? "boxes" : "expiry"));
+    }
+
+    const fd = batchToFormData(createdLot, resolvedImage);
+    fd.set("afterBatchId", existingBatch.id);
+    void saveWarehouseBatch(fd)
+      .then(() => {
+        notifyCatalogStockSync();
+        router.refresh();
+      })
+      .finally(() => {
+        window.setTimeout(() => {
+          const rem = (inFlightRef.current[newId] ?? 1) - 1;
+          if (rem <= 0) delete inFlightRef.current[newId];
+          else inFlightRef.current[newId] = rem;
+        }, 0);
+        setDuplicateBusy(false);
+      });
+  }
+
+  function handleCancelDuplicateConfirm() {
+    if (duplicateBusy) return;
+    setDuplicateConfirm(null);
+  }
+
   function handleSaveScanSheet(scanNext: boolean) {
     if (!scanSheet || scanSheet.loading || scanSheetSaving) return;
 
@@ -1729,68 +1940,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const boxes = Math.max(0, Math.round(Number(scanSheet.boxes) || 0));
     const unitsPerBox = Math.max(1, Math.round(Number(scanSheet.unitsPerBox) || 1));
     const looseUnits = Math.max(0, Math.round(Number(scanSheet.looseUnits) || 0));
-    const addedUnits = boxes * unitsPerBox + looseUnits;
     const rawCost = scanSheet.costAed.trim();
     const parsedCost = rawCost === "" ? null : Math.max(0, Math.round(Number(rawCost) * 100));
     const validCost = parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : null;
-
-    const existing =
-      (scanSheet.existingBatchId
-        ? batchesRef.current.find((item) => item.id === scanSheet.existingBatchId)
-        : undefined) ??
-      batchesRef.current.find(
-        (item) => Boolean(code) && barcodesMatch(code, item.barcode),
-      );
-
-    // Trigger next scan synchronously inside the user gesture so mobile browsers open native camera immediately
-    if (scanNext) {
-      if (lastScanOriginRef.current === "video") {
-        setScanSheet(null);
-        openCameraScanner(true);
-      } else {
-        setScanSheet(null);
-        scanNextPhotoInputRef.current?.click();
-      }
-    } else {
-      setScanSheet(null);
-    }
-
-    setScanSheetSaving(true);
-    window.clearTimeout(pullTimerRef.current);
-
-    if (existing) {
-      const finalImg = cleanImageUrl(existing.image) || cleanImageUrl(scanSheet.imageUrl);
-      const updatedBatch: WarehouseBatchRow = {
-        ...existing,
-        hidden: false,
-        barcode: cleanBarcode(existing.barcode) || code,
-        image: finalImg,
-        boxes: existing.boxes + boxes,
-        unitsPerBox,
-        looseUnits: existing.looseUnits + looseUnits,
-        expiry: scanSheet.expiry || existing.expiry,
-        costPrice: validCost !== null ? validCost : existing.costPrice,
-      };
-      inFlightRef.current[existing.id] = (inFlightRef.current[existing.id] ?? 0) + 1;
-      const next = batchesRef.current.map((item) => (item.id === existing.id ? updatedBatch : item));
-      batchesRef.current = next;
-      setBatches(next);
-      setPullFeedback(`✓ Updated "${updatedBatch.title}" (+${addedUnits} units)`);
-      pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
-      if (!scanNext) flashHighlightBatch(existing.id);
-
-      void saveWarehouseBatch(batchToFormData(updatedBatch, finalImg))
-        .then(() => router.refresh())
-        .finally(() => {
-          window.setTimeout(() => {
-            const rem = (inFlightRef.current[existing.id] ?? 1) - 1;
-            if (rem <= 0) delete inFlightRef.current[existing.id];
-            else inFlightRef.current[existing.id] = rem;
-          }, 0);
-          setScanSheetSaving(false);
-        });
-      return;
-    }
 
     const linkedProduct = scanSheet.productId ? productById.get(scanSheet.productId) : undefined;
     const rawTitle = scanSheet.title.trim();
@@ -1801,8 +1953,51 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         : rawTitle || rawBrand || linkedProduct?.name || `Item ${code}`;
     const finalImage = cleanImageUrl(scanSheet.imageUrl) || cleanImageUrl(linkedProduct?.image || "");
     const fallbackCost = linkedProduct ? (economics[linkedProduct.id]?.costPrice ?? linkedProduct.costPrice ?? null) : null;
-    const newId = createClientBatchId();
 
+    const existing =
+      (scanSheet.existingBatchId
+        ? batchesRef.current.find((item) => item.id === scanSheet.existingBatchId)
+        : undefined) ??
+      batchesRef.current.find(
+        (item) => Boolean(normalizeBarcode(code)) && barcodesMatch(code, item.barcode),
+      );
+
+    // GUARDRAIL: Stop immediate write when barcode already exists in Warehouse and ask user explicitly
+    if (existing) {
+      setDuplicateConfirm({
+        source: "scanSheet",
+        scanNext,
+        existingBatch: existing,
+        incoming: {
+          barcode: code || cleanBarcode(existing.barcode),
+          productId: scanSheet.productId || existing.productId || 0,
+          title: finalTitle,
+          hasExplicitTitle: Boolean(rawTitle) && rawTitle !== existing.title,
+          image: finalImage,
+          boxes,
+          unitsPerBox,
+          looseUnits,
+          hasExplicitUnitsPerBox: scanSheet.unitsPerBox.trim() !== "",
+          expiry: scanSheet.expiry,
+          costPrice: validCost,
+          fallbackCost,
+        },
+      });
+      return;
+    }
+
+    // Trigger next scan synchronously inside the user gesture so mobile browsers open native camera immediately
+    if (scanNext) {
+      setScanSheet(null);
+      triggerFollowUpScan();
+    } else {
+      setScanSheet(null);
+    }
+
+    setScanSheetSaving(true);
+    window.clearTimeout(pullTimerRef.current);
+
+    const newId = createClientBatchId();
     const createdBatch: WarehouseBatchRow = {
       id: newId,
       productId: scanSheet.productId || 0,
@@ -1826,7 +2021,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     if (!scanNext) flashHighlightBatch(newId);
 
     void saveWarehouseBatch(batchToFormData(createdBatch, finalImage))
-      .then(() => router.refresh())
+      .then(() => {
+        notifyCatalogStockSync();
+        router.refresh();
+      })
       .finally(() => {
         window.setTimeout(() => {
           const rem = (inFlightRef.current[newId] ?? 1) - 1;
@@ -1843,6 +2041,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
     const barcode = cleanBarcode(quickBarcode);
     const productId = Math.max(0, Math.round(Number(quickProductId) || 0));
+    const effectiveBarcode = barcode || (productId ? String(productId) : "");
     const linkedProduct = productId ? productById.get(productId) : undefined;
     const rawTitle = quickTitle.trim();
     const finalTitle =
@@ -1853,84 +2052,74 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const boxes = Math.max(0, Math.round(Number(quickBoxes) || 0));
     const unitsPerBox = Math.max(1, Math.round(Number(quickUnitsPerBox) || 1));
     const looseUnits = Math.max(0, Math.round(Number(quickLoose) || 0));
-    const addedUnits = boxes * unitsPerBox + looseUnits;
     const parsedCost = quickCost.trim() === "" ? null : Math.max(0, Math.round(Number(quickCost) * 100));
+    const validCost = parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : null;
     const fallbackCost = linkedProduct ? (economics[productId]?.costPrice ?? linkedProduct.costPrice ?? null) : null;
-    const finalCost = parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : fallbackCost;
+    const finalCost = validCost !== null ? validCost : fallbackCost;
     const finalImage = cleanImageUrl(quickImage) || cleanImageUrl(linkedProduct?.image || "");
 
-    setQuickSubmitting(true);
-    try {
-      const existing = batchesRef.current.find(
-        (batch) => Boolean(normalizeBarcode(barcode)) && barcodesMatch(barcode, batch.barcode),
-      );
+    const existing =
+      batchesRef.current.find(
+        (batch) => Boolean(normalizeBarcode(effectiveBarcode)) && barcodesMatch(effectiveBarcode, batch.barcode),
+      ) ??
+      (productId > 0 ? batchesRef.current.find((batch) => batch.productId === productId) : undefined);
 
-      if (existing) {
-        const updatedBatch: WarehouseBatchRow = {
-          ...existing,
-          hidden: false,
-          title: rawTitle ? finalTitle : existing.title,
-          image: cleanImageUrl(existing.image) || finalImage,
-          looseUnits: existing.looseUnits + addedUnits,
-          expiry: quickExpiry || existing.expiry,
-          costPrice: parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : existing.costPrice,
-        };
-        inFlightRef.current[existing.id] = (inFlightRef.current[existing.id] ?? 0) + 1;
-        const next = batchesRef.current.map((item) => (item.id === existing.id ? updatedBatch : item));
-        batchesRef.current = next;
-        setBatches(next);
-        try {
-          await saveWarehouseBatch(batchToFormData(updatedBatch, finalImage));
-        } finally {
-          window.setTimeout(() => {
-            const rem = (inFlightRef.current[existing.id] ?? 1) - 1;
-            if (rem <= 0) delete inFlightRef.current[existing.id];
-            else inFlightRef.current[existing.id] = rem;
-          }, 0);
-        }
-        flashHighlightBatch(existing.id);
-      } else {
-        const newId = createClientBatchId();
-        const created: WarehouseBatchRow = {
-          id: newId,
-          productId,
-          barcode: barcode || (productId ? String(productId) : newId),
+    // GUARDRAIL: Stop immediate creation/merge when barcode already exists in Warehouse and ask user explicitly
+    if (existing) {
+      setDuplicateConfirm({
+        source: "quickAdd",
+        scanNext: false,
+        existingBatch: existing,
+        incoming: {
+          barcode: effectiveBarcode || cleanBarcode(existing.barcode),
+          productId: productId || existing.productId || 0,
           title: finalTitle,
+          hasExplicitTitle: Boolean(rawTitle) && rawTitle !== existing.title,
           image: finalImage,
           boxes,
           unitsPerBox,
           looseUnits,
+          hasExplicitUnitsPerBox: quickUnitsPerBox.trim() !== "",
           expiry: quickExpiry,
-          costPrice: finalCost,
-          hidden: false,
-        };
-        inFlightRef.current[newId] = (inFlightRef.current[newId] ?? 0) + 1;
-        const next = [...batchesRef.current, created];
-        batchesRef.current = next;
-        setBatches(next);
-        try {
-          await saveWarehouseBatch(batchToFormData(created, finalImage));
-        } finally {
-          window.setTimeout(() => {
-            const rem = (inFlightRef.current[newId] ?? 1) - 1;
-            if (rem <= 0) delete inFlightRef.current[newId];
-            else inFlightRef.current[newId] = rem;
-          }, 0);
-        }
-        flashHighlightBatch(newId);
-      }
+          costPrice: validCost,
+          fallbackCost,
+        },
+      });
+      return;
+    }
 
-      setQuickBarcode("");
-      setQuickTitle("");
-      setQuickBrand("");
-      setQuickImage("");
-      setQuickProductId("0");
-      setQuickBoxes("");
-      setQuickUnitsPerBox("");
-      setQuickLoose("");
-      setQuickExpiry("");
-      setQuickCost("");
-      setLookupStatus(null);
+    setQuickSubmitting(true);
+    try {
+      const newId = createClientBatchId();
+      const created: WarehouseBatchRow = {
+        id: newId,
+        productId,
+        barcode: effectiveBarcode || newId,
+        title: finalTitle,
+        image: finalImage,
+        boxes,
+        unitsPerBox,
+        looseUnits,
+        expiry: quickExpiry,
+        costPrice: finalCost,
+        hidden: false,
+      };
+      inFlightRef.current[newId] = (inFlightRef.current[newId] ?? 0) + 1;
+      const next = [...batchesRef.current, created];
+      batchesRef.current = next;
+      setBatches(next);
+      try {
+        await saveWarehouseBatch(batchToFormData(created, finalImage));
+        notifyCatalogStockSync();
+      } finally {
+        window.setTimeout(() => {
+          const rem = (inFlightRef.current[newId] ?? 1) - 1;
+          if (rem <= 0) delete inFlightRef.current[newId];
+          else inFlightRef.current[newId] = rem;
+        }, 0);
+      }
+      flashHighlightBatch(newId);
+      resetQuickAddFields();
       router.refresh();
     } finally {
       setQuickSubmitting(false);
@@ -2057,7 +2246,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   }, [scannerOpen, liveVideoEnabled, resolveBarcodeLookup, stopCameraStream]);
 
   useEffect(() => {
-    if (!scanSheet) return;
+    if (!scanSheet || duplicateConfirm) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !scanSheetSaving) {
         setScanSheet(null);
@@ -2065,7 +2254,18 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [scanSheet, scanSheetSaving]);
+  }, [scanSheet, scanSheetSaving, duplicateConfirm]);
+
+  useEffect(() => {
+    if (!duplicateConfirm) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !duplicateBusy) {
+        setDuplicateConfirm(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [duplicateConfirm, duplicateBusy]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -4169,6 +4369,133 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           </section>
         </div>
       )}
+
+      {/* Duplicate Barcode Confirmation Modal (3 Explicit Actions) */}
+      {duplicateConfirm && (() => {
+        const existing = duplicateConfirm.existingBatch;
+        const incoming = duplicateConfirm.incoming;
+        const existingImg =
+          cleanImageUrl(existing.image) ||
+          productById.get(existing.productId)?.image ||
+          cleanImageUrl(incoming.image);
+        const currentUnits = warehouseUnits(existing);
+        const effectiveUbox = incoming.hasExplicitUnitsPerBox
+          ? incoming.unitsPerBox
+          : Math.max(1, existing.unitsPerBox || 1);
+        const incomingUnits = incoming.boxes * effectiveUbox + incoming.looseUnits;
+        return (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-xs sm:p-4"
+            onClick={handleCancelDuplicateConfirm}
+          >
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="duplicate-barcode-modal-title"
+              className="max-h-[90vh] w-[95vw] max-w-md overflow-y-auto rounded-2xl border border-[#dfc1b5] bg-white p-5 shadow-2xl sm:p-6"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] pb-3.5">
+                <div>
+                  <span className="inline-block rounded-full border border-[#e8c987] bg-[#fbf3dd] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#5b4310]">
+                    Duplicate Barcode Guardrail
+                  </span>
+                  <h2 id="duplicate-barcode-modal-title" className="mt-1.5 font-serif text-2xl italic text-[#2e1520]">
+                    Barcode Already Exists in Warehouse
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={duplicateBusy}
+                  onClick={handleCancelDuplicateConfirm}
+                  aria-label="Close confirmation dialog"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#dfc1b5] text-lg leading-none text-[#2e1520] hover:border-[#9a5d52] disabled:opacity-40"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Existing Batch Preview */}
+              <div className="mt-4 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3.5">
+                <div className="flex items-center gap-3">
+                  {existingImg ? (
+                    <img
+                      src={existingImg}
+                      alt={existing.title}
+                      className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
+                    />
+                  ) : (
+                    <span className="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
+                      IMG
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-2 text-xs font-semibold text-[#2e1520]">
+                      {existing.title || "Untitled product"}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#6b5a56]">
+                      Barcode: {existing.barcode || incoming.barcode}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-[#2e1520] px-2.5 py-0.5 tabular-nums text-[10px] font-semibold text-white">
+                        Current Stock: {currentUnits.toLocaleString("en-US")} {currentUnits === 1 ? "unit" : "units"}
+                      </span>
+                      <span className="rounded-full border border-[#dfc1b5] bg-white px-2.5 py-0.5 text-[10px] font-medium text-[#6b5a56]">
+                        Expiry: {existing.expiry ? `${existing.expiry} (${formatExpiryRemaining(existing.expiry)})` : "No expiry"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {(incomingUnits > 0 || incoming.expiry) && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#ead7cf] pt-2 text-[11px] text-[#4a2535]">
+                    <span>
+                      Entered quantity: <strong>+{incomingUnits.toLocaleString("en-US")} {incomingUnits === 1 ? "unit" : "units"}</strong>
+                      {incoming.boxes > 0 ? ` (${incoming.boxes} box × ${effectiveUbox}${incoming.looseUnits > 0 ? ` + ${incoming.looseUnits}` : ""})` : ""}
+                    </span>
+                    {incoming.expiry && (
+                      <span className="font-medium text-[#9a5d52]">New Exp: {incoming.expiry}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <p className="mt-3 text-xs leading-relaxed text-[#6b5a56]">
+                Choose whether to merge into the existing batch row or log a separate batch/lot (e.g. for a new expiry date or shipment):
+              </p>
+
+              {/* 3 Explicit Action Buttons */}
+              <div className="mt-4 flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={duplicateBusy}
+                  onClick={handleConfirmUpdateExisting}
+                  className="w-full rounded-xl bg-[#2e1520] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 disabled:opacity-50"
+                >
+                  Update Existing Original
+                  {incomingUnits > 0 ? ` (+${incomingUnits} → ${(currentUnits + incomingUnits).toLocaleString("en-US")} units)` : ""}
+                </button>
+                <button
+                  type="button"
+                  disabled={duplicateBusy}
+                  onClick={handleConfirmDuplicateNewLot}
+                  className="w-full rounded-xl border border-[#9a5d52] bg-[#fdf0eb] px-4 py-2.5 text-xs font-semibold text-[#2e1520] transition hover:bg-[#9a5d52] hover:text-white disabled:opacity-50"
+                >
+                  Duplicate as New Batch / Lot
+                </button>
+                <button
+                  type="button"
+                  disabled={duplicateBusy}
+                  onClick={handleCancelDuplicateConfirm}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </section>
+          </div>
+        );
+      })()}
     </div>
   );
 }

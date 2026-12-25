@@ -9,7 +9,8 @@ import { getAdminActor, isAdminConfigured } from "@/lib/admin-auth";
 import { canAccess } from "@/lib/team";
 import { listStaff } from "@/lib/team";
 import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES, getProductEconomics, getAuditLog, getWarehouseBatches, type ProductEconomics } from "@/lib/operations";
-import { deleteProduct, duplicateProduct, login, saveProduct } from "./actions";
+import { deleteProduct, duplicateProduct, saveProduct } from "./actions";
+import AdminLoginPortal from "./AdminLoginPortal";
 import AdminShell from "./AdminShell";
 import type { SearchItem } from "./AdminShell";
 import ExportCsv from "./ExportCsv";
@@ -35,26 +36,28 @@ export const metadata: Metadata = { title: "Glova Admin", robots: { index: false
 const inp = "w-full border border-[#dfc1b5] rounded-lg px-3 py-2 text-sm bg-white";
 const TABS = ["overview", "orders", "crm", "products", "warehouse", "wholesale", "promotions", "subscribers", "team", "settings"];
 
-export default async function Admin({ searchParams }: { searchParams: Promise<{ tab?: string; saved?: string; edit?: string; login?: string; delete?: string }> }) {
+export default async function Admin({ searchParams }: { searchParams: Promise<{ tab?: string; saved?: string; edit?: string; login?: string; mode?: string; delete?: string }> }) {
   const params = await searchParams;
   const configured = isAdminConfigured();
   const actor = await getAdminActor();
   if (!actor) {
+    const activeStaff = (await listStaff())
+      .filter((member) => member.active)
+      .map(({ id, name, email, role }) => ({ id, name, email, role }));
+    const initialTab = params.mode === "staff" || params.login === "staff_invalid" ? "staff" : "admin";
+    const errorMessage =
+      params.login === "invalid"
+        ? "Incorrect administrator password. Please verify your credentials and try again."
+        : params.login === "staff_invalid"
+          ? "Invalid or disabled staff account / PIN. Please verify and try again."
+          : "";
     return (
-      <main className="grid min-h-screen place-items-center bg-[#fdf0eb] px-5">
-        <section className="w-full max-w-sm space-y-4 rounded-2xl border border-[#dfc1b5] bg-white p-8 shadow-sm">
-          <img src="/images/glova-logo.png" alt="Glova Cosmetics" className="mx-auto h-14 object-contain" />
-          <h1 className="text-center font-serif text-3xl italic text-[#2e1520]">Admin Login</h1>
-          {configured ? (
-            <form action={login} className="space-y-4">
-              <label className="block space-y-2 text-sm"><span>Password</span><input name="password" type="password" autoComplete="current-password" className={inp} required maxLength={1024} /></label>
-              {params.login === "invalid" && <p role="alert" className="text-sm text-rose-800">Incorrect password.</p>}
-              <button className="w-full rounded-lg bg-[#2e1520] py-2.5 text-sm text-white">Sign in</button>
-            </form>
-          ) : <p className="text-center text-sm">Admin sign-in is not configured on this deployment.</p>}
-          <p className="text-center text-xs"><a href="/" className="text-[#9a5d52] underline underline-offset-4">Back to the website</a> · <a href="/admin/login" className="text-[#9a5d52] underline underline-offset-4">Team login</a></p>
-        </section>
-      </main>
+      <AdminLoginPortal
+        configured={configured}
+        staff={activeStaff}
+        initialTab={initialTab}
+        error={errorMessage}
+      />
     );
   }
 

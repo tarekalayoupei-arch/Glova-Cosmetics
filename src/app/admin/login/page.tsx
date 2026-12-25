@@ -1,6 +1,27 @@
-import { staffLogin } from "../actions";
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import { getAdminActor, isAdminConfigured } from "@/lib/admin-auth";
+import { listStaff } from "@/lib/team";
+import AdminLoginPortal from "../AdminLoginPortal";
+
+export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Team Sign In — Glova Admin", robots: { index: false, follow: false } };
 
 export default async function StaffLoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  const params = await searchParams;
-  return <main className="grid min-h-screen place-items-center bg-[#fdf0eb] px-5"><section className="w-full max-w-sm rounded-2xl border border-[#dfc1b5] bg-white p-8 shadow-sm"><img src="/images/glova-logo.png" alt="Glova Cosmetics" className="mx-auto h-14 object-contain" /><h1 className="mt-4 text-center font-serif text-3xl italic text-[#2e1520]">Team Sign In</h1><p className="mt-2 text-center text-xs text-[#6b5a56]">Warehouse / Fulfillment and B2B Sales accounts</p><form action={staffLogin} className="mt-6 space-y-4"><label className="block space-y-2 text-sm"><span>Email / Username</span><input name="username" type="email" required autoComplete="username" className="w-full rounded-lg border border-[#dfc1b5] px-3 py-2" /></label><label className="block space-y-2 text-sm"><span>Password</span><input name="password" type="password" required autoComplete="current-password" className="w-full rounded-lg border border-[#dfc1b5] px-3 py-2" /></label>{params.error && <p role="alert" className="text-sm text-rose-800">Invalid or disabled staff account.</p>}<button className="w-full rounded-lg bg-[#2e1520] py-2.5 text-sm text-white">Sign in</button></form><p className="mt-4 text-center text-xs"><a href="/admin" className="text-[#9a5d52] underline">Super Admin login</a></p></section></main>;
+  const actor = await getAdminActor();
+  if (actor) redirect("/admin");
+
+  const [params, staffList] = await Promise.all([searchParams, listStaff()]);
+  const activeStaff = staffList
+    .filter((member) => member.active)
+    .map(({ id, name, email, role }) => ({ id, name, email, role }));
+
+  return (
+    <AdminLoginPortal
+      configured={isAdminConfigured()}
+      staff={activeStaff}
+      initialTab="staff"
+      error={params.error ? "Invalid or disabled staff account / PIN. Please check your credentials and try again." : ""}
+    />
+  );
 }

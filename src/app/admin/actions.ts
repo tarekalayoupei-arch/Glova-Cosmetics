@@ -1,7 +1,9 @@
 "use server";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { enquiries, orders, products, settings, subscribers } from "@/db/schema";
 import { closeAdminSession, getAdminActor, openAdminSession, openStaffSession } from "@/lib/admin-auth";
@@ -11,8 +13,9 @@ import { DEFAULT_MAINTENANCE_MESSAGE, defaultSettings, getSettings, saveSettings
 import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
 import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
-import { STATUS_IDS, STAGE_IDS, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, warehouseUnits } from "@/lib/operations";
+import { STATUS_IDS, STAGE_IDS, ensureOrdersWaybillAndOtp, formatGlovaWaybill, generateCustomerOtp, getCourierPortalPinInfo, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, normalizeWaybillCode, orderPayment, orderStatus, saveCourierPortalPin, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, verifyCourierAccessPin, type DeliveryAttempt, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, warehouseUnits } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/operations";
+import { whatsappNumber } from "@/lib/phone";
 
 async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
   const actor = await getAdminActor();
@@ -301,8 +304,26 @@ export async function setOrderStatus(fd: FormData) {
     const meta = await getOrderMeta();
     const transitions: { id: number; previous?: OrderStatus; courier: string; awb: string }[] = [];
     for (const id of targets) {
-      transitions.push({ id, previous: meta[id]?.status, courier: meta[id]?.courier || "", awb: meta[id]?.awb || "" });
-      meta[id] = { ...meta[id], status: status as OrderStatus, payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [] };
+      const current = meta[id];
+      const waybill = current?.waybill || formatGlovaWaybill(id);
+      const otp = current?.deliveryOtp || generateCustomerOtp();
+      const paymentMethod = current?.payment ?? "cod";
+      const awb = current?.awb || waybill;
+      transitions.push({ id, previous: current?.status, courier: current?.courier || "Glova Express", awb });
+      meta[id] = {
+        ...current,
+        status: status as OrderStatus,
+        payment: paymentMethod,
+        promo: current?.promo ?? "",
+        notes: current?.notes ?? [],
+        waybill,
+        awb,
+        deliveryOtp: otp,
+        codSettled:
+          status === "delivered" && paymentMethod === "cod"
+            ? Boolean(current?.codSettled ?? false)
+            : (current?.codSettled ?? (paymentMethod === "card")),
+      };
     }
     await saveOrderMeta(meta);
     await recordAudit(actor.name, "Order status", `${targets.map((id) => `#${id}`).join(", ")} → ${status}`);
@@ -314,6 +335,7 @@ export async function setOrderStatus(fd: FormData) {
     }
   }
   revalidatePath("/admin", "page");
+  revalidatePath("/deliver", "page");
 }
 
 export async function advanceOrderAndNotify(id: number, status: "packing" | "out") {
@@ -498,18 +520,33 @@ export async function setShipment(fd: FormData) {
   const actor = await guard(["super", "warehouse"]);
   const id = Number(fd.get("id"));
   if (!id) return;
-  const courier = String(fd.get("courier") || "").slice(0, 80);
-  const awb = String(fd.get("awb") || "").trim().slice(0, 100);
   const meta = await getOrderMeta();
   const previous = meta[id];
-  const complete = !!courier && !!awb && previous?.status !== "cancelled";
-  meta[id] = { ...meta[id], status: complete ? "out" : meta[id]?.status ?? "new", payment: meta[id]?.payment ?? "cod", promo: meta[id]?.promo ?? "", notes: meta[id]?.notes ?? [], courier, awb };
+  const waybill = previous?.waybill || formatGlovaWaybill(id);
+  const deliveryOtp = previous?.deliveryOtp || generateCustomerOtp();
+  const courier = String(fd.get("courier") || "In-House Dubai Driver").slice(0, 80);
+  const rawAwb = String(fd.get("awb") || "").trim().slice(0, 100);
+  const awb = rawAwb || waybill;
+  const complete = !!courier && !!awb && previous?.status !== "cancelled" && previous?.status !== "delivered";
+  meta[id] = {
+    ...previous,
+    status: complete ? "out" : previous?.status ?? "new",
+    payment: previous?.payment ?? "cod",
+    promo: previous?.promo ?? "",
+    notes: previous?.notes ?? [],
+    courier,
+    awb,
+    waybill,
+    deliveryOtp,
+    codSettled: previous?.codSettled ?? ((previous?.payment ?? "cod") === "card"),
+  };
   await saveOrderMeta(meta);
-  await recordAudit(actor.name, "Shipment", `Order #${id}: ${courier} ${awb}`);
+  await recordAudit(actor.name, "Shipment", `Order #${id} (${waybill}): ${courier} ${awb}`);
   if (complete && (previous?.status !== "out" || previous?.courier !== courier || previous?.awb !== awb || !previous?.customerNotifiedAt || previous?.customerNotifyError)) {
     await deliverCustomerNotification(id, "out", courier, awb, previous?.courier !== courier || previous?.awb !== awb);
   }
   revalidatePath("/admin", "page");
+  revalidatePath("/deliver", "page");
 }
 
 export async function createStaff(fd: FormData) {
@@ -1730,5 +1767,568 @@ export async function saveWholesaleRateCardPatch(input: {
 
   await recordAudit(actor.name, "B2B Rate Card edit", `Product #${productId} (${product.name})`);
   revalidatePath("/admin", "page");
+  return { ok: true };
+}
+
+/* ------------------------------------------------------ Glova Waybill, COD Settlement Ledger & Isolated Courier Portal (/deliver) */
+
+export type AdminOrderDeliveryEntry = {
+  waybill: string;
+  awb: string;
+  courier: string;
+  status: OrderStatus;
+  payment: "card" | "cod";
+  deliveryOtp: string;
+  codSettled: boolean;
+  codSettledAt: string;
+  codSettledBy: string;
+  deliveredAt: string;
+  deliveryMethod: "otp" | "leave_at_door" | "";
+  podPhoto: string;
+  podGps: string;
+  podTimestamp: string;
+  deliveryAttempts: DeliveryAttempt[];
+  customerNotifiedStatus: string;
+  customerNotifiedAt: string;
+  customerNotifyError: string;
+};
+
+export async function getAdminOrdersDeliveryLedger(): Promise<{
+  entries: Record<number, AdminOrderDeliveryEntry>;
+  courierPin: string;
+  courierPinFromEnv: boolean;
+}> {
+  await guard(["super", "warehouse"]);
+  const [orderRows, pinInfo] = await Promise.all([
+    db.select({ id: orders.id, createdAt: orders.createdAt, address: orders.address }).from(orders),
+    getCourierPortalPinInfo(),
+  ]);
+  const meta = await ensureOrdersWaybillAndOtp(orderRows);
+  const entries: Record<number, AdminOrderDeliveryEntry> = {};
+
+  for (const row of orderRows) {
+    const m = meta[row.id];
+    const waybill = m?.waybill || formatGlovaWaybill(row.id, row.createdAt);
+    const payment = m?.payment ?? (row.address.startsWith("[Card Payment - Pending]") ? "card" : "cod");
+    const status = m?.status && STATUS_IDS.includes(m.status) ? m.status : "new";
+    entries[row.id] = {
+      waybill,
+      awb: m?.awb || waybill,
+      courier: m?.courier || "",
+      status,
+      payment,
+      deliveryOtp: m?.deliveryOtp || "0000",
+      codSettled: payment === "card" ? true : Boolean(m?.codSettled ?? false),
+      codSettledAt: m?.codSettledAt || "",
+      codSettledBy: m?.codSettledBy || "",
+      deliveredAt: m?.deliveredAt || "",
+      deliveryMethod: m?.deliveryMethod || "",
+      podPhoto: m?.podPhoto || "",
+      podGps: m?.podGps || "",
+      podTimestamp: m?.podTimestamp || "",
+      deliveryAttempts: Array.isArray(m?.deliveryAttempts) ? m.deliveryAttempts : [],
+      customerNotifiedStatus: m?.customerNotifiedStatus || "",
+      customerNotifiedAt: m?.customerNotifiedAt || "",
+      customerNotifyError: m?.customerNotifyError || "",
+    };
+  }
+
+  return {
+    entries,
+    courierPin: pinInfo.pin,
+    courierPinFromEnv: pinInfo.fromEnv,
+  };
+}
+
+export async function settleCodOrderCash(orderId: number): Promise<{
+  ok: boolean;
+  settledAt: string;
+  settledBy: string;
+}> {
+  const actor = await guard(["super", "warehouse"]);
+  const id = Math.max(0, Math.round(Number(orderId) || 0));
+  if (!id) return { ok: false, settledAt: "", settledBy: "" };
+
+  const meta = await getOrderMeta();
+  const current = meta[id];
+  if (!current) return { ok: false, settledAt: "", settledBy: "" };
+
+  const nowIso = new Date().toISOString();
+  const waybill = current.waybill || formatGlovaWaybill(id);
+  meta[id] = {
+    ...current,
+    codSettled: true,
+    codSettledAt: nowIso,
+    codSettledBy: actor.name,
+    notes: [
+      ...(current.notes ?? []),
+      { text: `[COD Cash Settled] Cash handed over & verified by ${actor.name}`, at: nowIso },
+    ],
+  };
+  await saveOrderMeta(meta);
+  await recordAudit(actor.name, "COD Cash Settled", `Order #${id} (${waybill})`);
+  revalidatePath("/admin", "page");
+  return { ok: true, settledAt: nowIso, settledBy: actor.name };
+}
+
+export async function dispatchOrderOutForDelivery(
+  orderId: number,
+  courierName = "In-House Dubai Driver",
+): Promise<{ ok: boolean; waybill: string }> {
+  const actor = await guard(["super", "warehouse"]);
+  const id = Math.max(0, Math.round(Number(orderId) || 0));
+  if (!id) return { ok: false, waybill: "" };
+
+  const [record] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
+  if (!record) return { ok: false, waybill: "" };
+
+  const meta = await ensureOrdersWaybillAndOtp([{ id: record.id, createdAt: record.createdAt, address: record.address }]);
+  const current = meta[id];
+  const waybill = current?.waybill || formatGlovaWaybill(id, record.createdAt);
+  const courier = (courierName || current?.courier || "In-House Dubai Driver").trim().slice(0, 80);
+  const awb = current?.awb?.trim() || waybill;
+
+  meta[id] = {
+    ...current,
+    status: "out",
+    payment: current?.payment ?? orderPayment(record, meta),
+    promo: current?.promo ?? "",
+    notes: current?.notes ?? [],
+    courier,
+    awb,
+    waybill,
+    deliveryOtp: current?.deliveryOtp || generateCustomerOtp(),
+    codSettled: current?.codSettled ?? (orderPayment(record, meta) === "card"),
+  };
+  await saveOrderMeta(meta);
+  await recordAudit(actor.name, "Out for Delivery", `Order #${id} (${waybill}) via ${courier}`);
+  await deliverCustomerNotification(id, "out", courier, waybill, true);
+  revalidatePath("/admin", "page");
+  revalidatePath("/deliver", "page");
+  return { ok: true, waybill };
+}
+
+export async function updateCourierPortalPinAction(newPin: string): Promise<{ ok: boolean; pin: string; error?: string }> {
+  const actor = await guard(["super", "warehouse"]);
+  const info = await getCourierPortalPinInfo();
+  if (info.fromEnv) {
+    return { ok: false, pin: info.pin, error: "Courier PIN is managed via COURIER_PIN environment variable." };
+  }
+  const cleaned = (newPin || "").trim();
+  if (cleaned.length < 4 || cleaned.length > 32) {
+    return { ok: false, pin: info.pin, error: "Courier PIN must be at least 4 characters." };
+  }
+  await saveCourierPortalPin(cleaned);
+  await recordAudit(actor.name, "Courier PIN updated", "Updated /deliver Courier Access PIN");
+  revalidatePath("/admin", "page");
+  return { ok: true, pin: cleaned };
+}
+
+/* ------------------------------------------------------ Isolated Courier Session (Zero /admin privileges) */
+const COURIER_COOKIE_NAME = "glova_courier";
+const COURIER_SESSION_TTL = 12 * 60 * 60;
+
+function courierSigningSecret(): string {
+  return (
+    process.env.COURIER_PIN ||
+    process.env.ADMIN_SESSION_SECRET ||
+    process.env.ADMIN_PASSWORD ||
+    process.env.DATABASE_URL ||
+    "glova-courier-fallback-key"
+  );
+}
+
+function signCourierToken(payload: string): string {
+  return createHmac("sha256", courierSigningSecret())
+    .update("glova-isolated-courier/v1:")
+    .update(payload)
+    .digest("base64url");
+}
+
+async function isCourierAuthenticated(): Promise<boolean> {
+  const jar = await cookies();
+  const raw = jar.get(COURIER_COOKIE_NAME)?.value ?? "";
+  const dotIdx = raw.lastIndexOf(".");
+  if (dotIdx < 1) return false;
+  const payload = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  const exp = Number(payload.split(".")[0]);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!exp || exp <= nowSec || exp > nowSec + COURIER_SESSION_TTL + 60) return false;
+  const expectedBuf = Buffer.from(signCourierToken(payload));
+  const actualBuf = Buffer.from(sig);
+  return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+}
+
+export async function courierPinLogin(pin: string): Promise<{ ok: boolean; error?: string }> {
+  const valid = await verifyCourierAccessPin(pin);
+  if (!valid) {
+    return { ok: false, error: "Invalid Courier Access PIN. Please check with Glova Dispatch." };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = `${nowSec + COURIER_SESSION_TTL}.${randomBytes(12).toString("base64url")}`;
+  const token = `${payload}.${signCourierToken(payload)}`;
+  (await cookies()).set(COURIER_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: COURIER_SESSION_TTL,
+  });
+  return { ok: true };
+}
+
+export async function courierLogout(): Promise<void> {
+  (await cookies()).set(COURIER_COOKIE_NAME, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+  });
+}
+
+export type CourierOrderCard = {
+  id: number;
+  waybill: string;
+  customerName: string;
+  phone: string;
+  address: string;
+  payment: "card" | "cod";
+  totalFils: number;
+  piecesCount: number;
+  courierPartner: string;
+  attemptCount: number;
+  lastAttemptNote: string;
+};
+
+function cleanDisplayAddress(rawAddress: string): string {
+  return (rawAddress || "")
+    .replace(/^\[Card Payment - Pending\]\s*/i, "")
+    .replace(/\s*·?\s*Phone:\s*[^·\n]+/gi, "")
+    .replace(/\s*·?\s*(?:Shipping|Discount):\s*AED\s*[\d.]+/gi, "")
+    .trim();
+}
+
+export async function getCourierOutForDeliveryOrders(): Promise<{
+  authorized: boolean;
+  orders: CourierOrderCard[];
+}> {
+  if (!(await isCourierAuthenticated())) {
+    return { authorized: false, orders: [] };
+  }
+
+  const orderRows = await db.select().from(orders).orderBy(desc(orders.createdAt));
+  const meta = await ensureOrdersWaybillAndOtp(orderRows);
+
+  const activeOutOrders: CourierOrderCard[] = [];
+  for (const row of orderRows) {
+    if (orderStatus(row, meta) !== "out") continue;
+    const m = meta[row.id];
+    const waybill = m?.waybill || formatGlovaWaybill(row.id, row.createdAt);
+    const payment = orderPayment(row, meta);
+    const lines = orderLines(row);
+    const piecesCount = lines.reduce((sum, l) => sum + Math.max(0, l.qty), 0);
+    const attempts = Array.isArray(m?.deliveryAttempts) ? m.deliveryAttempts : [];
+
+    // STRICT SECURITY: Never include deliveryOtp, cost prices, margins, or admin notes!
+    activeOutOrders.push({
+      id: row.id,
+      waybill,
+      customerName: row.name,
+      phone: phoneOf(row.address),
+      address: cleanDisplayAddress(row.address),
+      payment,
+      totalFils: row.total,
+      piecesCount,
+      courierPartner: m?.courier || "Glova Express",
+      attemptCount: attempts.length,
+      lastAttemptNote: attempts[attempts.length - 1]?.note || "",
+    });
+  }
+
+  return { authorized: true, orders: activeOutOrders };
+}
+
+async function sendCustomerDeliveredEmail(params: {
+  orderId: number;
+  customerName: string;
+  customerEmail: string;
+  waybill: string;
+  totalFils: number;
+  payment: "card" | "cod";
+  deliveryMethod: "otp" | "leave_at_door";
+}): Promise<{ sentAt?: string; error?: string }> {
+  const s = await getSettings();
+  if (s.adminCustomerEmails === "false") {
+    return { error: "Customer status emails disabled in settings." };
+  }
+  const to = (params.customerEmail || "").trim();
+  const apiKey = (process.env.RESEND_API_KEY || "").trim();
+  if (!to || !apiKey) {
+    return {};
+  }
+  const from = (process.env.RESEND_FROM_EMAIL || "Glova Cosmetics <orders@glova.ae>").trim();
+  const amountAed = `AED ${(params.totalFils / 100).toFixed(2)}`;
+  const methodLabel =
+    params.deliveryMethod === "leave_at_door"
+      ? "Left safely at door / security (with photo & GPS verification)"
+      : "Handed over with Customer OTP verification";
+
+  const subject = `Delivered: Your Glova Cosmetics Order #${params.orderId} (${params.waybill})`;
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#2e1520;line-height:1.6">
+      <h2 style="color:#9a5d52;font-style:italic;margin-bottom:8px">Glova Cosmetics · Order Delivered ✓</h2>
+      <p>Hello <b>${params.customerName}</b>,</p>
+      <p>Your Glova Cosmetics order <b>#${params.orderId}</b> (Waybill: <b>${params.waybill}</b>) has been delivered.</p>
+      <div style="background:#fdf0eb;border:1px solid #dfc1b5;border-radius:10px;padding:14px;margin:16px 0;font-size:13px">
+        <div><b>Waybill:</b> ${params.waybill}</div>
+        <div><b>Order Total:</b> ${amountAed} (${params.payment === "card" ? "Paid by Card" : "Cash on Delivery — Paid"})</div>
+        <div><b>Verification:</b> ${methodLabel}</div>
+      </div>
+      <p style="font-size:13px;color:#6b5a56">شكراً لاختياركم Glova Cosmetics — تم تسليم طلبكم بنجاح.</p>
+    </div>
+  `;
+
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ from, to: [to], subject, html }),
+    });
+    if (!res.ok) {
+      return { error: `Email API HTTP ${res.status}` };
+    }
+    return { sentAt: new Date().toISOString() };
+  } catch {
+    return { error: "Could not reach email service." };
+  }
+}
+
+export async function completeCourierDelivery(input: {
+  orderId: number;
+  scannedWaybill: string;
+  mode: "otp" | "leave_at_door";
+  otp?: string;
+  cashCollectedConfirmed?: boolean;
+  podPhoto?: string;
+  podGps?: string;
+  podTimestamp?: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  waybill?: string;
+  whatsappUrl?: string;
+}> {
+  if (!(await isCourierAuthenticated())) {
+    return { ok: false, error: "Courier session expired. Please unlock with your Courier PIN." };
+  }
+
+  const orderId = Math.max(0, Math.round(Number(input.orderId) || 0));
+  if (!orderId) return { ok: false, error: "Invalid order ID." };
+
+  const [record] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+  if (!record) return { ok: false, error: "Order not found." };
+
+  const meta = await ensureOrdersWaybillAndOtp([{ id: record.id, createdAt: record.createdAt, address: record.address }]);
+  const current = meta[orderId];
+  if (!current || orderStatus(record, meta) !== "out") {
+    return { ok: false, error: "This order is no longer Out for Delivery." };
+  }
+
+  const expectedWaybill = current.waybill || formatGlovaWaybill(record.id, record.createdAt);
+  if (normalizeWaybillCode(input.scannedWaybill) !== normalizeWaybillCode(expectedWaybill)) {
+    return {
+      ok: false,
+      error: `Scanned barcode does not match package Waybill (${expectedWaybill}). Please scan the correct G-... label.`,
+    };
+  }
+
+  const payment = orderPayment(record, meta);
+  const nowIso = new Date().toISOString();
+  const expectedOtp = (current.deliveryOtp || "").trim();
+
+  if (payment === "cod") {
+    // STRICT COD FRAUD-PROOF RULE: Cash-First + Mandatory 4-Digit OTP (NEVER Leave-at-Door)
+    if (input.mode !== "otp") {
+      return {
+        ok: false,
+        error: "COD orders cannot be left at the door. Cash collection and Customer 4-Digit OTP are mandatory.",
+      };
+    }
+    if (!input.cashCollectedConfirmed) {
+      return {
+        ok: false,
+        error: "You must confirm Cash Collected in Hand before entering the Customer OTP.",
+      };
+    }
+    const suppliedOtp = (input.otp || "").trim();
+    if (!/^\d{4}$/.test(suppliedOtp) || suppliedOtp !== expectedOtp) {
+      return {
+        ok: false,
+        error: "Incorrect 4-digit Customer OTP. Ask the customer for their secret Glova delivery code.",
+      };
+    }
+
+    meta[orderId] = {
+      ...current,
+      status: "delivered",
+      deliveredAt: nowIso,
+      deliveryMethod: "otp",
+      cashCollectedAt: nowIso,
+      codSettled: false,
+      codSettledAt: "",
+      codSettledBy: "",
+      notes: [
+        ...(current.notes ?? []),
+        {
+          text: `[Delivered · COD] Cash AED ${(record.total / 100).toFixed(2)} collected & Customer OTP verified (Unsettled courier cash)`,
+          at: nowIso,
+        },
+      ],
+    };
+  } else {
+    // CARD-PAID ORDER: Either Customer 4-Digit OTP OR Leave at Door (Photo + GPS + Timestamp)
+    if (input.mode === "otp") {
+      const suppliedOtp = (input.otp || "").trim();
+      if (!/^\d{4}$/.test(suppliedOtp) || suppliedOtp !== expectedOtp) {
+        return {
+          ok: false,
+          error: "Incorrect 4-digit Customer OTP. Verify the code with the customer or use Leave at Door with photo & GPS.",
+        };
+      }
+      meta[orderId] = {
+        ...current,
+        status: "delivered",
+        deliveredAt: nowIso,
+        deliveryMethod: "otp",
+        codSettled: true,
+        notes: [
+          ...(current.notes ?? []),
+          { text: "[Delivered · Card] Handed over with Customer 4-Digit OTP verification", at: nowIso },
+        ],
+      };
+    } else {
+      const photo = (input.podPhoto || "").trim();
+      const gps = (input.podGps || "").trim().slice(0, 120);
+      const podTs = (input.podTimestamp || nowIso).trim().slice(0, 60);
+      if (!photo.startsWith("data:image/")) {
+        return { ok: false, error: "Live camera photo of the package at the door/security is mandatory." };
+      }
+      if (photo.length > 1_800_000) {
+        return { ok: false, error: "Photo is too large. Retake photo using the portal camera button." };
+      }
+      if (!gps) {
+        return { ok: false, error: "GPS coordinates are mandatory for Leave-at-Door delivery." };
+      }
+
+      meta[orderId] = {
+        ...current,
+        status: "delivered",
+        deliveredAt: nowIso,
+        deliveryMethod: "leave_at_door",
+        podPhoto: photo,
+        podGps: gps,
+        podTimestamp: podTs,
+        codSettled: true,
+        notes: [
+          ...(current.notes ?? []),
+          { text: `[Delivered · Leave at Door] Photo + GPS (${gps}) captured at ${podTs}`, at: nowIso },
+        ],
+      };
+    }
+  }
+
+  const emailRes = await sendCustomerDeliveredEmail({
+    orderId: record.id,
+    customerName: record.name,
+    customerEmail: record.email,
+    waybill: expectedWaybill,
+    totalFils: record.total,
+    payment,
+    deliveryMethod: input.mode,
+  });
+
+  if (emailRes.sentAt) {
+    meta[orderId].customerNotifiedStatus = "delivered";
+    meta[orderId].customerNotifiedAt = emailRes.sentAt;
+    meta[orderId].customerNotifyError = "";
+  } else if (emailRes.error) {
+    meta[orderId].customerNotifyError = emailRes.error;
+  }
+
+  await saveOrderMeta(meta);
+  await recordAudit(
+    "Courier Portal",
+    "Order Delivered",
+    `Order #${orderId} (${expectedWaybill}) · ${payment.toUpperCase()} · ${input.mode === "otp" ? "OTP Verified" : `Leave at Door (${input.podGps})`}`,
+  );
+
+  const phoneDigits = whatsappNumber(phoneOf(record.address) || record.address);
+  const aedFormatted = `AED ${(record.total / 100).toFixed(2)}`;
+  const waMessage =
+    input.mode === "leave_at_door"
+      ? `Hello ${record.name}, your Glova Cosmetics order #${record.id} (Waybill ${expectedWaybill}) has been safely delivered at your door/security. Thank you!\nمرحباً ${record.name}، تم تسليم طلبكم من Glova Cosmetics رقم #${record.id} (${expectedWaybill}) عند الباب/الأمن بنجاح. شكراً لكم!`
+      : `Hello ${record.name}, your Glova Cosmetics order #${record.id} (Waybill ${expectedWaybill} · ${aedFormatted}) has been delivered. Thank you!\nمرحباً ${record.name}، تم تسليم طلبكم من Glova Cosmetics رقم #${record.id} (${expectedWaybill}) بنجاح. شكراً لكم!`;
+
+  const whatsappUrl = phoneDigits
+    ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(waMessage)}`
+    : "";
+
+  revalidatePath("/deliver", "page");
+  revalidatePath("/admin", "page");
+
+  return {
+    ok: true,
+    waybill: expectedWaybill,
+    whatsappUrl,
+  };
+}
+
+export async function reportCourierDeliveryAttempt(input: {
+  orderId: number;
+  scannedWaybill?: string;
+  reason: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!(await isCourierAuthenticated())) {
+    return { ok: false, error: "Courier session expired. Please unlock with your Courier PIN." };
+  }
+
+  const orderId = Math.max(0, Math.round(Number(input.orderId) || 0));
+  const reason = (input.reason || "").trim().slice(0, 300);
+  if (!orderId) return { ok: false, error: "Invalid order ID." };
+  if (!reason) return { ok: false, error: "Please select or enter a reason for the failed delivery attempt." };
+
+  const [record] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+  if (!record) return { ok: false, error: "Order not found." };
+
+  const meta = await ensureOrdersWaybillAndOtp([{ id: record.id, createdAt: record.createdAt, address: record.address }]);
+  const current = meta[orderId];
+  if (!current || orderStatus(record, meta) !== "out") {
+    return { ok: false, error: "This order is no longer active on the delivery route." };
+  }
+
+  const expectedWaybill = current.waybill || formatGlovaWaybill(record.id, record.createdAt);
+  const nowIso = new Date().toISOString();
+
+  // Log failed attempt and return package to warehouse ("packing") without closing as Delivered
+  meta[orderId] = {
+    ...current,
+    status: "packing",
+    deliveryAttempts: [...(current.deliveryAttempts ?? []), { at: nowIso, note: reason }],
+    notes: [
+      ...(current.notes ?? []),
+      { text: `[Delivery Attempt Failed / Reschedule] ${reason} — Returning package ${expectedWaybill} to warehouse`, at: nowIso },
+    ],
+  };
+
+  await saveOrderMeta(meta);
+  await recordAudit("Courier Portal", "Delivery Reschedule", `Order #${orderId} (${expectedWaybill}): ${reason}`);
+  revalidatePath("/deliver", "page");
+  revalidatePath("/admin", "page");
+
   return { ok: true };
 }

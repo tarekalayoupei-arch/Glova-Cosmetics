@@ -9,6 +9,13 @@ export const metadata: Metadata = {
 };
 
 export default async function DeliverPortalPage() {
-  const { authorized, orders } = await getCourierOutForDeliveryOrders();
-  return <CourierPortalClient initialAuthorized={authorized} initialOrders={orders} />;
+  const { authorized, orders, driverId, driverName } = await getCourierOutForDeliveryOrders();
+  return (
+    <CourierPortalClient
+      initialAuthorized={authorized}
+      initialOrders={orders}
+      initialDriverId={driverId}
+      initialDriverName={driverName}
+    />
+  );
 }

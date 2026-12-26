@@ -149,11 +149,17 @@ const RESCHEDULE_PRESETS = [
 export default function CourierPortalClient({
   initialAuthorized,
   initialOrders,
+  initialDriverId = "",
+  initialDriverName = "",
 }: {
   initialAuthorized: boolean;
   initialOrders: CourierOrderCard[];
+  initialDriverId?: string;
+  initialDriverName?: string;
 }) {
   const [authorized, setAuthorized] = useState(initialAuthorized);
+  const [driverId, setDriverId] = useState(initialDriverId);
+  const [driverName, setDriverName] = useState(initialDriverName);
   const [pin, setPin] = useState("");
   const [pinBusy, setPinBusy] = useState(false);
   const [pinError, setPinError] = useState("");
@@ -204,6 +210,8 @@ export default function CourierPortalClient({
         return;
       }
       setAuthorized(true);
+      setDriverId(res.driverId);
+      setDriverName(res.driverName);
       setOrders(res.orders);
     } finally {
       setRefreshing(false);
@@ -218,9 +226,11 @@ export default function CourierPortalClient({
     try {
       const res = await courierPinLogin(pin);
       if (!res.ok) {
-        setPinError(res.error || "Invalid Courier Access PIN.");
+        setPinError(res.error || "Invalid Driver PIN. Please check with Glova Dispatch.");
         return;
       }
+      setDriverId(res.driverId || "");
+      setDriverName(res.driverName || "");
       setPin("");
       await refreshActiveDeliveries();
     } finally {
@@ -233,6 +243,8 @@ export default function CourierPortalClient({
     await courierLogout();
     setAuthorized(false);
     setOrders([]);
+    setDriverName("");
+    setDriverId("");
   }
 
   const applyScannedWaybill = useCallback(
@@ -473,21 +485,22 @@ export default function CourierPortalClient({
             </div>
             <div>
               <h1 className="text-sm font-bold text-[#0f172a]">Glova Express · Courier Portal</h1>
-              <p className="text-xs text-slate-500">Isolated UAE Field Delivery &amp; OTP Verification</p>
+              <p className="text-xs text-slate-500">Individual Driver Login · UAE Field Delivery &amp; OTP Verification</p>
             </div>
           </div>
 
           <form onSubmit={(e) => void handlePinSubmit(e)} className="mt-5 space-y-4">
             <label className="block space-y-1.5">
-              <span className="block text-xs font-semibold text-slate-700">Courier Access PIN</span>
+              <span className="block text-xs font-semibold text-slate-700">Your Personal 4-Digit Driver PIN</span>
               <input
                 type="password"
                 inputMode="numeric"
                 required
                 autoFocus
+                maxLength={4}
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
-                placeholder="Enter Courier PIN…"
+                placeholder="••••"
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-center font-mono text-lg tracking-[0.25em] text-slate-900 outline-none focus:border-[#0f172a] focus:ring-2 focus:ring-slate-900/10"
               />
             </label>
@@ -525,6 +538,10 @@ export default function CourierPortalClient({
             <h1 className="truncate text-sm font-bold text-[#0f172a]">Glova Express · Active Stops</h1>
             <p className="text-[11px] font-medium text-slate-500">
               {orders.length} {orders.length === 1 ? "package" : "packages"} Out for Delivery
+            </p>
+            <p className="mt-1 inline-flex max-w-full items-center gap-1 truncate rounded-full bg-[#0f172a] px-2 py-0.5 text-[10.5px] font-bold text-white">
+              <span className="shrink-0 text-slate-300">Driver:</span>
+              <span className="truncate">{driverName || "Glova Courier"}</span>
             </p>
           </div>
 

@@ -1208,3 +1208,267 @@ export async function importSupplierInvoice(fd: FormData): Promise<{ created: nu
   revalidatePath("/", "layout"); revalidatePath("/admin", "page");
   return { created, updated, total: rows.length, batches };
 }
+
+/* ------------------------------------------------------ B2B Wholesale Rate Card sync & persistence */
+const WHOLESALE_RATE_META_ROW = 42;
+export type WholesaleAvailabilityMode = "auto" | "available" | "limited" | "on_request";
+
+export type WholesaleRateMeta = {
+  b2bPrice?: number | null;
+  moqBoxes?: number;
+  unitsPerBox?: number;
+  availabilityMode?: WholesaleAvailabilityMode;
+  limitedQty?: number | null;
+  expiryOverride?: string;
+};
+
+export type WholesaleSyncedItemState = {
+  productId: number;
+  barcode: string;
+  locked: boolean;
+  warehouseLinked: boolean;
+  activeWarehouseUnits: number;
+  unitsPerBox: number;
+  moqBoxes: number;
+  costPrice: number | null;
+  b2bPrice: number | null;
+  expiry: string;
+  availabilityMode: WholesaleAvailabilityMode;
+  limitedQty: number | null;
+};
+
+async function getWholesaleRateMetaMap(): Promise<Record<string, WholesaleRateMeta>> {
+  try {
+    const [row] = await db.select().from(settings).where(eq(settings.id, WHOLESALE_RATE_META_ROW));
+    if (!row) return {};
+    const parsed = JSON.parse(row.data) as { items?: Record<string, WholesaleRateMeta> };
+    return parsed?.items && typeof parsed.items === "object" ? parsed.items : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveWholesaleRateMetaMap(map: Record<string, WholesaleRateMeta>) {
+  const json = JSON.stringify({ items: map });
+  await db
+    .insert(settings)
+    .values({ id: WHOLESALE_RATE_META_ROW, data: json })
+    .onConflictDoUpdate({ target: settings.id, set: { data: json } });
+}
+
+function findBatchesForWholesaleProduct(
+  batches: StoredWarehouseBatch[],
+  product: { id: number; name: string; brand: string },
+  metaBarcode?: string,
+): StoredWarehouseBatch[] {
+  const direct = batches.filter((batch) => isBatchLinkedToProduct(batch, product, metaBarcode));
+  if (direct.length > 0) return direct;
+  const lowerName = product.name.trim().toLowerCase();
+  const brandedName = product.brand.trim() ? `${product.brand.trim()} · ${product.name.trim()}`.toLowerCase() : "";
+  return batches.filter((batch) => {
+    const bt = batch.title.trim().toLowerCase();
+    return Boolean(bt) && (bt === lowerName || (Boolean(brandedName) && bt === brandedName));
+  });
+}
+
+export async function getWholesaleRateCardState(): Promise<Record<number, WholesaleSyncedItemState>> {
+  await guard(["super", "b2b", "warehouse"]);
+  const [storeProducts, rawBatches, economics, catalogMeta, wholesaleMeta] = await Promise.all([
+    getAllProducts(),
+    getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
+    getProductEconomics(),
+    getProductCatalogMeta(),
+    getWholesaleRateMetaMap(),
+  ]);
+
+  const result: Record<number, WholesaleSyncedItemState> = {};
+
+  for (const product of storeProducts) {
+    const cMeta = catalogMeta[product.id] || {};
+    const wMeta = wholesaleMeta[product.id] || {};
+    const econ = economics[product.id] || {};
+    const linkedBatches = findBatchesForWholesaleProduct(rawBatches, product, cMeta.barcode);
+    const activeBatches = linkedBatches.filter((b) => !isStoredBatchHidden(b));
+    const warehouseLinked = linkedBatches.length > 0;
+
+    const activeWarehouseUnits = warehouseLinked
+      ? activeBatches.reduce((sum, b) => sum + warehouseUnits(b), 0)
+      : Math.max(0, product.stock ?? 0);
+
+    // FEFO: pick earliest valid expiry date from active warehouse batches
+    const sortedExpiries = activeBatches
+      .map((b) => (b.expiry || "").trim())
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    const warehouseExpiry =
+      sortedExpiries[0] ||
+      linkedBatches.map((b) => (b.expiry || "").trim()).find(Boolean) ||
+      "";
+
+    const batchWithCost =
+      activeBatches.find((b) => b.costPrice != null) ??
+      linkedBatches.find((b) => b.costPrice != null);
+    const syncedCost = batchWithCost?.costPrice ?? econ.costPrice ?? null;
+
+    const batchUnitsPerBox =
+      activeBatches.find((b) => b.unitsPerBox > 1)?.unitsPerBox ??
+      activeBatches[0]?.unitsPerBox ??
+      linkedBatches[0]?.unitsPerBox;
+    const unitsPerBox = Math.max(
+      1,
+      wMeta.unitsPerBox ?? batchUnitsPerBox ?? (econ.wholesaleMoq && econ.wholesaleMoq > 0 ? econ.wholesaleMoq : 1),
+    );
+    const moqBoxes = Math.max(1, wMeta.moqBoxes ?? 1);
+
+    const b2bPrice =
+      wMeta.b2bPrice !== undefined
+        ? wMeta.b2bPrice
+        : econ.wholesalePrice != null
+          ? econ.wholesalePrice
+          : product.price;
+
+    const barcode =
+      cleanStoredBarcode(activeBatches[0]?.barcode || linkedBatches[0]?.barcode || cMeta.barcode || "") ||
+      `GLV-${product.id}`;
+
+    const mode: WholesaleAvailabilityMode =
+      wMeta.availabilityMode && ["auto", "available", "limited", "on_request"].includes(wMeta.availabilityMode)
+        ? wMeta.availabilityMode
+        : "auto";
+
+    result[product.id] = {
+      productId: product.id,
+      barcode,
+      locked: Boolean(cMeta.locked),
+      warehouseLinked,
+      activeWarehouseUnits,
+      unitsPerBox,
+      moqBoxes,
+      costPrice: syncedCost,
+      b2bPrice,
+      expiry: warehouseExpiry || wMeta.expiryOverride || "",
+      availabilityMode: mode,
+      limitedQty: wMeta.limitedQty ?? null,
+    };
+  }
+
+  return result;
+}
+
+export async function saveWholesaleRateCardPatch(input: {
+  productId: number;
+  costPrice?: number | null;
+  b2bPrice?: number | null;
+  unitsPerBox?: number;
+  moqBoxes?: number;
+  expiry?: string;
+  availabilityMode?: WholesaleAvailabilityMode;
+  limitedQty?: number | null;
+}): Promise<{ ok: boolean }> {
+  const actor = await guard(["super", "b2b"]);
+  const productId = Math.max(0, Math.round(Number(input.productId) || 0));
+  if (!productId) return { ok: false };
+
+  const [storeProducts, rawBatches, economics, catalogMeta, wholesaleMeta] = await Promise.all([
+    getAllProducts(),
+    getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
+    getProductEconomics(),
+    getProductCatalogMeta(),
+    getWholesaleRateMetaMap(),
+  ]);
+
+  const product = storeProducts.find((item) => item.id === productId);
+  if (!product) return { ok: false };
+
+  const currentMeta: WholesaleRateMeta = { ...wholesaleMeta[productId] };
+  const currentEcon = { ...economics[productId] };
+  const linkedBatches = findBatchesForWholesaleProduct(rawBatches, product, catalogMeta[productId]?.barcode);
+  let batchesChanged = false;
+  let econChanged = false;
+
+  if ("costPrice" in input) {
+    const nextCost =
+      input.costPrice === null || input.costPrice === undefined || !Number.isFinite(input.costPrice)
+        ? null
+        : Math.max(0, Math.round(input.costPrice));
+    currentEcon.costPrice = nextCost;
+    econChanged = true;
+    for (const batch of linkedBatches) {
+      if (!isStoredBatchHidden(batch)) {
+        batch.costPrice = nextCost;
+        batchesChanged = true;
+      }
+    }
+  }
+
+  if ("b2bPrice" in input) {
+    const nextB2b =
+      input.b2bPrice === null || input.b2bPrice === undefined || !Number.isFinite(input.b2bPrice)
+        ? null
+        : Math.max(0, Math.round(input.b2bPrice));
+    currentMeta.b2bPrice = nextB2b;
+    currentEcon.wholesalePrice = nextB2b;
+    econChanged = true;
+  }
+
+  if ("unitsPerBox" in input && typeof input.unitsPerBox === "number" && Number.isFinite(input.unitsPerBox)) {
+    const nextUbox = Math.max(1, Math.round(input.unitsPerBox));
+    currentMeta.unitsPerBox = nextUbox;
+    const boxes = Math.max(1, currentMeta.moqBoxes ?? 1);
+    currentEcon.wholesaleMoq = boxes * nextUbox;
+    econChanged = true;
+    for (const batch of linkedBatches) {
+      if (!isStoredBatchHidden(batch)) {
+        batch.unitsPerBox = nextUbox;
+        batchesChanged = true;
+      }
+    }
+  }
+
+  if ("moqBoxes" in input && typeof input.moqBoxes === "number" && Number.isFinite(input.moqBoxes)) {
+    const nextBoxes = Math.max(1, Math.round(input.moqBoxes));
+    currentMeta.moqBoxes = nextBoxes;
+    const ubox = Math.max(1, currentMeta.unitsPerBox ?? currentEcon.wholesaleMoq ?? 1);
+    currentEcon.wholesaleMoq = nextBoxes * ubox;
+    econChanged = true;
+  }
+
+  if ("expiry" in input && typeof input.expiry === "string") {
+    const trimmedExp = input.expiry.trim().slice(0, 10);
+    currentMeta.expiryOverride = trimmedExp;
+    const targetBatch = linkedBatches.find((b) => !isStoredBatchHidden(b)) ?? linkedBatches[0];
+    if (targetBatch) {
+      targetBatch.expiry = trimmedExp;
+      batchesChanged = true;
+    }
+  }
+
+  if ("availabilityMode" in input && input.availabilityMode) {
+    currentMeta.availabilityMode = input.availabilityMode;
+  }
+
+  if ("limitedQty" in input) {
+    currentMeta.limitedQty =
+      input.limitedQty === null || input.limitedQty === undefined || !Number.isFinite(input.limitedQty)
+        ? null
+        : Math.max(0, Math.round(input.limitedQty));
+  }
+
+  wholesaleMeta[productId] = currentMeta;
+  economics[productId] = currentEcon;
+
+  const writes: Promise<unknown>[] = [saveWholesaleRateMetaMap(wholesaleMeta)];
+  if (econChanged) writes.push(saveProductEconomics(economics));
+  if (batchesChanged) {
+    writes.push(saveWarehouseBatches(rawBatches));
+  }
+  await Promise.all(writes);
+
+  if (batchesChanged) {
+    await syncLinkedProductsStockFromWarehouse(rawBatches);
+  }
+
+  await recordAudit(actor.name, "B2B Rate Card edit", `Product #${productId} (${product.name})`);
+  revalidatePath("/admin", "page");
+  return { ok: true };
+}

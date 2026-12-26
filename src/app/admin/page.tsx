@@ -103,7 +103,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   }));
   const rows: ProductRow[] = productList.map((product) => ({ id: product.id, name: product.name, nameAr: product.nameAr, brand: product.brand, category: product.category, size: product.size, description: product.description, price: product.price, stock: product.stock, visible: product.visible, featured: product.featured, badge: product.badge, image: product.image, ...(actor.role === "super" ? { costPrice: economics[product.id]?.costPrice ?? null, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null } : {}) }));
   const editing = productList.find((product) => product.id === editId);
-  const wholesaleItems = productList.map((product) => ({ id: product.id, name: product.name, brand: product.brand, size: product.size, image: product.image, price: product.price, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null }));
+  const wholesaleItems = productList.map((product) => ({ id: product.id, name: product.name, brand: product.brand, size: product.size, image: product.image, price: product.price, stock: product.stock, costPrice: economics[product.id]?.costPrice ?? null, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null }));
   const costs = actor.role === "super" ? Object.fromEntries(Object.entries(economics).filter(([, value]) => value.costPrice != null).map(([id, value]) => [id, value.costPrice as number])) : {};
 
   const index: SearchItem[] = [
@@ -172,9 +172,9 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         </div>
       )}
       {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
-      {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} />}
+      {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={warehouseBatches} />}
       {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
-      {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} />}
+      {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={warehouseBatches} />}
       {tab === "team" && actor.role === "super" && <TeamManager staff={staff} audit={audit} />}
       {tab === "settings" && actor.role === "super" && <SettingsModule s={s} staff={staff} audit={audit} />}
     </AdminShell>

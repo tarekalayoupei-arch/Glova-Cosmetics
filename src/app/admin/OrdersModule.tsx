@@ -1432,25 +1432,25 @@ export default function OrdersModule({
 
       {/* Desktop Table (md: and up) */}
       <div className={`${panel} hidden w-full max-w-full overflow-x-auto md:block`}>
-        <table className="w-full min-w-[1440px] table-fixed text-left text-xs">
+        <table className="w-full table-fixed text-left text-xs">
           <colgroup>
-            <col className="w-[115px]" />
-            <col className="w-[82px]" />
-            <col className="w-[170px]" />
-            <col className="w-[64px]" />
-            <col className="w-[165px]" />
-            <col className="w-[55px]" />
-            <col className="w-[72px]" />
-            <col className="w-[125px]" />
-            <col className="w-[160px]" />
-            <col className="w-[75px]" />
-            <col className="w-[265px]" />
-            <col className="w-[125px]" />
+            <col className="w-[112px]" />
+            <col className="w-[78px]" />
+            <col className="w-[140px]" />
+            <col className="w-[56px]" />
+            <col className="w-[140px]" />
+            <col className="w-[50px]" />
+            <col className="w-[66px]" />
+            <col className="w-[112px]" />
+            <col className="w-[128px]" />
+            <col className="w-[70px]" />
+            <col className="w-[150px]" />
+            <col className="w-[112px]" />
           </colgroup>
           <thead className="bg-[#f7f1ee] text-[10px] uppercase tracking-wider text-[#9a5d52]">
             <tr>
               {["ORDER & WAYBILL", "DATE", "CUSTOMER", "IMG", "PRODUCT TITLE", "ORDERED", "PACKED", "TOTAL & COD", "COURIER & WAYBILL", "NOTES", "ACTIONS", "STATUS & POD"].map((label) => (
-                <th key={label} className="px-2 py-1.5 font-semibold">{label}</th>
+                <th key={label} className="px-2 py-2.5 font-semibold">{label}</th>
               ))}
             </tr>
           </thead>
@@ -1461,7 +1461,7 @@ export default function OrdersModule({
               return order.items.map((line, itemIndex) => (
                 <tr key={`${order.id}-${line.id}-${itemIndex}`} className="border-t border-[#f1e4df] align-top">
                   {itemIndex === 0 && (
-                    <td rowSpan={order.items.length} className="px-2 py-1.5">
+                    <td rowSpan={order.items.length} className="px-2 py-2.5">
                       <span className="block font-bold text-[#2e1520]">#{order.id}</span>
                       <span className="mt-1 inline-block rounded bg-[#f7f1ee] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#2e1520]">
                         {order.waybill}
@@ -1481,16 +1481,16 @@ export default function OrdersModule({
                       </button>
                     </td>
                   )}
-                  {itemIndex === 0 && <td rowSpan={order.items.length} className="px-2 py-1.5 text-[#6b5a56]">{date(order.createdAt)}</td>}
+                  {itemIndex === 0 && <td rowSpan={order.items.length} className="px-2 py-2.5 text-[#6b5a56]">{date(order.createdAt)}</td>}
                   {itemIndex === 0 && (
-                    <td rowSpan={order.items.length} className="px-2 py-1.5">
+                    <td rowSpan={order.items.length} className="px-2 py-2.5">
                       <p className="font-semibold">{order.name}</p>
                       <p className="mt-1 break-all text-[#6b5a56]">{order.email}</p>
                       <p className="mt-1">{order.phone || "—"}</p>
                       <p title={addressOnly(order.address)} className="mt-1 line-clamp-2 break-words leading-4 text-[#6b5a56]">{addressOnly(order.address)}</p>
                     </td>
                   )}
-                  <td className="px-2 py-1.5">
+                  <td className="px-2 py-2.5">
                     {line.image ? (
                       <button
                         type="button"
@@ -1506,14 +1506,14 @@ export default function OrdersModule({
                       <span className="flex h-12 w-12 items-center justify-center rounded-md bg-[#f7f1ee] text-[#9a5d52]">{line.brand.slice(0, 2)}</span>
                     )}
                   </td>
-                  <td className="px-2 py-1.5">
+                  <td className="px-2 py-2.5">
                     <p title={`${line.brand} ${line.name} · ${line.size}`} className="line-clamp-2 font-medium leading-4">{line.brand} {line.name}</p>
                     <p className="mt-1 text-[#6b5a56]">{line.size || `SKU-${line.id}`}</p>
                   </td>
-                  <td className="px-2 py-1.5">
+                  <td className="px-2 py-2.5">
                     <span className="inline-flex min-w-6 justify-center rounded-full bg-[#f4e2db] px-1.5 py-0.5 font-semibold" aria-label={`Ordered quantity ${line.qty}`}>{line.qty}</span>
                   </td>
-                  <td className="px-2 py-1.5">
+                  <td className="px-2 py-2.5">
                     <input
                       type="number"
                       min="0"
@@ -1526,7 +1526,7 @@ export default function OrdersModule({
                     {packedQty(order.id, line.id) === line.qty && <span className="ms-1 inline text-[10px] font-medium text-[#1d5634]">✓</span>}
                   </td>
                   {itemIndex === 0 && (
-                    <td rowSpan={order.items.length} className="px-2 py-1.5">
+                    <td rowSpan={order.items.length} className="px-2 py-2.5">
                       <p className="font-semibold tabular-nums">{money(order.total)}</p>
                       <p className="mt-0.5 text-[#6b5a56]">{order.payment === "card" ? "Card / Paid" : "COD"}</p>
                       {order.promo && <p className="mt-0.5 text-[#9a5d52]">{order.promo}</p>}
@@ -1535,10 +1535,10 @@ export default function OrdersModule({
                     </td>
                   )}
                   {itemIndex === 0 && (
-                    <td rowSpan={order.items.length} className="px-2 py-1.5">
+                    <td rowSpan={order.items.length} className="px-2 py-2.5">
                       <form action={setShipment} className="space-y-1">
                         <input type="hidden" name="id" value={order.id} />
-                        <select name="courier" defaultValue={order.courier || "In-House Dubai Driver"} className={`${input} w-full py-1 text-[10px]`}>
+                        <select name="courier" defaultValue={order.courier || "In-House Dubai Driver"} className={`${input} w-32 py-1 text-[10px]`}>
                           <optgroup label="Glova In-House Drivers">
                             {activeDrivers.map((driver) => (
                               <option key={driver.id} value={driver.name}>
@@ -1552,7 +1552,7 @@ export default function OrdersModule({
                           ))}
                           </optgroup>
                         </select>
-                        <input name="awb" defaultValue={order.awb || order.waybill} placeholder="Waybill / AWB" className={`${input} w-full py-1 font-mono text-[10px]`} />
+                        <input name="awb" defaultValue={order.awb || order.waybill} placeholder="Waybill / AWB" dir="ltr" className={`${input} w-32 py-1 font-mono text-[10px]`} />
                         <div className="flex items-center gap-1">
                           <button className="rounded-full bg-[#2e1520] px-2.5 py-1 text-[10px] text-white">Save</button>
                           {order.status !== "out" && order.status !== "delivered" && order.status !== "cancelled" && (
@@ -1570,7 +1570,7 @@ export default function OrdersModule({
                     </td>
                   )}
                   {itemIndex === 0 && (
-                    <td rowSpan={order.items.length} className="px-2 py-1.5">
+                    <td rowSpan={order.items.length} className="px-2 py-2.5">
                       <button type="button" onClick={() => setNotesFor(notesFor === order.id ? null : order.id)} className="text-[#9a5d52] underline">
                         Notes ({order.notes.length})
                       </button>
@@ -1581,7 +1581,7 @@ export default function OrdersModule({
                           ))}
                           <form action={addOrderNote} className="space-y-1">
                             <input type="hidden" name="id" value={order.id} />
-                            <input name="text" required maxLength={500} placeholder="Dispatch note" className={`${input} w-full py-1 text-[10px]`} />
+                            <input name="text" required maxLength={500} placeholder="Dispatch note" className={`${input} w-28 py-1 text-[10px]`} />
                             <button className="rounded-full bg-[#2e1520] px-3 py-1 text-[10px] text-white">Add</button>
                           </form>
                         </div>
@@ -1589,8 +1589,8 @@ export default function OrdersModule({
                     </td>
                   )}
                   {itemIndex === 0 && (
-                    <td rowSpan={order.items.length} className="px-2 py-1.5">
-                      <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
+                    <td rowSpan={order.items.length} className="px-2 py-2.5">
+                      <div className="flex max-w-[150px] flex-wrap items-center gap-1">
                         {whatsappHref(order) ? (
                           <a href={whatsappHref(order)} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} className="inline-flex rounded-full border border-[#2f6b4a] px-2 py-1 text-[#2f6b4a]">WA</a>
                         ) : (
@@ -1630,7 +1630,7 @@ export default function OrdersModule({
                     </td>
                   )}
                   {itemIndex === 0 && (
-                    <td rowSpan={order.items.length} className="px-2 py-1.5">
+                    <td rowSpan={order.items.length} className="px-2 py-2.5">
                       <span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-semibold ${autoStatus(order).tone}`}>
                         {autoStatus(order).label}
                       </span>

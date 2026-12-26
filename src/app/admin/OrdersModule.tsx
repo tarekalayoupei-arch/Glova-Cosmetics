@@ -7,14 +7,21 @@ import type { DeliveryAttempt, Note, OrderLine, OrderStatus } from "@/lib/operat
 import {
   addOrderNote,
   advanceOrderAndNotify,
+  deleteDriverAction,
   dispatchOrderOutForDelivery,
+  generateDriverPinAction,
   getAdminOrdersDeliveryLedger,
+  getDriversRoster,
   resendCustomerNotification,
+  saveDriverAction,
+  setDriverStatusAction,
   setShipment,
   settleCodOrderCash,
+  settleDriverCodCashAction,
   updateCourierPortalPinAction,
 } from "./actions";
-import type { AdminOrderDeliveryEntry } from "./actions";
+import type { AdminOrderDeliveryEntry, DriverActionResult } from "./actions";
+import type { Driver, DriverStatus } from "@/lib/operations";
 import ExportCsv from "./ExportCsv";
 import { whatsappNumber } from "@/lib/phone";
 
@@ -40,6 +47,8 @@ export type OrderView = {
   codSettledAt?: string;
   codSettledBy?: string;
   deliveredAt?: string;
+  deliveredByDriverId?: string;
+  deliveredByDriverName?: string;
   deliveryMethod?: "otp" | "leave_at_door" | "";
   podPhoto?: string;
   podGps?: string;
@@ -339,6 +348,16 @@ export default function OrdersModule({
   const [pinToast, setPinToast] = useState("");
   const [copiedOtpId, setCopiedOtpId] = useState<number | null>(null);
 
+  // In-house driver roster (unlimited drivers, managed 100% inside /admin)
+  const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [driversOpen, setDriversOpen] = useState(false);
+  const [driversBusy, setDriversBusy] = useState(false);
+  const [driversToast, setDriversToast] = useState("");
+  const [driversError, setDriversError] = useState("");
+  const [editingDriver, setEditingDriver] = useState<Driver | null>(null);
+  const [driverForm, setDriverForm] = useState({ id: "", name: "", phone: "", vehicle: "", pin: "", status: "active" as DriverStatus });
+  const [settleDriverBusy, setSettleDriverBusy] = useState<string | null>(null);
+
   const [preview, setPreview] = useState<{ src: string; x: number; y: number } | null>(null);
   const [zoomImage, setZoomImage] = useState("");
   const [packed, setPacked] = useState<Record<string, Record<number, number>>>({});
@@ -378,6 +397,7 @@ export default function OrdersModule({
         setCourierPin(res.courierPin);
         setPinDraft(res.courierPin);
         setCourierPinFromEnv(res.courierPinFromEnv);
+        setDrivers(res.drivers ?? []);
       })
       .catch(() => {
         /* Fallback to server props if ledger query fails */
@@ -416,6 +436,8 @@ export default function OrdersModule({
           codSettledAt: entry?.codSettledAt || order.codSettledAt || "",
           codSettledBy: entry?.codSettledBy || order.codSettledBy || "",
           deliveredAt: entry?.deliveredAt || order.deliveredAt || "",
+          deliveredByDriverId: entry?.deliveredByDriverId || order.deliveredByDriverId || "",
+          deliveredByDriverName: entry?.deliveredByDriverName || order.deliveredByDriverName || "",
           deliveryMethod: (entry?.deliveryMethod || order.deliveryMethod || "") as "" | "otp" | "leave_at_door",
           podPhoto: entry?.podPhoto || order.podPhoto || "",
           podGps: entry?.podGps || order.podGps || "",
@@ -439,6 +461,31 @@ export default function OrdersModule({
     [unsettledCodOrders],
   );
 
+  // Per-driver COD cash liability: Finance sees exactly who is holding how much cash.
+  const unsettledByDriver = useMemo(() => {
+    const driverNameFor = (order: OrderView) => {
+      const roster = drivers.find((driver) => driver.id === order.deliveredByDriverId);
+      if (roster) return roster.name;
+      if (order.deliveredByDriverName) return order.deliveredByDriverName;
+      if (order.courier && order.courier !== "In-House Dubai Driver") return `${order.courier} (3rd Party)`;
+      return "Unassigned / Dispatch";
+    };
+    const map = new Map<string, { key: string; name: string; count: number; totalFils: number }>();
+    for (const order of unsettledCodOrders) {
+      const key = (order.deliveredByDriverId || "").trim() || "unassigned";
+      const name = driverNameFor(order);
+      const bucket = map.get(key);
+      if (bucket) {
+        bucket.count += 1;
+        bucket.totalFils += order.total;
+      } else {
+        map.set(key, { key, name, count: 1, totalFils: order.total });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.totalFils - a.totalFils);
+  }, [unsettledCodOrders, drivers]);
+
+  const activeDrivers = useMemo(() => drivers.filter((driver) => driver.status === "active"), [drivers]);
   const money = (fils: number) => `${currency}${(fils / 100).toFixed(2)}`;
   const date = (iso: string) => iso.slice(0, 10);
   const statusLabel = (id: OrderStatus) => statuses.find((item) => item.id === id)?.label ?? id;
@@ -589,6 +636,141 @@ export default function OrdersModule({
     });
   }
 
+  function handleSettleDriverCash(key: string) {
+    if (settleDriverBusy === key) return;
+    setSettleDriverBusy(key);
+    startTransition(async () => {
+      const res = await settleDriverCodCashAction(key);
+      if (res.ok) {
+        setLedger((prev) => {
+          const next = { ...prev };
+          for (const order of unsettledCodOrders) {
+            const holder = (order.deliveredByDriverId || "").trim() || "unassigned";
+            if (holder !== key) continue;
+            next[order.id] = {
+              ...next[order.id],
+              codSettled: true,
+              codSettledAt: new Date().toISOString(),
+              codSettledBy: res.driverName ? `Finance (${res.driverName})` : "Finance",
+            };
+          }
+          return next;
+        });
+        setDriversToast(
+          `✓ Settled AED ${(res.settledTotalFils / 100).toFixed(2)} from ${res.driverName} (${res.settledCount} ${
+            res.settledCount === 1 ? "order" : "orders"
+          })`,
+        );
+        window.setTimeout(() => setDriversToast(""), 3500);
+        router.refresh();
+      }
+      setSettleDriverBusy(null);
+    });
+  }
+
+  function resetDriverForm() {
+    setEditingDriver(null);
+    setDriverForm({ id: "", name: "", phone: "", vehicle: "", pin: "", status: "active" });
+    setDriversError("");
+  }
+
+  function openAddDriver() {
+    setEditingDriver(null);
+    setDriverForm({ id: "", name: "", phone: "", vehicle: "", pin: "", status: "active" });
+    setDriversError("");
+  }
+
+  function openEditDriver(driver: Driver) {
+    setEditingDriver(driver);
+    setDriverForm({
+      id: driver.id,
+      name: driver.name,
+      phone: driver.phone,
+      vehicle: driver.vehicle,
+      pin: driver.pin,
+      status: driver.status,
+    });
+    setDriversError("");
+  }
+
+  function applyDriverResult(res: DriverActionResult) {
+    if (!res.ok) {
+      setDriversError(res.error || "Could not save driver.");
+      return false;
+    }
+    setDrivers(res.drivers);
+    setDriversError("");
+    return true;
+  }
+
+  function handleSaveDriver() {
+    if (driversBusy) return;
+    if (!driverForm.name.trim()) {
+      setDriversError("Driver full name is required.");
+      return;
+    }
+    if (!/^\d{4}$/.test(driverForm.pin.trim())) {
+      setDriversError("Driver PIN must be exactly 4 digits.");
+      return;
+    }
+    setDriversBusy(true);
+    startTransition(async () => {
+      const res = await saveDriverAction({
+        id: driverForm.id || undefined,
+        name: driverForm.name,
+        phone: driverForm.phone,
+        vehicle: driverForm.vehicle,
+        pin: driverForm.pin,
+        status: driverForm.status,
+      });
+      if (applyDriverResult(res)) {
+        setDriversToast(editingDriver ? `✓ ${driverForm.name.trim()} updated` : `✓ ${driverForm.name.trim()} added to the roster`);
+        window.setTimeout(() => setDriversToast(""), 3200);
+        resetDriverForm();
+        router.refresh();
+      }
+      setDriversBusy(false);
+    });
+  }
+
+  function handleToggleDriver(driver: Driver) {
+    if (driversBusy) return;
+    setDriversBusy(true);
+    startTransition(async () => {
+      const res = await setDriverStatusAction(driver.id, driver.status === "active" ? "suspended" : "active");
+      if (applyDriverResult(res)) {
+        setDriversToast(driver.status === "active" ? `⛔ ${driver.name} suspended` : `✓ ${driver.name} re-activated`);
+        window.setTimeout(() => setDriversToast(""), 3200);
+        router.refresh();
+      }
+      setDriversBusy(false);
+    });
+  }
+
+  function handleDeleteDriver(driver: Driver) {
+    if (driversBusy) return;
+    if (!window.confirm(`Delete driver "${driver.name}" permanently? Their PIN will stop working immediately.`)) return;
+    setDriversBusy(true);
+    startTransition(async () => {
+      const res = await deleteDriverAction(driver.id);
+      if (applyDriverResult(res)) {
+        setDriversToast(`✓ ${driver.name} deleted`);
+        window.setTimeout(() => setDriversToast(""), 3200);
+        if (editingDriver?.id === driver.id) resetDriverForm();
+        router.refresh();
+      }
+      setDriversBusy(false);
+    });
+  }
+
+  function handleGeneratePin() {
+    setDriversError("");
+    startTransition(async () => {
+      const res = await generateDriverPinAction();
+      setDriverForm((current) => ({ ...current, pin: res.pin }));
+    });
+  }
+
   function resendNotice(orderId: number) {
     setNotifyBusy(orderId);
     startTransition(async () => {
@@ -695,7 +877,7 @@ export default function OrdersModule({
   }
 
   const csv = [
-    ["Order", "Waybill", "Date", "Customer", "Email", "Phone", "Payment", "Status", "COD Settled", "Courier", "AWB", "Total AED"],
+    ["Order", "Waybill", "Date", "Customer", "Email", "Phone", "Payment", "Status", "Delivered By Driver", "COD Settled", "Courier", "AWB", "Total AED"],
     ...shown.map((order) => [
       order.id,
       order.waybill || fallbackWaybill(order.id, order.createdAt),
@@ -705,6 +887,7 @@ export default function OrdersModule({
       order.phone,
       order.payment,
       order.status,
+      order.status === "delivered" ? driverDisplayName(order) || "—" : "",
       order.payment === "card" ? "N/A (Card)" : order.codSettled ? "Settled" : "Unsettled",
       order.courier || "",
       order.awb || "",
@@ -737,6 +920,27 @@ export default function OrdersModule({
         className="mt-1 inline-block rounded-full border border-[#a9d5b7] bg-[#dcefe2] px-2 py-0.5 text-[9.5px] font-semibold text-[#1d5634]"
       >
         ✓ COD Cash Settled{order.codSettledAt ? ` · ${order.codSettledAt.slice(0, 10)}` : ""}
+      </span>
+    );
+  }
+
+  function driverDisplayName(order: OrderView): string {
+    const roster = drivers.find((driver) => driver.id === order.deliveredByDriverId);
+    return roster?.name || order.deliveredByDriverName || "";
+  }
+
+  /** Delivered-by badge so Finance knows exactly which courier/driver closed the order. */
+  function renderDriverBadge(order: OrderView) {
+    const name = driverDisplayName(order);
+    if (!name) return null;
+    const suspended = order.deliveredByDriverId ? drivers.find((d) => d.id === order.deliveredByDriverId)?.status === "suspended" : false;
+    return (
+      <span
+        title={`Delivered by driver: ${name}${suspended ? " (roster entry now suspended)" : ""}`}
+        className="inline-flex max-w-full items-center gap-1 rounded-full border border-[#dce8ef] bg-[#dce8ef]/80 px-2 py-0.5 text-[9.5px] font-bold text-[#1f4356]"
+      >
+        🚚 Driver: <span className="truncate">{name}</span>
+        {suspended && <span className="font-normal text-[#8a2f25]">· suspended</span>}
       </span>
     );
   }
@@ -838,10 +1042,53 @@ export default function OrdersModule({
               </span>
             )}
           </button>
+
+          {/* Per-driver cash liability breakdown (who is holding how much COD cash) */}
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wide text-[#6b5a56]">
+            Cash by driver
+          </span>
+          {unsettledByDriver.length === 0 ? (
+            <span className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-1 text-[11px] font-semibold text-[#1d5634]">
+              ✓ No driver is holding cash
+            </span>
+          ) : (
+            unsettledByDriver.map((bucket) => (
+              <span
+                key={bucket.key}
+                className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+              >
+                <span className="max-w-44 truncate" title={`${bucket.name} · ${bucket.count} order(s)`}>
+                  {bucket.name}: {money(bucket.totalFils)}
+                  <span className="ms-1 font-normal text-amber-700">({bucket.count})</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={settleDriverBusy === bucket.key}
+                  onClick={() => handleSettleDriverCash(bucket.key)}
+                  title={`Mark all ${bucket.count} delivered COD order(s) as cash-received from ${bucket.name}`}
+                  className="rounded-full bg-[#1d5634] px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {settleDriverBusy === bucket.key ? "…" : "Settle Driver Cash"}
+                </button>
+              </span>
+            ))
+          )}
         </div>
 
         {/* Courier Portal PIN Management */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setDriversOpen(true);
+              setDriversToast("");
+              openAddDriver();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#9a5d52] bg-[#fdf0eb] px-3 py-1.5 text-[11px] font-bold text-[#9a5d52] transition hover:bg-[#f4e2db]"
+          >
+            🚚 Drivers ({drivers.length})
+          </button>
+          {driversToast && <span className="text-[11px] font-semibold text-[#1d5634]">{driversToast}</span>}
           <span className="text-[#6b5a56]">
             Courier Portal PIN:{" "}
             <code className="rounded bg-[#f7f1ee] px-2 py-0.5 font-mono font-bold text-[#2e1520]">
@@ -934,6 +1181,7 @@ export default function OrdersModule({
                     <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.tone}`}>
                       {badge.label}
                     </span>
+                    {renderDriverBadge(order)}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#6b5a56]">
                     <span>{date(order.createdAt)} · {order.payment === "card" ? "Card / Paid" : "COD"}</span>
@@ -1053,9 +1301,18 @@ export default function OrdersModule({
               <form action={setShipment} className="grid grid-cols-2 gap-2 rounded-xl border border-[#f1e4df] bg-[#fdfaf8] p-2.5">
                 <input type="hidden" name="id" value={order.id} />
                 <select name="courier" defaultValue={order.courier || "In-House Dubai Driver"} className={`${input} col-span-2 py-2 text-xs sm:col-span-1`}>
+                  <optgroup label="Glova In-House Drivers">
+                    {activeDrivers.map((driver) => (
+                      <option key={driver.id} value={driver.name}>
+                        {driver.name}{driver.vehicle ? ` — ${driver.vehicle}` : ""}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Courier Partners">
                   {COURIER_PARTNERS.map((courier) => (
                     <option key={courier}>{courier}</option>
                   ))}
+                  </optgroup>
                 </select>
                 <input name="awb" defaultValue={order.awb || order.waybill} placeholder="Waybill / AWB" className={`${input} col-span-1 py-2 font-mono text-xs`} />
                 <button className="col-span-1 rounded-lg bg-[#2e1520] px-3 py-2 text-xs font-medium text-white">
@@ -1282,9 +1539,18 @@ export default function OrdersModule({
                       <form action={setShipment} className="space-y-1">
                         <input type="hidden" name="id" value={order.id} />
                         <select name="courier" defaultValue={order.courier || "In-House Dubai Driver"} className={`${input} w-full py-1 text-[10px]`}>
+                          <optgroup label="Glova In-House Drivers">
+                            {activeDrivers.map((driver) => (
+                              <option key={driver.id} value={driver.name}>
+                                {driver.name}{driver.vehicle ? ` — ${driver.vehicle}` : ""}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Courier Partners">
                           {COURIER_PARTNERS.map((courier) => (
                             <option key={courier}>{courier}</option>
                           ))}
+                          </optgroup>
                         </select>
                         <input name="awb" defaultValue={order.awb || order.waybill} placeholder="Waybill / AWB" className={`${input} w-full py-1 font-mono text-[10px]`} />
                         <div className="flex items-center gap-1">
@@ -1368,6 +1634,7 @@ export default function OrdersModule({
                       <span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-semibold ${autoStatus(order).tone}`}>
                         {autoStatus(order).label}
                       </span>
+                      {renderDriverBadge(order)}
                       {renderDeliveryProofBlock(order)}
                     </td>
                   )}
@@ -1449,6 +1716,198 @@ export default function OrdersModule({
           </div>
         );
       })()}
+
+      {/* Manage Drivers — unlimited in-house drivers, personal 4-digit PINs, 100% in-app control */}
+      {driversOpen && (
+        <div className="fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-[#2e1520]/60 p-3 sm:p-5" onClick={() => setDriversOpen(false)}>
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Manage delivery drivers"
+            className="my-2 w-[96vw] max-w-3xl rounded-2xl bg-white p-4 shadow-2xl sm:p-6"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#f1e4df] pb-3">
+              <div>
+                <h2 className="font-serif text-2xl italic text-[#9a5d52]">Delivery Drivers ({drivers.length})</h2>
+                <p className="mt-1 text-xs text-[#6b5a56]">
+                  Add, edit, suspend or delete unlimited drivers. Each driver unlocks <code className="font-mono font-bold">/deliver</code> with
+                  their own personal 4-digit PIN — no environment variables needed. COD cash is tracked per driver.
+                </p>
+              </div>
+              <button type="button" onClick={() => setDriversOpen(false)} className="h-9 w-9 shrink-0 rounded-full border border-[#dfc1b5] text-xl" aria-label="Close drivers">×</button>
+            </div>
+
+            {/* Add / edit form */}
+            <div className="mt-4 rounded-xl border border-[#dfc1b5]/70 bg-[#fdfaf8] p-3">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-[#9a5d52]">
+                {editingDriver ? `Edit Driver · ${editingDriver.name}` : "Add New Driver"}
+              </h3>
+              <div className="mt-2.5 grid grid-cols-2 gap-2 md:grid-cols-4">
+                <label className="col-span-2 space-y-1 md:col-span-2">
+                  <span className="block text-[10.5px] font-semibold text-[#6b5a56]">Full Name *</span>
+                  <input
+                    value={driverForm.name}
+                    onChange={(e) => setDriverForm((c) => ({ ...c, name: e.target.value }))}
+                    placeholder="e.g. Ahmed Rashid"
+                    className={`${input} w-full py-1.5`}
+                  />
+                </label>
+                <label className="col-span-2 space-y-1 md:col-span-2">
+                  <span className="block text-[10.5px] font-semibold text-[#6b5a56]">Phone Number</span>
+                  <input
+                    value={driverForm.phone}
+                    onChange={(e) => setDriverForm((c) => ({ ...c, phone: e.target.value }))}
+                    placeholder="+971 50 123 4567"
+                    className={`${input} w-full py-1.5`}
+                  />
+                </label>
+                <label className="col-span-2 space-y-1 md:col-span-2">
+                  <span className="block text-[10.5px] font-semibold text-[#6b5a56]">Vehicle / Plate Info</span>
+                  <input
+                    value={driverForm.vehicle}
+                    onChange={(e) => setDriverForm((c) => ({ ...c, vehicle: e.target.value }))}
+                    placeholder="Toyota Hiace · DUB 1234 X"
+                    className={`${input} w-full py-1.5`}
+                  />
+                </label>
+                <label className="col-span-1 space-y-1">
+                  <span className="block text-[10.5px] font-semibold text-[#6b5a56]">Personal 4-Digit PIN *</span>
+                  <input
+                    value={driverForm.pin}
+                    onChange={(e) => setDriverForm((c) => ({ ...c, pin: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                    inputMode="numeric"
+                    placeholder="0000"
+                    className={`${input} w-full py-1.5 font-mono tracking-[0.3em]`}
+                  />
+                </label>
+                <div className="col-span-1 space-y-1">
+                  <span className="block text-[10.5px] font-semibold text-[#6b5a56]">Status</span>
+                  <div className="flex items-center gap-1">
+                    <select
+                      value={driverForm.status}
+                      onChange={(e) => setDriverForm((c) => ({ ...c, status: e.target.value === "suspended" ? "suspended" : "active" }))}
+                      className={`${input} flex-1 py-1.5`}
+                    >
+                      <option value="active">Active</option>
+                      <option value="suspended">Suspended</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleGeneratePin}
+                      className="rounded-full border border-[#9a5d52] bg-white px-2 py-1.5 text-[10px] font-bold text-[#9a5d52]"
+                      title="Generate a random unused 4-digit PIN"
+                    >
+                      Generate PIN
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {driversError && (
+                <p role="alert" className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-800">
+                  {driversError}
+                </p>
+              )}
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={driversBusy}
+                  onClick={handleSaveDriver}
+                  className="rounded-full bg-[#2e1520] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {driversBusy ? "Saving…" : editingDriver ? "Save Changes" : "+ Add Driver"}
+                </button>
+                {editingDriver && (
+                  <button type="button" onClick={resetDriverForm} className="rounded-full border border-[#dfc1b5] px-3 py-1.5 text-xs font-semibold text-[#6b5a56]">
+                    Cancel edit
+                  </button>
+                )}
+                <span className="text-[10.5px] text-[#6b5a56]">Suspended drivers cannot unlock /deliver until re-activated.</span>
+              </div>
+            </div>
+
+            {/* Roster table */}
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[640px] border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#f7f1ee] text-[9.5px] uppercase tracking-wide text-[#9a5d52]">
+                    <th className="px-2 py-2 text-start">Driver</th>
+                    <th className="px-2 py-2 text-start">Phone</th>
+                    <th className="px-2 py-2 text-start">Vehicle / Plate</th>
+                    <th className="px-2 py-2 text-start">PIN</th>
+                    <th className="px-2 py-2 text-start">Cash Held</th>
+                    <th className="px-2 py-2 text-start">Status</th>
+                    <th className="px-2 py-2 text-end">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {drivers.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-2 py-6 text-center text-[#6b5a56]">
+                        No drivers yet. Add your first in-house driver above.
+                      </td>
+                    </tr>
+                  )}
+                  {drivers.map((driver) => {
+                    const held = unsettledByDriver.find((bucket) => bucket.key === driver.id);
+                    const driverOrders = enrichedOrders.filter((order) => order.deliveredByDriverId === driver.id && order.status === "delivered").length;
+                    return (
+                      <tr key={driver.id} className="border-b border-[#f1e4df]">
+                        <td className="px-2 py-2">
+                          <p className="font-semibold text-[#2e1520]">{driver.name}</p>
+                          <p className="text-[10px] text-[#6b5a56]">{driverOrders} delivered</p>
+                        </td>
+                        <td className="px-2 py-2 text-[#6b5a56]">{driver.phone || "—"}</td>
+                        <td className="px-2 py-2 text-[#6b5a56]">{driver.vehicle || "—"}</td>
+                        <td className="px-2 py-2">
+                          <code className="rounded bg-[#f7f1ee] px-2 py-0.5 font-mono font-bold text-[#2e1520]">{driver.pin}</code>
+                        </td>
+                        <td className="px-2 py-2">
+                          {held ? (
+                            <span className="font-bold text-amber-900">{money(held.totalFils)} <span className="font-normal">({held.count})</span></span>
+                          ) : (
+                            <span className="font-semibold text-[#1d5634]">—</span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2">
+                          <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${driver.status === "active" ? "bg-[#dcefe2] text-[#1d5634]" : "bg-[#f3e7c9] text-[#5b4310]"}`}>
+                            {driver.status === "active" ? "Active" : "Suspended"}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2">
+                          <div className="flex flex-wrap items-center justify-end gap-1">
+                            <button type="button" onClick={() => openEditDriver(driver)} className="rounded-full border border-[#9a5d52] px-2 py-1 text-[10px] font-semibold text-[#9a5d52]">
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={driversBusy}
+                              onClick={() => handleToggleDriver(driver)}
+                              className="rounded-full border border-[#1f4356] bg-[#dce8ef] px-2 py-1 text-[10px] font-semibold text-[#1f4356] disabled:opacity-50"
+                            >
+                              {driver.status === "active" ? "Suspend" : "Activate"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={driversBusy}
+                              onClick={() => handleDeleteDriver(driver)}
+                              className="rounded-full border border-[#dfc1b5] px-2 py-1 text-[10px] font-semibold text-[#b2453a] disabled:opacity-50"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

@@ -13,7 +13,10 @@ import { DEFAULT_MAINTENANCE_MESSAGE, defaultSettings, getSettings, saveSettings
 import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
 import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
-import { STATUS_IDS, STAGE_IDS, ensureOrdersWaybillAndOtp, formatGlovaWaybill, generateCustomerOtp, getCourierPortalPinInfo, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, normalizeWaybillCode, orderPayment, orderStatus, saveCourierPortalPin, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, verifyCourierAccessPin, type DeliveryAttempt, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, warehouseUnits } from "@/lib/operations";
+import { STATUS_IDS, STAGE_IDS, ensureOrdersWaybillAndOtp, formatGlovaWaybill, generateCustomerOtp, getCourierPortalPinInfo, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, normalizeWaybillCode, orderPayment, orderStatus, saveCourierPortalPin, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, verifyCourierAccessPin, type DeliveryAttempt, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, warehouseUnits, getDrivers, saveDrivers, findDriverByPin, findDriverInRoster,
+  masterDriverIdentity, normalizeDriverPin, isValidDriverPin, generateDriverPin, isDriverPinTaken, driverNameOf,
+  DRIVER_PIN_LENGTH,
+  type Driver, type DriverStatus } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/operations";
 import { whatsappNumber } from "@/lib/phone";
 
@@ -1783,6 +1786,8 @@ export type AdminOrderDeliveryEntry = {
   codSettledAt: string;
   codSettledBy: string;
   deliveredAt: string;
+  deliveredByDriverId: string;
+  deliveredByDriverName: string;
   deliveryMethod: "otp" | "leave_at_door" | "";
   podPhoto: string;
   podGps: string;
@@ -1793,10 +1798,159 @@ export type AdminOrderDeliveryEntry = {
   customerNotifyError: string;
 };
 
+/* ------------------------------------------------------ In-House Driver Roster Administration (no env vars needed) */
+
+export type DriverInput = {
+  id?: string;
+  name: string;
+  phone?: string;
+  vehicle?: string;
+  pin?: string;
+  status?: DriverStatus;
+};
+
+export type DriverActionResult = {
+  ok: boolean;
+  error?: string;
+  drivers: Driver[];
+};
+
+export async function getDriversRoster(): Promise<{ drivers: Driver[] }> {
+  await guard(["super", "warehouse"]);
+  return { drivers: await getDrivers() };
+}
+
+export async function saveDriverAction(input: DriverInput): Promise<DriverActionResult> {
+  const actor = await guard(["super", "warehouse"]);
+  const name = (input.name || "").trim().slice(0, 80);
+  if (!name) return { ok: false, error: "Driver full name is required.", drivers: await getDrivers() };
+
+  const pin = normalizeDriverPin(input.pin || "");
+  if (!isValidDriverPin(pin)) {
+    return { ok: false, error: "Driver PIN must be exactly 4 digits.", drivers: await getDrivers() };
+  }
+
+  const roster = await getDrivers();
+  const editingId = (input.id || "").trim();
+  if (await isDriverPinTaken(pin, editingId)) {
+    return { ok: false, error: "That 4-digit PIN is already used by another driver.", drivers: roster };
+  }
+
+  const nowIso = new Date().toISOString();
+  const existing = findDriverInRoster(roster, editingId);
+  const record: Driver = {
+    id: existing?.id || `drv-${Date.now().toString(36)}-${Math.round(Math.random() * 1000).toString(36)}`,
+    name,
+    phone: (input.phone || "").trim().slice(0, 32),
+    vehicle: (input.vehicle || "").trim().slice(0, 90),
+    pin,
+    status: input.status === "suspended" ? "suspended" : "active",
+    createdAt: existing?.createdAt || nowIso,
+  };
+
+  const next = existing ? roster.map((driver) => (driver.id === record.id ? record : driver)) : [...roster, record];
+  await saveDrivers(next);
+  await recordAudit(actor.name, existing ? "Driver Updated" : "Driver Added", `${record.name} · PIN ${record.pin} · ${record.status}`);
+  revalidatePath("/admin", "page");
+  revalidatePath("/deliver", "page");
+  return { ok: true, drivers: next };
+}
+
+export async function setDriverStatusAction(driverId: string, status: DriverStatus): Promise<DriverActionResult> {
+  const actor = await guard(["super", "warehouse"]);
+  const roster = await getDrivers();
+  const target = findDriverInRoster(roster, driverId);
+  if (!target) return { ok: false, error: "Driver not found.", drivers: roster };
+  const resolvedStatus: DriverStatus = status === "suspended" ? "suspended" : "active";
+  const next: Driver[] = roster.map((driver) =>
+    driver.id === target.id ? { ...driver, status: resolvedStatus } : driver,
+  );
+  await saveDrivers(next);
+  await recordAudit(actor.name, status === "suspended" ? "Driver Suspended" : "Driver Activated", target.name);
+  revalidatePath("/admin", "page");
+  revalidatePath("/deliver", "page");
+  return { ok: true, drivers: next };
+}
+
+export async function deleteDriverAction(driverId: string): Promise<DriverActionResult> {
+  const actor = await guard(["super", "warehouse"]);
+  const roster = await getDrivers();
+  const target = findDriverInRoster(roster, driverId);
+  if (!target) return { ok: false, error: "Driver not found.", drivers: roster };
+  const next = roster.filter((driver) => driver.id !== target.id);
+  await saveDrivers(next);
+  await recordAudit(actor.name, "Driver Deleted", `${target.name} · PIN ${target.pin} removed`);
+  revalidatePath("/admin", "page");
+  revalidatePath("/deliver", "page");
+  return { ok: true, drivers: next };
+}
+
+export async function generateDriverPinAction(): Promise<{ pin: string }> {
+  await guard(["super", "warehouse"]);
+  return { pin: generateDriverPin() };
+}
+
+/**
+ * Finance 1-click handover: settles every delivered COD order still holding cash for one driver
+ * (or for legacy deliveries that were made before individual driver logins existed).
+ */
+export async function settleDriverCodCashAction(driverId: string): Promise<{
+  ok: boolean;
+  settledCount: number;
+  settledTotalFils: number;
+  driverName: string;
+  error?: string;
+}> {
+  const actor = await guard(["super", "warehouse"]);
+  const meta = await getOrderMeta();
+  const orderRows = await db.select({ id: orders.id, total: orders.total }).from(orders);
+  const roster = await getDrivers();
+  const key = (driverId || "").trim();
+  const isUnassigned = key === "unassigned";
+  const driver = findDriverInRoster(roster, key);
+  if (!isUnassigned && !driver) {
+    return { ok: false, settledCount: 0, settledTotalFils: 0, driverName: "", error: "Driver not found." };
+  }
+
+  const nowIso = new Date().toISOString();
+  const label = isUnassigned ? "Unassigned / Dispatch" : driver?.name || "";
+  let settledCount = 0;
+  let settledTotalFils = 0;
+
+  for (const row of orderRows) {
+    const current = meta[row.id];
+    if (!current || current.status !== "delivered") continue;
+    if (current.payment !== "cod" || current.codSettled) continue;
+    const holder = (current.deliveredByDriverId || "").trim() || "unassigned";
+    if (holder !== key) continue;
+
+    meta[row.id] = {
+      ...current,
+      codSettled: true,
+      codSettledAt: nowIso,
+      codSettledBy: actor.name,
+      notes: [
+        ...(current.notes ?? []),
+        { text: `[COD Cash Settled · ${label}] Cash handed over & verified by ${actor.name}`, at: nowIso },
+      ],
+    };
+    settledCount += 1;
+    settledTotalFils += row.total;
+  }
+
+  if (settledCount > 0) {
+    await saveOrderMeta(meta);
+    await recordAudit(actor.name, "Driver COD Cash Settled", `${label}: ${settledCount} order(s)`);
+    revalidatePath("/admin", "page");
+  }
+  return { ok: true, settledCount, settledTotalFils, driverName: label };
+}
+
 export async function getAdminOrdersDeliveryLedger(): Promise<{
   entries: Record<number, AdminOrderDeliveryEntry>;
   courierPin: string;
   courierPinFromEnv: boolean;
+  drivers: Driver[];
 }> {
   await guard(["super", "warehouse"]);
   const [orderRows, pinInfo] = await Promise.all([
@@ -1822,6 +1976,8 @@ export async function getAdminOrdersDeliveryLedger(): Promise<{
       codSettledAt: m?.codSettledAt || "",
       codSettledBy: m?.codSettledBy || "",
       deliveredAt: m?.deliveredAt || "",
+      deliveredByDriverId: m?.deliveredByDriverId || "",
+      deliveredByDriverName: m?.deliveredByDriverName || "",
       deliveryMethod: m?.deliveryMethod || "",
       podPhoto: m?.podPhoto || "",
       podGps: m?.podGps || "",
@@ -1837,6 +1993,7 @@ export async function getAdminOrdersDeliveryLedger(): Promise<{
     entries,
     courierPin: pinInfo.pin,
     courierPinFromEnv: pinInfo.fromEnv,
+    drivers: await getDrivers(),
   };
 }
 
@@ -1945,28 +2102,59 @@ function signCourierToken(payload: string): string {
     .digest("base64url");
 }
 
-async function isCourierAuthenticated(): Promise<boolean> {
+export type CourierSession = {
+  authenticated: boolean;
+  driverId: string;
+  driverName: string;
+  isMasterPin: boolean;
+};
+
+function encodeCourierPayload(exp: number, driverId: string, driverName: string, isMasterPin: boolean): string {
+  const body = JSON.stringify({ e: exp, d: driverId, n: driverName, m: isMasterPin, r: randomBytes(8).toString("base64url") });
+  return Buffer.from(body, "utf8").toString("base64url");
+}
+
+function decodeCourierPayload(payload: string): { exp: number; driverId: string; driverName: string; isMasterPin: boolean } | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+      e?: number; d?: string; n?: string; m?: boolean;
+    };
+    if (!parsed || typeof parsed.e !== "number") return null;
+    return {
+      exp: parsed.e,
+      driverId: (parsed.d || "").slice(0, 64),
+      driverName: (parsed.n || "").slice(0, 96),
+      isMasterPin: Boolean(parsed.m),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readCourierSession(): Promise<{ exp: number; driverId: string; driverName: string; isMasterPin: boolean } | null> {
   const jar = await cookies();
   const raw = jar.get(COURIER_COOKIE_NAME)?.value ?? "";
   const dotIdx = raw.lastIndexOf(".");
-  if (dotIdx < 1) return false;
+  if (dotIdx < 1) return null;
   const payload = raw.slice(0, dotIdx);
   const sig = raw.slice(dotIdx + 1);
-  const exp = Number(payload.split(".")[0]);
+  const decoded = decodeCourierPayload(payload);
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!exp || exp <= nowSec || exp > nowSec + COURIER_SESSION_TTL + 60) return false;
+  if (!decoded || !decoded.exp || decoded.exp <= nowSec || decoded.exp > nowSec + COURIER_SESSION_TTL + 60) return null;
   const expectedBuf = Buffer.from(signCourierToken(payload));
   const actualBuf = Buffer.from(sig);
-  return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+  if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) return null;
+  return decoded;
 }
 
-export async function courierPinLogin(pin: string): Promise<{ ok: boolean; error?: string }> {
-  const valid = await verifyCourierAccessPin(pin);
-  if (!valid) {
-    return { ok: false, error: "Invalid Courier Access PIN. Please check with Glova Dispatch." };
-  }
+async function isCourierAuthenticated(): Promise<boolean> {
+  return (await readCourierSession()) !== null;
+}
+
+/** Signed, isolated courier session identity (driver ID + name) — zero /admin privileges. */
+async function openCourierSession(driverId: string, driverName: string, isMasterPin: boolean): Promise<void> {
   const nowSec = Math.floor(Date.now() / 1000);
-  const payload = `${nowSec + COURIER_SESSION_TTL}.${randomBytes(12).toString("base64url")}`;
+  const payload = encodeCourierPayload(nowSec + COURIER_SESSION_TTL, driverId, driverName, isMasterPin);
   const token = `${payload}.${signCourierToken(payload)}`;
   (await cookies()).set(COURIER_COOKIE_NAME, token, {
     httpOnly: true,
@@ -1975,7 +2163,34 @@ export async function courierPinLogin(pin: string): Promise<{ ok: boolean; error
     path: "/",
     maxAge: COURIER_SESSION_TTL,
   });
-  return { ok: true };
+}
+
+/**
+ * Individual driver login: a personal 4-digit PIN from the roster created in /admin unlocks /deliver
+ * for that driver only. The shared master Courier PIN still works as the dispatch fallback.
+ */
+export async function courierPinLogin(pin: string): Promise<{ ok: boolean; driverId?: string; driverName?: string; error?: string }> {
+  const supplied = (pin || "").trim();
+
+  if (normalizeDriverPin(supplied).length === DRIVER_PIN_LENGTH) {
+    const driver = await findDriverByPin(supplied);
+    if (driver) {
+      if (driver.status !== "active") {
+        return { ok: false, error: `Driver account for ${driver.name} is suspended. Contact Glova Dispatch.` };
+      }
+      await openCourierSession(driver.id, driver.name, false);
+      return { ok: true, driverId: driver.id, driverName: driver.name };
+    }
+  }
+
+  const master = await verifyCourierAccessPin(supplied);
+  if (!master) {
+    return { ok: false, error: "Invalid Driver PIN. Please check with Glova Dispatch." };
+  }
+
+  const fallback = masterDriverIdentity();
+  await openCourierSession(fallback.id, fallback.name, true);
+  return { ok: true, driverId: fallback.id, driverName: fallback.name };
 }
 
 export async function courierLogout(): Promise<void> {
@@ -2012,11 +2227,18 @@ function cleanDisplayAddress(rawAddress: string): string {
 
 export async function getCourierOutForDeliveryOrders(): Promise<{
   authorized: boolean;
+  driverId: string;
+  driverName: string;
   orders: CourierOrderCard[];
 }> {
-  if (!(await isCourierAuthenticated())) {
-    return { authorized: false, orders: [] };
+  const session = await readCourierSession();
+  if (!session) {
+    return { authorized: false, driverId: "", driverName: "", orders: [] };
   }
+  const roster = await getDrivers();
+  const saved = findDriverInRoster(roster, session.driverId);
+  const driverId = saved?.id || session.driverId;
+  const driverName = saved?.name || session.driverName || masterDriverIdentity().name;
 
   const orderRows = await db.select().from(orders).orderBy(desc(orders.createdAt));
   const meta = await ensureOrdersWaybillAndOtp(orderRows);
@@ -2047,7 +2269,7 @@ export async function getCourierOutForDeliveryOrders(): Promise<{
     });
   }
 
-  return { authorized: true, orders: activeOutOrders };
+  return { authorized: true, driverId, driverName, orders: activeOutOrders };
 }
 
 async function sendCustomerDeliveredEmail(params: {
@@ -2123,9 +2345,15 @@ export async function completeCourierDelivery(input: {
   waybill?: string;
   whatsappUrl?: string;
 }> {
-  if (!(await isCourierAuthenticated())) {
+  const courierSession = await readCourierSession();
+  if (!courierSession) {
     return { ok: false, error: "Courier session expired. Please unlock with your Courier PIN." };
   }
+  // Permanent per-driver accountability: every delivery is stamped with the driver who made it.
+  const deliveryRoster = await getDrivers();
+  const deliveryDriver = findDriverInRoster(deliveryRoster, courierSession.driverId);
+  const courierDriverId = deliveryDriver?.id || courierSession.driverId;
+  const courierDriverName = deliveryDriver?.name || courierSession.driverName || masterDriverIdentity().name;
 
   const orderId = Math.max(0, Math.round(Number(input.orderId) || 0));
   if (!orderId) return { ok: false, error: "Invalid order ID." };
@@ -2182,10 +2410,12 @@ export async function completeCourierDelivery(input: {
       codSettled: false,
       codSettledAt: "",
       codSettledBy: "",
+      deliveredByDriverId: courierDriverId,
+      deliveredByDriverName: courierDriverName,
       notes: [
         ...(current.notes ?? []),
         {
-          text: `[Delivered · COD] Cash AED ${(record.total / 100).toFixed(2)} collected & Customer OTP verified (Unsettled courier cash)`,
+          text: `[Delivered · COD] Cash AED ${(record.total / 100).toFixed(2)} collected by ${courierDriverName} & Customer OTP verified (Unsettled courier cash)`,
           at: nowIso,
         },
       ],
@@ -2206,9 +2436,11 @@ export async function completeCourierDelivery(input: {
         deliveredAt: nowIso,
         deliveryMethod: "otp",
         codSettled: true,
+        deliveredByDriverId: courierDriverId,
+        deliveredByDriverName: courierDriverName,
         notes: [
           ...(current.notes ?? []),
-          { text: "[Delivered · Card] Handed over with Customer 4-Digit OTP verification", at: nowIso },
+          { text: `[Delivered · Card] Handed over by ${courierDriverName} with Customer 4-Digit OTP verification`, at: nowIso },
         ],
       };
     } else {
@@ -2234,9 +2466,11 @@ export async function completeCourierDelivery(input: {
         podGps: gps,
         podTimestamp: podTs,
         codSettled: true,
+        deliveredByDriverId: courierDriverId,
+        deliveredByDriverName: courierDriverName,
         notes: [
           ...(current.notes ?? []),
-          { text: `[Delivered · Leave at Door] Photo + GPS (${gps}) captured at ${podTs}`, at: nowIso },
+          { text: `[Delivered · Leave at Door by ${courierDriverName}] Photo + GPS (${gps}) captured at ${podTs}`, at: nowIso },
         ],
       };
     }

@@ -4,6 +4,7 @@ export type InvoiceLine = { name: string; brand?: string; size?: string; price: 
 export type InvoiceOrder = {
   id: number; name: string; email: string; address: string; phone?: string | null;
   total: number; createdAt: string | Date; payment: string; promo?: string; items: InvoiceLine[];
+  waybill?: string;
 };
 type Settings = Partial<SiteSettings> & { trn?: string; vatTrn?: string };
 
@@ -53,10 +54,14 @@ export function generateOrderInvoicePdfBase64(order: InvoiceOrder, settings: Set
     text(40, y, 22, "GLOVA COSMETICS", true); y -= 18;
     text(40, y, 9, "Glova Swiss General Trading L.L.C - Business Bay, Dubai, UAE"); y -= 13;
     if (trn) { text(40, y, 9, `TRN: ${trn}`); y -= 13; }
+    const waybillCode =
+      order.waybill ||
+      `G-${new Date(order.createdAt || Date.now()).getUTCFullYear() || 2026}-${String(100 + Math.max(1, order.id)).padStart(5, "0")}`;
     right(555, 800, 15, `TAX INVOICE #INV-${order.id}`, true);
-    right(555, 782, 9, continued ? "Continued" : `Order Date: ${clean(order.createdAt).slice(0, 10)}`);
-    right(555, 768, 9, `Payment Method: ${order.payment === "card" ? "Online Card" : "COD"}`);
-    y -= 10; rule(y); y -= 22;
+    right(555, 784, 9, `Waybill: ${waybillCode}`, true);
+    right(555, 771, 9, continued ? "Continued" : `Order Date: ${clean(order.createdAt).slice(0, 10)}`);
+    right(555, 758, 9, `Payment Method: ${order.payment === "card" ? "Online Card" : "COD"}`);
+    y = Math.min(y - 10, 748); rule(y); y -= 22;
   };
   const endPage = () => {
     ops.push(`0.65 0.35 0.31 RG 0.5 w 40 54 m 555 54 l S`);

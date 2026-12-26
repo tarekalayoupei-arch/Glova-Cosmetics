@@ -1,3 +1,4 @@
+import { randomInt, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { warehouseUnits } from "@/lib/warehouse-utils";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
@@ -14,12 +15,36 @@ import { enquiries, orders, products, settings } from "@/db/schema";
 const PROMOS_ROW = 3;
 const ORDER_META_ROW = 4;
 const LEAD_META_ROW = 5;
+const COURIER_CONFIG_ROW = 43;
 
 export type Promo = { code: string; type: "percent" | "fixed"; value: number; minOrder: number; active: boolean; uses: number };
 export type OrderStatus = "new" | "confirmed" | "packing" | "out" | "delivered" | "cancelled";
 export type LeadStage = "new" | "contacted" | "quoted" | "won" | "lost" | "ignored";
 export type Note = { text: string; at: string };
-export type OrderMeta = { status: OrderStatus; payment: "card" | "cod"; promo: string; notes: Note[]; courier?: string; awb?: string; customerNotifiedStatus?: string; customerNotifiedAt?: string; customerNotifyError?: string };
+export type DeliveryAttempt = { at: string; note: string };
+export type OrderMeta = {
+  status: OrderStatus;
+  payment: "card" | "cod";
+  promo: string;
+  notes: Note[];
+  courier?: string;
+  awb?: string;
+  waybill?: string;
+  deliveryOtp?: string;
+  codSettled?: boolean;
+  codSettledAt?: string;
+  codSettledBy?: string;
+  deliveredAt?: string;
+  deliveryMethod?: "otp" | "leave_at_door";
+  podPhoto?: string;
+  podGps?: string;
+  podTimestamp?: string;
+  cashCollectedAt?: string;
+  deliveryAttempts?: DeliveryAttempt[];
+  customerNotifiedStatus?: string;
+  customerNotifiedAt?: string;
+  customerNotifyError?: string;
+};
 export type LeadMeta = { stage: LeadStage; notes: Note[] };
 export type OrderLine = { id: number; qty: number; name: string; brand: string; size: string; price: number };
 export type OrderRow = typeof orders.$inferSelect;
@@ -82,15 +107,142 @@ export async function saveLeadMeta(map: Record<string, LeadMeta>) {
   await writeRow(LEAD_META_ROW, { leads: map });
 }
 
-/** Remembers how an order was paid. A failure here never blocks the order itself. */
+/** Generates a sequential Glova waybill number starting with "G" (e.g., G-2026-00101). */
+export function formatGlovaWaybill(orderId: number, createdAt?: Date | string): string {
+  const parsedDate = createdAt ? new Date(createdAt) : new Date();
+  const year = Number.isNaN(parsedDate.getTime()) ? 2026 : parsedDate.getUTCFullYear();
+  const seq = String(100 + Math.max(1, Math.round(orderId))).padStart(5, "0");
+  return `G-${year}-${seq}`;
+}
+
+/** Generates a random 4-digit Customer Delivery OTP (1000–9999). */
+export function generateCustomerOtp(): string {
+  return String(randomInt(1000, 10000));
+}
+
+export function normalizeWaybillCode(raw: string): string {
+  return (raw || "").trim().toUpperCase().replace(/\s+/g, "");
+}
+
+/**
+ * Ensures every order (both Card and COD) has a persisted sequential Glova waybill (`G-YYYY-XXXXX`),
+ * a secret 4-digit Customer Delivery OTP, and explicit COD settlement tracking.
+ */
+export async function ensureOrdersWaybillAndOtp(
+  orderList: { id: number; createdAt?: Date | string; address?: string }[],
+): Promise<Record<string, OrderMeta>> {
+  const map = await getOrderMeta();
+  let dirty = false;
+
+  for (const ord of orderList) {
+    if (!ord.id) continue;
+    const existing = map[ord.id];
+    const inferredPayment: "card" | "cod" =
+      existing?.payment === "card" || existing?.payment === "cod"
+        ? existing.payment
+        : (ord.address || "").startsWith("[Card Payment - Pending]")
+          ? "card"
+          : "cod";
+
+    const expectedWaybill =
+      existing?.waybill && /^G-\d{4}-\d{5,}$/.test(existing.waybill)
+        ? existing.waybill
+        : formatGlovaWaybill(ord.id, ord.createdAt);
+
+    const expectedOtp =
+      existing?.deliveryOtp && /^\d{4}$/.test(existing.deliveryOtp)
+        ? existing.deliveryOtp
+        : generateCustomerOtp();
+
+    const currentStatus: OrderStatus =
+      existing?.status && STATUS_IDS.includes(existing.status) ? existing.status : "new";
+
+    const expectedCodSettled =
+      typeof existing?.codSettled === "boolean"
+        ? existing.codSettled
+        : inferredPayment === "card";
+
+    const expectedAwb = existing?.awb?.trim() || expectedWaybill;
+
+    if (
+      !existing ||
+      existing.waybill !== expectedWaybill ||
+      existing.deliveryOtp !== expectedOtp ||
+      typeof existing.codSettled !== "boolean" ||
+      !existing.awb
+    ) {
+      map[ord.id] = {
+        ...existing,
+        status: currentStatus,
+        payment: inferredPayment,
+        promo: existing?.promo ?? "",
+        notes: existing?.notes ?? [],
+        waybill: expectedWaybill,
+        awb: expectedAwb,
+        deliveryOtp: expectedOtp,
+        codSettled: currentStatus === "delivered" && inferredPayment === "cod" && typeof existing?.codSettled !== "boolean"
+          ? false
+          : expectedCodSettled,
+      };
+      dirty = true;
+    }
+  }
+
+  if (dirty) {
+    await saveOrderMeta(map);
+  }
+  return map;
+}
+
+/** Remembers how an order was paid and assigns its sequential Glova Waybill & secret 4-digit OTP. */
 export async function recordOrder(orderId: number, payment: "card" | "cod", promo: string) {
   try {
     const map = await getOrderMeta();
-    map[orderId] = { status: "new", payment, promo, notes: [] };
+    const waybill = formatGlovaWaybill(orderId);
+    map[orderId] = {
+      status: "new",
+      payment,
+      promo,
+      notes: [],
+      waybill,
+      awb: waybill,
+      deliveryOtp: generateCustomerOtp(),
+      codSettled: payment === "card",
+    };
     await saveOrderMeta(map);
   } catch {
     /* The order is already saved; the dashboard then shows its defaults. */
   }
+}
+
+/* ------------------------------------------------------ Isolated Courier Portal PIN Configuration */
+const DEFAULT_COURIER_TEAM_PIN = "2026";
+
+export async function getCourierPortalPinInfo(): Promise<{ pin: string; fromEnv: boolean }> {
+  const envPin = process.env.COURIER_PIN?.trim();
+  if (envPin) return { pin: envPin, fromEnv: true };
+  const saved = await readRow<{ courierPin?: string }>(COURIER_CONFIG_ROW, {});
+  const custom = (saved.courierPin || "").trim();
+  return { pin: custom.length >= 4 ? custom : DEFAULT_COURIER_TEAM_PIN, fromEnv: false };
+}
+
+export async function saveCourierPortalPin(newPin: string): Promise<void> {
+  const cleaned = newPin.trim().slice(0, 32);
+  if (cleaned.length < 4) return;
+  await writeRow(COURIER_CONFIG_ROW, { courierPin: cleaned, updatedAt: new Date().toISOString() });
+}
+
+function safeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+export async function verifyCourierAccessPin(candidate: string): Promise<boolean> {
+  const supplied = (candidate || "").trim();
+  if (supplied.length < 4 || supplied.length > 64) return false;
+  const { pin } = await getCourierPortalPinInfo();
+  return safeEqualStrings(supplied, pin);
 }
 
 /** Counts one use of a promo code. */

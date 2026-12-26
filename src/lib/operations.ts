@@ -49,6 +49,10 @@ export type OrderMeta = {
   /** Individual in-house driver who physically handed over the package (from /deliver personal PIN login). */
   deliveredByDriverId?: string;
   deliveredByDriverName?: string;
+  /** Warehouse-to-driver parcel pickup reconciliation: when/where the driver physically scanned the G-... parcel at handover. */
+  driverPickedUpAt?: string;
+  driverPickedUpBy?: string;
+  driverPickedUpById?: string;
 };
 export type LeadMeta = { stage: LeadStage; notes: Note[] };
 export type OrderLine = { id: number; qty: number; name: string; brand: string; size: string; price: number };
@@ -197,6 +201,117 @@ export async function ensureOrdersWaybillAndOtp(
     await saveOrderMeta(map);
   }
   return map;
+}
+
+/* ---------------------------- Warehouse → Driver parcel pickup reconciliation & inventory stats */
+
+/** Orders that still hold units back from free stock: New, Confirmed and Packing. */
+export const RESERVED_ORDER_STATUSES: OrderStatus[] = ["new", "confirmed", "packing"];
+
+export function isReservedOrderStatus(status?: OrderStatus | string | null): boolean {
+  return Boolean(status && RESERVED_ORDER_STATUSES.includes(status as OrderStatus));
+}
+
+/** True once the driver has physically scanned this `G-...` parcel at the warehouse door. */
+export function isDriverPickupVerified(entry?: { driverPickedUpAt?: string | null } | null): boolean {
+  const at = entry?.driverPickedUpAt;
+  return Boolean(at && !Number.isNaN(Date.parse(String(at))));
+}
+
+type PickupStampable = { driverPickedUpAt?: string; driverPickedUpBy?: string; driverPickedUpById?: string; notes?: Note[] };
+
+/**
+ * Stamps a verified warehouse pickup scan on an order. Idempotent: re-scanning the same parcel keeps
+ * the original handover time and never duplicates the audit note.
+ */
+export function markDriverPickup<T extends PickupStampable>(
+  entry: T,
+  driverName: string,
+  driverId = "",
+  at = new Date().toISOString(),
+): { entry: T; changed: boolean } {
+  if (isDriverPickupVerified(entry)) return { entry, changed: false };
+  const stamp = String(at || new Date().toISOString());
+  const label = driverName.trim() || "Glova driver";
+  return {
+    entry: {
+      ...entry,
+      driverPickedUpAt: stamp,
+      driverPickedUpBy: label,
+      driverPickedUpById: driverId || "",
+      notes: [...(entry.notes ?? []), { text: `[Warehouse Pickup] Parcel scanned & verified at handover by ${label}`, at: stamp }],
+    },
+    changed: true,
+  };
+}
+
+export type PickupReconciliation = { ready: number; dispatched: number; scanned: number; matched: boolean };
+
+/**
+ * Counts parcels packed and waiting for the courier, parcels already Out for Delivery and how many of
+ * those the driver has physically scanned at pickup — the basis of both admin counters.
+ */
+export function pickupReconciliationOf(
+  entries: { status?: OrderStatus | string | null; driverPickedUpAt?: string | null }[],
+): PickupReconciliation {
+  let ready = 0;
+  let dispatched = 0;
+  let scanned = 0;
+  for (const entry of entries) {
+    if (entry.status === "packing") ready += 1;
+    if (entry.status !== "out") continue;
+    dispatched += 1;
+    if (isDriverPickupVerified(entry)) scanned += 1;
+  }
+  return { ready, dispatched, scanned, matched: dispatched > 0 && scanned >= dispatched };
+}
+
+export type ProductInventoryStat = { soldUnits: number; soldRevenue: number; reserved: number };
+
+/**
+ * Rolls real order history up per product for the Manage All Inventory grid: 30-day sales value (fils),
+ * 30-day units sold, and units currently reserved inside open New/Confirmed/Packing orders.
+ * Cancelled orders never count.
+ */
+export function productInventoryStats(
+  orderRows: OrderRow[],
+  meta: Record<string, OrderMeta>,
+  windowDays = 30,
+): Record<number, ProductInventoryStat> {
+  const stats: Record<number, ProductInventoryStat> = {};
+  const cutoff = Date.now() - Math.max(1, windowDays) * 86400000;
+  for (const row of orderRows) {
+    const status = orderStatus(row, meta);
+    if (status === "cancelled") continue;
+    const inWindow = !Number.isNaN(new Date(row.createdAt).getTime()) && new Date(row.createdAt).getTime() >= cutoff;
+    for (const line of orderLines(row)) {
+      const id = Number(line.id);
+      if (!id) continue;
+      const stat = stats[id] ?? { soldUnits: 0, soldRevenue: 0, reserved: 0 };
+      const qty = Math.max(0, Math.round(Number(line.qty) || 0));
+      if (inWindow) {
+        stat.soldUnits += qty;
+        stat.soldRevenue += Math.max(0, Math.round(Number(line.price) || 0)) * qty;
+      }
+      if (isReservedOrderStatus(status)) stat.reserved += qty;
+      stats[id] = stat;
+    }
+  }
+  return stats;
+}
+
+/** Carton pack size (Units/Box) per product, taken from the linked active warehouse batches. */
+export function cartonPackByProduct(batches: WarehouseBatch[], barcodeToProductId: Record<string, number> = {}): Record<number, number> {
+  const packs: Record<number, number> = {};
+  for (const batch of batches) {
+    const pack = Math.max(1, Math.round(Number(batch.unitsPerBox) || 0));
+    const byId = Number(batch.productId) > 0 ? Number(batch.productId) : 0;
+    const byBarcode = Number(barcodeToProductId[normalizeWaybillCode(batch.barcode)] || 0);
+    const id = byId || byBarcode;
+    if (!id) continue;
+    packs[id] = Math.max(packs[id] ?? 0, pack);
+  }
+  return packs;
 }
 
 /** Remembers how an order was paid and assigns its sequential Glova Waybill & secret 4-digit OTP. */

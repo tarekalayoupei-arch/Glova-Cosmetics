@@ -7,6 +7,7 @@ import {
   courierLogout,
   courierPinLogin,
   getCourierOutForDeliveryOrders,
+  recordDriverPickupScan,
   reportCourierDeliveryAttempt,
 } from "@/app/admin/actions";
 import type { CourierOrderCard } from "@/app/admin/actions";
@@ -168,11 +169,18 @@ export default function CourierPortalClient({
   const [refreshing, setRefreshing] = useState(false);
   const [stepByOrder, setStepByOrder] = useState<Record<number, OrderStepState>>({});
   const [completedReceipts, setCompletedReceipts] = useState<CompletedReceipt[]>([]);
+  const manifestTotal = orders.length;
+  const scannedPickups = orders.filter((o) => o.driverPickedUpAt && !Number.isNaN(Date.parse(o.driverPickedUpAt))).length;
+  const allPickupsMatched = manifestTotal > 0 && scannedPickups >= manifestTotal;
+  const pendingPickups = Math.max(0, manifestTotal - scannedPickups);
   const [bannerNotice, setBannerNotice] = useState("");
 
-  // Live video barcode scanner modal state
-  const [liveScanForOrder, setLiveScanForOrder] = useState<number | "any" | null>(null);
+  // Live video barcode scanner modal state ("pickup" = mandatory warehouse handover scan mode)
+  const [liveScanForOrder, setLiveScanForOrder] = useState<number | "any" | "pickup" | null>(null);
   const [liveScanError, setLiveScanError] = useState("");
+  const [pickupBusy, setPickupBusy] = useState(false);
+  const [pickupInput, setPickupInput] = useState("");
+  const lastPickupScanRef = useRef<string>("");
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | undefined>(undefined);
@@ -248,9 +256,35 @@ export default function CourierPortalClient({
   }
 
   const applyScannedWaybill = useCallback(
-    (rawScanned: string, targetOrderId: number | "any") => {
+    (rawScanned: string, targetOrderId: number | "any" | "pickup") => {
       const normalized = normalizeWaybill(rawScanned);
       if (!normalized) return;
+
+      if (targetOrderId === "pickup") {
+        setPickupBusy(true);
+        void recordDriverPickupScan({ waybill: normalized })
+          .then((res) => {
+            if (!res.ok) {
+              setBannerNotice(`⚠ ${res.error || "Pickup scan rejected — check the parcel barcode."}`);
+              window.setTimeout(() => setBannerNotice(""), 4500);
+              return;
+            }
+            if (typeof navigator.vibrate === "function") navigator.vibrate(60);
+            setOrders(res.orders);
+            setBannerNotice(
+              res.already
+                ? `↻ ${res.waybill} was already verified at pickup — ${res.scannedCount} / ${res.manifestTotal} scanned`
+                : `✓ Verified at pickup — ${res.scannedCount} / ${res.manifestTotal} parcels scanned`,
+            );
+            window.setTimeout(() => setBannerNotice(""), 4500);
+          })
+          .catch(() => {
+            setBannerNotice("⚠ Network error — the pickup scan was not recorded.");
+            window.setTimeout(() => setBannerNotice(""), 4500);
+          })
+          .finally(() => setPickupBusy(false));
+        return;
+      }
 
       if (targetOrderId === "any") {
         const matched = orders.find((o) => normalizeWaybill(o.waybill) === normalized);
@@ -292,7 +326,7 @@ export default function CourierPortalClient({
     [orders],
   );
 
-  async function handlePhotoBarcodeScan(file: File, target: number | "any") {
+  async function handlePhotoBarcodeScan(file: File, target: number | "any" | "pickup") {
     try {
       const { value, unsupported } = await decodeWaybillFromPhoto(file);
       if (value) {
@@ -301,15 +335,18 @@ export default function CourierPortalClient({
         const msg = unsupported
           ? "Camera barcode auto-decode is unsupported in this browser — enter G-... waybill digits manually below."
           : "Could not read barcode clearly from photo. Hold steady in good light or enter G-... manually.";
-        if (target === "any") {
-          setBannerNotice(msg);
+        if (target === "any" || target === "pickup") {
+          setBannerNotice(target === "pickup" ? `Pickup scan: ${msg}` : msg);
           window.setTimeout(() => setBannerNotice(""), 4000);
         } else {
           patchOrderState(target, { error: msg });
         }
       }
     } catch {
-      if (target !== "any") {
+      if (target === "pickup") {
+        setBannerNotice("Pickup scan: could not decode the photo — use Live Scan or type the G-... waybill.");
+        window.setTimeout(() => setBannerNotice(""), 4000);
+      } else if (target !== "any") {
         patchOrderState(target, { error: "Could not decode photo. Please enter G-... waybill manually." });
       }
     }
@@ -360,6 +397,15 @@ export default function CourierPortalClient({
               const hit = codes.find((c) => c.rawValue?.trim())?.rawValue?.trim();
               if (hit) {
                 const target = liveScanForOrder;
+                if (target === "pickup") {
+                  // Rapid warehouse-door mode: stay open and de-duplicate repeated reads of one label.
+                  const code = normalizeWaybill(hit);
+                  if (code && code !== lastPickupScanRef.current) {
+                    lastPickupScanRef.current = code;
+                    applyScannedWaybill(hit, "pickup");
+                  }
+                  return;
+                }
                 stopLiveCamera();
                 setLiveScanForOrder(null);
                 applyScannedWaybill(hit, target);
@@ -413,6 +459,14 @@ export default function CourierPortalClient({
   async function handleCompleteOrder(order: CourierOrderCard) {
     const st = getOrderState(order.id);
     if (st.submitting) return;
+
+    // MANDATORY: this parcel must have been scanned for pickup at the warehouse door first.
+    if (!order.driverPickedUpAt) {
+      patchOrderState(order.id, {
+        error: "Pickup scan required: scan this parcel at the warehouse with “Scan Parcel for Pickup” before confirming delivery.",
+      });
+      return;
+    }
 
     const mode: "otp" | "leave_at_door" = order.payment === "cod" ? "otp" : st.cardMode;
     patchOrderState(order.id, { submitting: true, error: "" });
@@ -582,6 +636,97 @@ export default function CourierPortalClient({
         </div>
       </header>
 
+      {/* ── MANDATORY Pickup Reconciliation Banner (warehouse manifest vs driver scanned count) ── */}
+      <section className="mx-auto mt-3 max-w-lg rounded-2xl border-2 border-slate-900/10 bg-white p-3.5 shadow-sm">
+        <div className="flex items-start justify-between gap-2">
+          <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-600">🏭 Warehouse Pickup Reconciliation</p>
+          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${allPickupsMatched ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>
+            {refreshing ? "Syncing…" : allPickupsMatched ? "Manifest matched" : `${pendingPickups} to scan`}
+          </span>
+        </div>
+
+        <p className="mt-2 text-xs font-semibold leading-relaxed text-slate-700">
+          Warehouse Manifest Total: <span className="tabular-nums font-extrabold text-slate-900">{manifestTotal} Parcels</span>
+          <span className="mx-1.5 text-slate-300">|</span>
+          Your Scanned Count: <span className="tabular-nums font-extrabold text-slate-900">{scannedPickups} / {manifestTotal}</span>
+        </p>
+
+        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-valuemin={0} aria-valuemax={manifestTotal} aria-valuenow={scannedPickups}>
+          <div
+            className={`h-full rounded-full transition-all ${allPickupsMatched ? "bg-emerald-600" : "bg-amber-500"}`}
+            style={{ width: manifestTotal ? `${Math.round((scannedPickups / manifestTotal) * 100)}%` : "0%" }}
+          />
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={pickupBusy || manifestTotal === 0}
+            onClick={() => {
+              lastPickupScanRef.current = "";
+              setLiveScanError("");
+              setLiveScanForOrder("pickup");
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#0f172a] px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-50"
+          >
+            📷 Scan Parcel for Pickup
+          </button>
+
+          <label className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800">
+            🖼️ Photo Scan
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handlePhotoBarcodeScan(file, "pickup");
+                e.target.value = "";
+              }}
+            />
+          </label>
+
+          <div className="flex flex-1 items-center gap-1.5">
+            <input
+              dir="ltr"
+              value={pickupInput}
+              onChange={(e) => setPickupInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                if (!pickupInput.trim()) return;
+                applyScannedWaybill(pickupInput, "pickup");
+                setPickupInput("");
+              }}
+              placeholder="Or type G-... waybill"
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-[11.5px] uppercase outline-none focus:border-slate-900"
+            />
+            <button
+              type="button"
+              disabled={pickupBusy || !pickupInput.trim()}
+              onClick={() => {
+                applyScannedWaybill(pickupInput, "pickup");
+                setPickupInput("");
+              }}
+              className="rounded-lg bg-slate-900 px-2.5 py-2 text-[11px] font-bold text-white disabled:opacity-50"
+            >
+              Verify
+            </button>
+          </div>
+        </div>
+
+        {allPickupsMatched ? (
+          <p className="mt-3 rounded-xl border-2 border-emerald-500 bg-emerald-50 px-3 py-2.5 text-xs font-extrabold text-emerald-900">
+            ✓ All {manifestTotal} {manifestTotal === 1 ? "Parcel" : "Parcels"} Matched &amp; Verified — you may deliver &amp; confirm each stop.
+          </p>
+        ) : (
+          <p className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11.5px] font-semibold text-amber-900">
+            {pendingPickups} of {manifestTotal} {pendingPickups === 1 ? "parcel is" : "parcels are"} still unscanned at the warehouse door. A parcel cannot be delivered until its pickup scan is recorded ({scannedPickups} / {manifestTotal}).
+          </p>
+        )}
+      </section>
+
       <div className="mx-auto max-w-lg space-y-4 px-3.5 pt-4">
         {bannerNotice && (
           <div role="status" className="rounded-xl border border-slate-300 bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm">
@@ -658,6 +803,18 @@ export default function CourierPortalClient({
                   </div>
                 </div>
 
+                {order.driverPickedUpAt ? (
+                  <span
+                    title={`Scanned at warehouse pickup${order.driverPickedUpBy ? ` by ${order.driverPickedUpBy}` : ""}`}
+                    className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800"
+                  >
+                    ✓ Verified at Pickup ({scannedPickups} / {manifestTotal})
+                  </span>
+                ) : (
+                  <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[10.5px] font-bold text-amber-900">
+                    ⚠ Pickup Scan Pending
+                  </span>
+                )}
                 {isCod ? (
                   <span className="rounded-xl border border-amber-400 bg-amber-100 px-3 py-1 tabular-nums text-xs font-extrabold text-amber-950">
                     COLLECT CASH: {formatAed(order.totalFils)}

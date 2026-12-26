@@ -1225,6 +1225,7 @@ export type WholesaleRateMeta = {
 export type WholesaleSyncedItemState = {
   productId: number;
   barcode: string;
+  image: string;
   locked: boolean;
   warehouseLinked: boolean;
   activeWarehouseUnits: number;
@@ -1256,6 +1257,13 @@ async function saveWholesaleRateMetaMap(map: Record<string, WholesaleRateMeta>) 
     .onConflictDoUpdate({ target: settings.id, set: { data: json } });
 }
 
+const compactTitleKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\uac00-\ud7af]+/g, "");
+
+function extractBatchImage(batch: (StoredWarehouseBatch & { imageUrl?: string }) | undefined): string {
+  if (!batch) return "";
+  return cleanStoredImageUrl(batch.image || batch.imageUrl || "");
+}
+
 function findBatchesForWholesaleProduct(
   batches: StoredWarehouseBatch[],
   product: { id: number; name: string; brand: string },
@@ -1263,22 +1271,24 @@ function findBatchesForWholesaleProduct(
 ): StoredWarehouseBatch[] {
   const direct = batches.filter((batch) => isBatchLinkedToProduct(batch, product, metaBarcode));
   if (direct.length > 0) return direct;
-  const lowerName = product.name.trim().toLowerCase();
-  const brandedName = product.brand.trim() ? `${product.brand.trim()} · ${product.name.trim()}`.toLowerCase() : "";
+  const keyName = compactTitleKey(product.name);
+  const keyBranded = product.brand.trim() ? compactTitleKey(`${product.brand} ${product.name}`) : "";
   return batches.filter((batch) => {
-    const bt = batch.title.trim().toLowerCase();
-    return Boolean(bt) && (bt === lowerName || (Boolean(brandedName) && bt === brandedName));
+    const btKey = compactTitleKey(batch.title || "");
+    if (!btKey) return false;
+    return btKey === keyName || (Boolean(keyBranded) && btKey === keyBranded);
   });
 }
 
 export async function getWholesaleRateCardState(): Promise<Record<number, WholesaleSyncedItemState>> {
   await guard(["super", "b2b", "warehouse"]);
-  const [storeProducts, rawBatches, economics, catalogMeta, wholesaleMeta] = await Promise.all([
+  const [storeProducts, rawBatches, economics, catalogMeta, wholesaleMeta, galleries] = await Promise.all([
     getAllProducts(),
     getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
     getProductEconomics(),
     getProductCatalogMeta(),
     getWholesaleRateMetaMap(),
+    getGalleries(),
   ]);
 
   const result: Record<number, WholesaleSyncedItemState> = {};
@@ -1290,6 +1300,17 @@ export async function getWholesaleRateCardState(): Promise<Record<number, Wholes
     const linkedBatches = findBatchesForWholesaleProduct(rawBatches, product, cMeta.barcode);
     const activeBatches = linkedBatches.filter((b) => !isStoredBatchHidden(b));
     const warehouseLinked = linkedBatches.length > 0;
+
+    const galleryPhoto = (galleries[product.id] || []).find(
+      (src) => typeof src === "string" && Boolean(src.trim()) && !src.startsWith("video:"),
+    );
+    const activeBatchImage = activeBatches.map((b) => extractBatchImage(b)).find(Boolean) || "";
+    const anyBatchImage = linkedBatches.map((b) => extractBatchImage(b)).find(Boolean) || "";
+    const resolvedImage =
+      cleanStoredImageUrl(product.image || "") ||
+      cleanStoredImageUrl(galleryPhoto || "") ||
+      activeBatchImage ||
+      anyBatchImage;
 
     const activeWarehouseUnits = warehouseLinked
       ? activeBatches.reduce((sum, b) => sum + warehouseUnits(b), 0)
@@ -1339,6 +1360,7 @@ export async function getWholesaleRateCardState(): Promise<Record<number, Wholes
     result[product.id] = {
       productId: product.id,
       barcode,
+      image: resolvedImage,
       locked: Boolean(cMeta.locked),
       warehouseLinked,
       activeWarehouseUnits,
@@ -1353,6 +1375,34 @@ export async function getWholesaleRateCardState(): Promise<Record<number, Wholes
   }
 
   return result;
+}
+
+export async function fetchImageAsDataUrl(url: string): Promise<string | null> {
+  await guard(["super", "b2b", "warehouse"]);
+  const trimmed = cleanStoredImageUrl(url || "");
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const response = await fetch(trimmed, {
+      headers: {
+        Accept: "image/avif,image/webp,image/apng,image/png,image/jpeg,image/*;q=0.8",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      },
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!response.ok) return null;
+    const contentType = (response.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+    if (!contentType.startsWith("image/")) return null;
+    const buf = await response.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > 5 * 1024 * 1024) return null;
+    return `data:${contentType};base64,${Buffer.from(buf).toString("base64")}`;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function saveWholesaleRateCardPatch(input: {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { warehouseUnits } from "@/lib/warehouse-utils";
 import {
+  fetchImageAsDataUrl,
   getWholesaleRateCardState,
   saveWholesaleRateCardPatch,
 } from "./actions";
@@ -18,6 +19,8 @@ export type WholesaleItem = {
   brand: string;
   size: string;
   image: string;
+  images?: string[];
+  imageUrl?: string;
   price: number;
   stock?: number | null;
   costPrice?: number | null;
@@ -43,18 +46,14 @@ type EnrichedWholesaleRow = {
   warehouseLinked: boolean;
   activeWarehouseUnits: number;
   unitsPerBox: number;
-  moqBoxes: number;
-  moqTotalUnits: number;
   moqLabel: string;
   costPrice: number | null; // fils
   b2bPrice: number | null; // fils
   boxTotalPrice: number | null; // fils
   marginPct: number | null;
   expiry: string;
-  expiryRemainingLabel: string;
-  expiryTone: "red" | "amber" | "green" | "none";
   availabilityMode: WholesaleAvailabilityMode;
-  autoAvailability: ResolvedAvailability;
+  autoAvailability: "available" | "on_request";
   resolvedAvailability: ResolvedAvailability;
   effectiveLimitedQty: number;
   availabilityText: string;
@@ -64,6 +63,7 @@ const SAVE_DEBOUNCE_MS = 550;
 
 const cleanImageUrl = (value: string) => (value || "").replace(/#wms-(?:hidden|active)$/i, "").trim();
 const cleanBarcode = (value: string) => (value || "").trim().replace(/^\s*GLV-/i, "").replace(/[\s-]+/g, "").trim();
+const compactTitleKey = (value: string) => (value || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\uac00-\ud7af]+/g, "");
 
 function normalizeBarcode(code: string): string {
   const cleaned = (code || "")
@@ -74,6 +74,32 @@ function normalizeBarcode(code: string): string {
     .toLowerCase();
   if (!cleaned) return "";
   return cleaned.replace(/^0+/, "") || "0";
+}
+
+function resolveProductImageSrc(
+  item: WholesaleItem,
+  syncedImage?: string,
+  matchingBatch?: (WarehouseBatch & { imageUrl?: string }) | null,
+): string {
+  const firstFromArray = Array.isArray(item.images)
+    ? item.images.find((src) => typeof src === "string" && Boolean(cleanImageUrl(src)) && !src.startsWith("video:")) || ""
+    : "";
+  return (
+    cleanImageUrl(item.image || "") ||
+    cleanImageUrl(firstFromArray) ||
+    cleanImageUrl(item.imageUrl || "") ||
+    cleanImageUrl(syncedImage || "") ||
+    cleanImageUrl(matchingBatch?.image || matchingBatch?.imageUrl || "")
+  );
+}
+
+function toAbsoluteImageUrl(rawSrc: string): string {
+  const clean = cleanImageUrl(rawSrc);
+  if (!clean) return "";
+  if (/^(?:data:|blob:|https?:\/\/)/i.test(clean)) return clean;
+  if (typeof window === "undefined") return clean;
+  const normalizedPath = clean.startsWith("/") ? clean : `/${clean}`;
+  return `${window.location.origin}${normalizedPath}`;
 }
 
 function formatAed(fils: number | null | undefined): string {
@@ -93,70 +119,39 @@ function parseExpiryYmd(expiry: string): { year: number; month: number; day: num
   return { year, month, day, utc };
 }
 
-function addUtcMonthsClamped(year: number, monthZeroBased: number, day: number, monthsToAdd: number): number {
-  const totalMonths = year * 12 + monthZeroBased + monthsToAdd;
-  const targetYear = Math.floor(totalMonths / 12);
-  const targetMonth = totalMonths % 12;
-  const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
-  return Date.UTC(targetYear, targetMonth, Math.min(day, maxDay));
-}
-
-function getExpiryDetails(expiry: string, referenceDate: Date = new Date()): { label: string; tone: "red" | "amber" | "green" | "none" } {
-  const parsed = parseExpiryYmd(expiry);
-  if (!parsed) return { label: "No expiry", tone: "none" };
-
-  const todayYear = referenceDate.getFullYear();
-  const todayMonth = referenceDate.getMonth() + 1;
-  const todayDay = referenceDate.getDate();
-  const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay);
-  const diffDays = Math.round((parsed.utc - todayUtc) / 86400000);
-
-  const tone: "red" | "amber" | "green" = diffDays < 90 ? "red" : diffDays <= 240 ? "amber" : "green";
-
-  if (diffDays < 0) return { label: `Expired (${Math.abs(diffDays)}d ago)`, tone: "red" };
-  if (diffDays === 0) return { label: "Expires today", tone: "red" };
-  if (diffDays < 30) return { label: `${diffDays}d left`, tone };
-
-  let months = (parsed.year - todayYear) * 12 + (parsed.month - todayMonth);
-  while (months > 0 && addUtcMonthsClamped(todayYear, todayMonth - 1, todayDay, months) > parsed.utc) {
-    months -= 1;
-  }
-  if (months < 1) return { label: `${diffDays}d left`, tone };
-
-  const anchorUtc = addUtcMonthsClamped(todayYear, todayMonth - 1, todayDay, months);
-  const days = Math.round((parsed.utc - anchorUtc) / 86400000);
-  return {
-    label: days > 0 ? `${months}m ${days}d left` : `${months}m left`,
-    tone,
-  };
-}
-
 function isBatchHidden(batch: WarehouseBatch & { hidden?: boolean }): boolean {
   if (typeof batch.hidden === "boolean") return batch.hidden;
   return /#wms-hidden$/i.test(batch.image || "");
 }
 
+function findMatchingBatchesForItem(
+  item: WholesaleItem,
+  batches: (WarehouseBatch & { hidden?: boolean; imageUrl?: string })[],
+): (WarehouseBatch & { hidden?: boolean; imageUrl?: string })[] {
+  const itemBarcodeNorm = normalizeBarcode(item.barcode || String(item.id));
+  const keyName = compactTitleKey(item.name);
+  const keyBranded = item.brand.trim() ? compactTitleKey(`${item.brand} ${item.name}`) : "";
+
+  return batches.filter((b) => {
+    if (b.productId > 0 && b.productId === item.id) return true;
+    const bNorm = normalizeBarcode(b.barcode);
+    if (bNorm && bNorm === itemBarcodeNorm) return true;
+    const btKey = compactTitleKey(b.title || "");
+    return Boolean(btKey) && (btKey === keyName || (Boolean(keyBranded) && btKey === keyBranded));
+  });
+}
+
 function deriveInitialFromBatches(
   items: WholesaleItem[],
-  batches: (WarehouseBatch & { hidden?: boolean })[],
+  batches: (WarehouseBatch & { hidden?: boolean; imageUrl?: string })[],
 ): Record<number, WholesaleSyncedItemState> {
   if (!batches.length) return {};
   const map: Record<number, WholesaleSyncedItemState> = {};
 
   for (const item of items) {
-    const itemBarcodeNorm = normalizeBarcode(item.barcode || String(item.id));
-    const lowerName = item.name.trim().toLowerCase();
-    const brandedName = item.brand.trim() ? `${item.brand.trim()} · ${item.name.trim()}`.toLowerCase() : "";
-
-    const linked = batches.filter((b) => {
-      if (b.productId > 0 && b.productId === item.id) return true;
-      const bNorm = normalizeBarcode(b.barcode);
-      if (bNorm && bNorm === itemBarcodeNorm) return true;
-      const bt = b.title.trim().toLowerCase();
-      return Boolean(bt) && (bt === lowerName || (Boolean(brandedName) && bt === brandedName));
-    });
-
+    const linked = findMatchingBatchesForItem(item, batches);
     if (!linked.length) continue;
+
     const active = linked.filter((b) => !isBatchHidden(b));
     const activeUnits = active.reduce((sum, b) => sum + warehouseUnits(b), 0);
     const earliestExp =
@@ -176,10 +171,15 @@ function deriveInitialFromBatches(
       active[0]?.unitsPerBox ??
       linked[0]?.unitsPerBox ??
       (item.wholesaleMoq && item.wholesaleMoq > 0 ? item.wholesaleMoq : 1);
+    const batchWithImage =
+      active.find((b) => Boolean(cleanImageUrl(b.image || b.imageUrl || ""))) ??
+      linked.find((b) => Boolean(cleanImageUrl(b.image || b.imageUrl || ""))) ??
+      null;
 
     map[item.id] = {
       productId: item.id,
       barcode: cleanBarcode(active[0]?.barcode || linked[0]?.barcode || item.barcode || "") || `GLV-${item.id}`,
+      image: resolveProductImageSrc(item, undefined, batchWithImage),
       locked: Boolean(item.locked),
       warehouseLinked: true,
       activeWarehouseUnits: activeUnits,
@@ -341,48 +341,85 @@ function isoToExcelSerial(expiry: string): number | null {
   return parsed ? Math.round(parsed.utc / 86400000) + 25569 : null;
 }
 
+async function renderImageUrlToPngBytes(imageUrl: string): Promise<Uint8Array | null> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const element = new Image();
+    if (!imageUrl.startsWith("data:") && !imageUrl.startsWith("blob:")) {
+      element.crossOrigin = "anonymous";
+    }
+    element.onload = () => resolve(element);
+    element.onerror = () => reject(new Error("Image decode failed"));
+    element.src = imageUrl;
+  });
+  const size = 96;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, size, size);
+  const naturalW = img.naturalWidth || size;
+  const naturalH = img.naturalHeight || size;
+  const scale = Math.min((size - 8) / naturalW, (size - 8) / naturalH);
+  const drawW = Math.max(1, Math.round(naturalW * scale));
+  const drawH = Math.max(1, Math.round(naturalH * scale));
+  ctx.drawImage(img, Math.round((size - drawW) / 2), Math.round((size - drawH) / 2), drawW, drawH);
+  const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!pngBlob) return null;
+  return new Uint8Array(await pngBlob.arrayBuffer());
+}
+
 async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
-  const clean = cleanImageUrl(src);
-  if (!clean) return null;
+  const absoluteUrl = toAbsoluteImageUrl(src);
+  if (!absoluteUrl) return null;
+
+  if (absoluteUrl.startsWith("data:")) {
+    try {
+      return await renderImageUrlToPngBytes(absoluteUrl);
+    } catch {
+      return null;
+    }
+  }
+
+  const isSameOrigin =
+    typeof window !== "undefined" && absoluteUrl.startsWith(window.location.origin);
+
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 4500);
   try {
-    const response = await fetch(clean, { credentials: "same-origin", signal: controller.signal });
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const element = new Image();
-        element.onload = () => resolve(element);
-        element.onerror = () => reject(new Error("Image decode failed"));
-        element.src = objectUrl;
-      });
-      const size = 96;
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(0, 0, size, size);
-      const naturalW = img.naturalWidth || size;
-      const naturalH = img.naturalHeight || size;
-      const scale = Math.min((size - 8) / naturalW, (size - 8) / naturalH);
-      const drawW = Math.max(1, Math.round(naturalW * scale));
-      const drawH = Math.max(1, Math.round(naturalH * scale));
-      ctx.drawImage(img, Math.round((size - drawW) / 2), Math.round((size - drawH) / 2), drawW, drawH);
-      const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-      if (!pngBlob) return null;
-      return new Uint8Array(await pngBlob.arrayBuffer());
-    } finally {
-      URL.revokeObjectURL(objectUrl);
+    const response = await fetch(absoluteUrl, {
+      credentials: isSameOrigin ? "same-origin" : "omit",
+      signal: controller.signal,
+    });
+    if (response.ok) {
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const bytes = await renderImageUrlToPngBytes(objectUrl);
+        if (bytes) return bytes;
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
     }
   } catch {
-    return null;
+    /* Fall through to server-side proxy for external CDN URLs that block client CORS */
   } finally {
     window.clearTimeout(timeout);
   }
+
+  if (!isSameOrigin && /^https?:\/\//i.test(absoluteUrl)) {
+    try {
+      const dataUrl = await fetchImageAsDataUrl(absoluteUrl);
+      if (dataUrl) {
+        return await renderImageUrlToPngBytes(dataUrl);
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }
 
 function buildWholesaleStylesXml(): string {
@@ -394,7 +431,7 @@ function buildWholesaleStylesXml(): string {
     <numFmt numFmtId="166" formatCode="yyyy-mm-dd"/>
     <numFmt numFmtId="167" formatCode="+0.0&quot;%&quot;;-0.0&quot;%&quot;;0.0&quot;%&quot;"/>
   </numFmts>
-  <fonts count="11">
+  <fonts count="10">
     <font><sz val="10"/><color rgb="FF2E1520"/><name val="Calibri"/><family val="2"/></font>
     <font><b/><sz val="14"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font>
     <font><b/><sz val="10"/><color rgb="FF4A2535"/><name val="Calibri"/><family val="2"/></font>
@@ -404,10 +441,9 @@ function buildWholesaleStylesXml(): string {
     <font><b/><sz val="10"/><color rgb="FF2E1520"/><name val="Calibri"/><family val="2"/></font>
     <font><b/><sz val="10"/><color rgb="FF1E6B3A"/><name val="Calibri"/><family val="2"/></font>
     <font><b/><sz val="10"/><color rgb="FF9C5700"/><name val="Calibri"/><family val="2"/></font>
-    <font><b/><sz val="10"/><color rgb="FF922B21"/><name val="Calibri"/><family val="2"/></font>
     <font><sz val="9.5"/><color rgb="FF8A7975"/><name val="Calibri"/><family val="2"/></font>
   </fonts>
-  <fills count="12">
+  <fills count="11">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF2E1520"/><bgColor indexed="64"/></patternFill></fill>
@@ -417,7 +453,6 @@ function buildWholesaleStylesXml(): string {
     <fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFD4EFDF"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFDEBD0"/><bgColor indexed="64"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFFADBD8"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFF3ECE9"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEF5E7"/><bgColor indexed="64"/></patternFill></fill>
   </fills>
@@ -446,7 +481,7 @@ function buildWholesaleStylesXml(): string {
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="24">
+  <cellXfs count="21">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center" indent="1"/></xf>
     <xf numFmtId="49" fontId="2" fillId="3" borderId="3" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" indent="1" wrapText="1"/></xf>
@@ -455,7 +490,7 @@ function buildWholesaleStylesXml(): string {
     <xf numFmtId="49" fontId="4" fillId="5" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="49" fontId="4" fillId="5" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="164" fontId="0" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="49" fontId="10" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="49" fontId="9" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="49" fontId="5" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
     <xf numFmtId="49" fontId="6" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="49" fontId="0" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
@@ -466,11 +501,8 @@ function buildWholesaleStylesXml(): string {
     <xf numFmtId="49" fontId="8" fillId="8" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="166" fontId="0" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="49" fontId="9" fillId="9" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="49" fontId="8" fillId="8" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="49" fontId="7" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="49" fontId="10" fillId="10" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="165" fontId="0" fillId="11" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
-    <xf numFmtId="167" fontId="6" fillId="11" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="165" fontId="0" fillId="10" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="167" fontId="6" fillId="10" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
   </cellXfs>
   <cellStyles count="1">
     <cellStyle name="Normal" xfId="0" builtinId="0"/>
@@ -483,11 +515,14 @@ async function generateWholesaleXlsx(
   options: { includeExpiry: boolean; includeCostAndMargin: boolean },
 ): Promise<Uint8Array> {
   const encoder = new TextEncoder();
-  const uniqueImages = Array.from(new Set(rows.map((r) => cleanImageUrl(r.image)).filter(Boolean)));
+  const normalizedImages = rows.map((r) => toAbsoluteImageUrl(r.image));
+  const uniqueImages = Array.from(new Set(normalizedImages.filter(Boolean)));
   const mediaFiles: { fileName: string; bytes: Uint8Array }[] = [];
   const sourceToRelId = new Map<string, string>();
 
-  const loadedPngs = await Promise.all(uniqueImages.map(async (src) => ({ src, png: await loadThumbnailPng(src) })));
+  const loadedPngs = await Promise.all(
+    uniqueImages.map(async (src) => ({ src, png: await loadThumbnailPng(src) })),
+  );
   for (const item of loadedPngs) {
     if (!item.png) continue;
     const idx = mediaFiles.length + 1;
@@ -502,15 +537,12 @@ async function generateWholesaleXlsx(
     { title: "Barcode / SKU", style: 5, width: 19 },
     { title: "Brand", style: 5, width: 16 },
     { title: "Product Title & Size", style: 5, width: 42 },
-    { title: "MOQ / Pack", style: 4, width: 18 },
+    { title: "MOQ (Pack Size)", style: 4, width: 18 },
     { title: "B2B Price / Unit (AED)", style: 6, width: 19 },
     { title: "Box Total (AED)", style: 6, width: 18 },
-    { title: "Availability", style: 4, width: 22 },
+    { title: "Availability", style: 4, width: 20 },
     ...(options.includeExpiry
-      ? [
-          { title: "Expiry Date", style: 4, width: 15 },
-          { title: "Shelf Life", style: 4, width: 17 },
-        ]
+      ? [{ title: "Expiry Date", style: 4, width: 16 }]
       : []),
     ...(options.includeCostAndMargin
       ? [
@@ -564,8 +596,8 @@ async function generateWholesaleXlsx(
 
   rows.forEach((row, idx) => {
     const rowNum = dataStartRow + idx;
-    const cleanImg = cleanImageUrl(row.image);
-    const relId = cleanImg ? sourceToRelId.get(cleanImg) : undefined;
+    const absImg = normalizedImages[idx];
+    const relId = absImg ? sourceToRelId.get(absImg) : undefined;
 
     if (relId) {
       drawingAnchors.push(`<xdr:oneCellAnchor>
@@ -611,25 +643,15 @@ async function generateWholesaleXlsx(
     let nextColIdx = 10;
     if (options.includeExpiry) {
       const colExp = colLetter(nextColIdx);
-      const colLife = colLetter(nextColIdx + 1);
       const serial = row.expiry ? isoToExcelSerial(row.expiry) : null;
       cells.push(
         serial !== null
           ? numCell(`${colExp}${rowNum}`, 17, serial)
           : row.expiry
             ? textCell(`${colExp}${rowNum}`, 17, row.expiry)
-            : textCell(`${colExp}${rowNum}`, 21, "—"),
+            : textCell(`${colExp}${rowNum}`, 18, "—"),
       );
-      const lifeStyle =
-        row.expiryTone === "red"
-          ? 18
-          : row.expiryTone === "amber"
-            ? 19
-            : row.expiryTone === "green"
-              ? 20
-              : 21;
-      cells.push(textCell(`${colLife}${rowNum}`, lifeStyle, row.expiryRemainingLabel));
-      nextColIdx += 2;
+      nextColIdx += 1;
     }
 
     if (options.includeCostAndMargin) {
@@ -637,13 +659,13 @@ async function generateWholesaleXlsx(
       const colMargin = colLetter(nextColIdx + 1);
       cells.push(
         row.costPrice != null
-          ? numCell(`${colCost}${rowNum}`, 22, Number((row.costPrice / 100).toFixed(2)))
-          : textCell(`${colCost}${rowNum}`, 21, "—"),
+          ? numCell(`${colCost}${rowNum}`, 19, Number((row.costPrice / 100).toFixed(2)))
+          : textCell(`${colCost}${rowNum}`, 18, "—"),
       );
       cells.push(
         row.marginPct != null
-          ? numCell(`${colMargin}${rowNum}`, 23, Number(row.marginPct.toFixed(1)))
-          : textCell(`${colMargin}${rowNum}`, 21, "—"),
+          ? numCell(`${colMargin}${rowNum}`, 20, Number(row.marginPct.toFixed(1)))
+          : textCell(`${colMargin}${rowNum}`, 18, "—"),
       );
     }
 
@@ -699,7 +721,7 @@ async function generateWholesaleXlsx(
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
-  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/package/2006/relationships/extended-properties" Target="docProps/app.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
 </Relationships>`;
 
   const coreXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -780,8 +802,9 @@ function printWholesaleSheet(
   if (!win) return;
   const htmlRows = rows
     .map((row, idx) => {
-      const imgCell = row.image
-        ? `<img src="${escapeHtml(new URL(cleanImageUrl(row.image), window.location.origin).toString())}" style="width:46px;height:46px;object-fit:contain;border:1px solid #ead7cf;border-radius:6px;padding:2px;background:#fff">`
+      const absImg = toAbsoluteImageUrl(row.image);
+      const imgCell = absImg
+        ? `<img src="${escapeHtml(absImg)}" style="width:46px;height:46px;object-fit:contain;border:1px solid #ead7cf;border-radius:6px;padding:2px;background:#fff">`
         : "—";
       return `<tr>
         <td>${idx + 1}</td>
@@ -792,7 +815,7 @@ function printWholesaleSheet(
         <td style="text-align:right"><b>${row.b2bPrice != null ? formatAed(row.b2bPrice) : "On Request"}</b></td>
         <td style="text-align:right">${row.boxTotalPrice != null ? formatAed(row.boxTotalPrice) : "—"}</td>
         <td>${escapeHtml(row.availabilityText)}</td>
-        ${options.includeExpiry ? `<td>${escapeHtml(row.expiry || "—")}<br><small style="color:#6b5a56">${escapeHtml(row.expiryRemainingLabel)}</small></td>` : ""}
+        ${options.includeExpiry ? `<td>${escapeHtml(row.expiry || "—")}</td>` : ""}
         ${options.includeCostAndMargin ? `<td style="text-align:right;background:#fef5e7">${formatAed(row.costPrice)}</td><td style="text-align:right;background:#fef5e7">${row.marginPct != null ? `${row.marginPct >= 0 ? "+" : ""}${row.marginPct.toFixed(1)}%` : "—"}</td>` : ""}
       </tr>`;
     })
@@ -811,8 +834,8 @@ function printWholesaleSheet(
     <h1>Glova Swiss General Trading L.L.C — B2B Wholesale Rate Card</h1>
     <div class="terms">${escapeHtml(COMMERCIAL_TERMS_BANNER)}</div>
     <table><thead><tr>
-      <th>#</th><th>Img</th><th>Brand & Product</th><th>Barcode / SKU</th><th>MOQ</th><th style="text-align:right">B2B Unit Price</th><th style="text-align:right">Box Total</th><th>Availability</th>
-      ${options.includeExpiry ? "<th>Expiry</th>" : ""}
+      <th>#</th><th>Img</th><th>Brand & Product</th><th>Barcode / SKU</th><th>MOQ (Pack Size)</th><th style="text-align:right">B2B Unit Price</th><th style="text-align:right">Box Total</th><th>Availability</th>
+      ${options.includeExpiry ? "<th>Expiry Date</th>" : ""}
       ${options.includeCostAndMargin ? "<th style='text-align:right'>Cost (AED)</th><th style='text-align:right'>Margin</th>" : ""}
     </tr></thead><tbody>${htmlRows}</tbody></table>
   </body></html>`);
@@ -824,9 +847,17 @@ function printWholesaleSheet(
 function buildEnrichedRows(
   items: WholesaleItem[],
   syncMap: Record<number, WholesaleSyncedItemState>,
+  fallbackBatches: (WarehouseBatch & { hidden?: boolean; imageUrl?: string })[] = [],
 ): EnrichedWholesaleRow[] {
   return items.map((item) => {
     const synced = syncMap[item.id];
+    const matchedBatch =
+      fallbackBatches.length > 0
+        ? findMatchingBatchesForItem(item, fallbackBatches).find(
+            (b) => Boolean(cleanImageUrl(b.image || b.imageUrl || "")),
+          ) ?? null
+        : null;
+
     const activeWarehouseUnits = synced
       ? synced.activeWarehouseUnits
       : Math.max(0, item.stock ?? 0);
@@ -834,12 +865,7 @@ function buildEnrichedRows(
       1,
       synced?.unitsPerBox ?? (item.wholesaleMoq && item.wholesaleMoq > 0 ? item.wholesaleMoq : 1),
     );
-    const moqBoxes = Math.max(1, synced?.moqBoxes ?? 1);
-    const moqTotalUnits = moqBoxes * unitsPerBox;
-    const moqLabel =
-      moqBoxes === 1
-        ? `1 Box = ${unitsPerBox} pcs`
-        : `${moqBoxes} Boxes = ${moqTotalUnits} pcs`;
+    const moqLabel = `1 Box = ${unitsPerBox} pcs`;
 
     const costPrice = synced !== undefined ? synced.costPrice : (item.costPrice ?? null);
     const b2bPrice =
@@ -856,21 +882,17 @@ function buildEnrichedRows(
         : null;
 
     const expiry = synced?.expiry ?? "";
-    const expiryInfo = getExpiryDetails(expiry);
 
-    const autoAvailability: ResolvedAvailability =
-      activeWarehouseUnits > unitsPerBox
-        ? "available"
-        : activeWarehouseUnits > 0
-          ? "limited"
-          : "on_request";
+    // Clean binary auto-availability: any stock > 0 -> Available; 0 -> On Request
+    const autoAvailability: "available" | "on_request" =
+      activeWarehouseUnits > 0 ? "available" : "on_request";
 
     const availabilityMode: WholesaleAvailabilityMode = synced?.availabilityMode ?? "auto";
     const resolvedAvailability: ResolvedAvailability =
       availabilityMode === "auto" ? autoAvailability : availabilityMode;
 
     const effectiveLimitedQty =
-      synced?.limitedQty != null
+      synced?.limitedQty != null && synced.limitedQty > 0
         ? synced.limitedQty
         : activeWarehouseUnits > 0
           ? activeWarehouseUnits
@@ -880,30 +902,28 @@ function buildEnrichedRows(
       resolvedAvailability === "available"
         ? "Available"
         : resolvedAvailability === "limited"
-          ? `Limited Qty (${effectiveLimitedQty} pcs left)`
+          ? `Limited Qty (${effectiveLimitedQty} pcs)`
           : "On Request";
+
+    const resolvedImage = resolveProductImageSrc(item, synced?.image, matchedBatch);
 
     return {
       id: item.id,
       name: item.name,
       brand: item.brand,
       size: item.size,
-      image: cleanImageUrl(item.image),
+      image: resolvedImage,
       barcode: synced?.barcode || cleanBarcode(item.barcode || "") || `GLV-${item.id}`,
       locked: Boolean(synced?.locked ?? item.locked),
       warehouseLinked: Boolean(synced?.warehouseLinked),
       activeWarehouseUnits,
       unitsPerBox,
-      moqBoxes,
-      moqTotalUnits,
       moqLabel,
       costPrice,
       b2bPrice,
       boxTotalPrice,
       marginPct,
       expiry,
-      expiryRemainingLabel: expiryInfo.label,
-      expiryTone: expiryInfo.tone,
       availabilityMode,
       autoAvailability,
       resolvedAvailability,
@@ -976,7 +996,7 @@ function PreExportRateCardModal({
     });
   }
 
-  function selectAvailableAndLimited() {
+  function selectAvailableOnly() {
     setSelectedIds(
       new Set(
         filteredRows
@@ -1065,10 +1085,10 @@ function PreExportRateCardModal({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={selectAvailableAndLimited}
+                onClick={selectAvailableOnly}
                 className="rounded-full border border-[#9a5d52] bg-white px-3 py-1 text-[11px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
               >
-                Available &amp; Limited
+                Available Only
               </button>
               <button
                 type="button"
@@ -1165,7 +1185,7 @@ function PreExportRateCardModal({
                     </div>
                     <p className="mt-0.5 truncate text-[11px] text-[#6b5a56]">
                       MOQ: <strong>{row.moqLabel}</strong>
-                      {row.expiry ? ` · Exp: ${row.expiry} (${row.expiryRemainingLabel})` : " · No expiry"}
+                      {row.expiry ? ` · Exp: ${row.expiry}` : ""}
                     </p>
                   </div>
                   <div className="shrink-0 text-end">
@@ -1336,11 +1356,12 @@ export default function WholesaleCatalog({
       const existing: WholesaleSyncedItemState = current[productId] ?? {
         productId,
         barcode: baseRow.barcode,
+        image: baseRow.image,
         locked: baseRow.locked,
         warehouseLinked: baseRow.warehouseLinked,
         activeWarehouseUnits: baseRow.activeWarehouseUnits,
         unitsPerBox: baseRow.unitsPerBox,
-        moqBoxes: baseRow.moqBoxes,
+        moqBoxes: 1,
         costPrice: baseRow.costPrice,
         b2bPrice: baseRow.b2bPrice,
         expiry: baseRow.expiry,
@@ -1394,7 +1415,10 @@ export default function WholesaleCatalog({
     });
   }
 
-  const enrichedRows = useMemo(() => buildEnrichedRows(items, syncMap), [items, syncMap]);
+  const enrichedRows = useMemo(
+    () => buildEnrichedRows(items, syncMap, initialBatches),
+    [items, syncMap, initialBatches],
+  );
   const brands = useMemo(
     () => [...new Set(enrichedRows.map((r) => r.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     [enrichedRows],
@@ -1441,44 +1465,37 @@ export default function WholesaleCatalog({
     );
   }
 
-  function renderAvailabilityBadge(row: EnrichedWholesaleRow) {
-    if (row.resolvedAvailability === "available") {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 text-[10px] font-semibold text-[#1d5634]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#1d5634]" aria-hidden="true" />
-          Available
-        </span>
-      );
+  function availabilitySelectStyle(resolved: ResolvedAvailability): string {
+    if (resolved === "available") {
+      return "border-[#a9d5b7] bg-[#e9f6ee] text-[#1d5634] font-semibold";
     }
-    if (row.resolvedAvailability === "limited") {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-full border border-[#e8c987] bg-[#fbf3dd] px-2.5 py-0.5 text-[10px] font-semibold text-[#5b4310]">
-          <span className="h-1.5 w-1.5 rounded-full bg-amber-600" aria-hidden="true" />
-          {row.effectiveLimitedQty} pcs left
-        </span>
-      );
+    if (resolved === "limited") {
+      return "border-[#e8c987] bg-[#fbf3dd] text-[#5b4310] font-semibold";
     }
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800">
-        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-        On Request
-      </span>
-    );
+    return "border-amber-300 bg-amber-50 text-amber-800 font-semibold";
   }
 
-  function renderExpiryBadge(row: EnrichedWholesaleRow) {
-    const toneClass =
-      row.expiryTone === "red"
-        ? "border-red-200 bg-red-50 text-red-800"
-        : row.expiryTone === "amber"
-          ? "border-[#e8c987] bg-[#fbf3dd] text-[#5b4310]"
-          : row.expiryTone === "green"
-            ? "border-[#a9d5b7] bg-[#e9f6ee] text-[#1d5634]"
-            : "border-stone-200 bg-stone-100 text-stone-500";
-    return (
-      <span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold ${toneClass}`}>
-        {row.expiryRemainingLabel}
-      </span>
+  function handleAvailabilityChange(row: EnrichedWholesaleRow, chosen: ResolvedAvailability) {
+    // When user chooses the option matching warehouse auto-state, store "auto" so live stock changes continue syncing cleanly
+    const nextMode: WholesaleAvailabilityMode =
+      chosen === row.autoAvailability ? "auto" : chosen;
+    const defaultLim =
+      chosen === "limited" && row.effectiveLimitedQty <= 0
+        ? Math.max(1, row.activeWarehouseUnits || row.unitsPerBox)
+        : row.effectiveLimitedQty;
+
+    patchLocalSync(row.id, row, {
+      availabilityMode: nextMode,
+      ...(chosen === "limited" ? { limitedQty: defaultLim } : {}),
+    });
+    schedulePatchSave(
+      `${row.id}:avail`,
+      {
+        productId: row.id,
+        availabilityMode: nextMode,
+        ...(chosen === "limited" ? { limitedQty: defaultLim } : {}),
+      },
+      true,
     );
   }
 
@@ -1491,7 +1508,7 @@ export default function WholesaleCatalog({
             B2B Wholesale Rate Card
           </h1>
           <p className="mt-1 text-xs text-[#6b5a56]">
-            Live Warehouse-synced Cost, FEFO Expiry, B2B Unit &amp; Box Pricing, Pack MOQ &amp; Stock Availability.
+            Live Warehouse-synced Cost, Expiry Date, B2B Unit &amp; Box Pricing, Pack MOQ &amp; Stock Availability.
           </p>
         </div>
 
@@ -1499,7 +1516,7 @@ export default function WholesaleCatalog({
           <button
             type="button"
             onClick={() => void refreshSyncState()}
-            title="Re-sync latest cost, stock, pack sizes, and expiry dates from Warehouse Inventory"
+            title="Re-sync latest cost, stock, pack sizes, images, and expiry dates from Warehouse Inventory"
             className="rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-3.5 py-2 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb]"
           >
             ↻ Sync Warehouse
@@ -1521,9 +1538,11 @@ export default function WholesaleCatalog({
           <span className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 font-semibold text-[#1d5634]">
             Available: {stats.available}
           </span>
-          <span className="rounded-full border border-[#e8c987] bg-[#fbf3dd] px-2.5 py-0.5 font-semibold text-[#5b4310]">
-            Limited: {stats.limited}
-          </span>
+          {stats.limited > 0 && (
+            <span className="rounded-full border border-[#e8c987] bg-[#fbf3dd] px-2.5 py-0.5 font-semibold text-[#5b4310]">
+              Limited: {stats.limited}
+            </span>
+          )}
           <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800">
             On Request: {stats.onRequest}
           </span>
@@ -1557,9 +1576,9 @@ export default function WholesaleCatalog({
           className={`${cellInput} py-2 md:py-1.5`}
         >
           <option value="all">All Availability</option>
-          <option value="available">Available (&gt; 1 Box)</option>
-          <option value="limited">Limited Qty (≤ 1 Box)</option>
-          <option value="on_request">On Request (0 Stock)</option>
+          <option value="available">Available</option>
+          <option value="on_request">On Request</option>
+          <option value="limited">Limited Qty</option>
         </select>
         {(query || brandFilter !== "all" || availabilityFilter !== "all") && (
           <button
@@ -1604,12 +1623,6 @@ export default function WholesaleCatalog({
                 : "";
           const uboxValue = uboxDraftKey in drafts ? drafts[uboxDraftKey] : String(row.unitsPerBox);
           const limValue = limDraftKey in drafts ? drafts[limDraftKey] : String(row.effectiveLimitedQty);
-          const autoTag =
-            row.autoAvailability === "available"
-              ? "Available"
-              : row.autoAvailability === "limited"
-                ? `Limited (${row.activeWarehouseUnits} pcs)`
-                : "On Request";
 
           return (
             <article key={row.id} className="space-y-3 rounded-xl border border-[#dfc1b5]/70 bg-white p-3.5 shadow-xs">
@@ -1626,15 +1639,12 @@ export default function WholesaleCatalog({
                   </span>
                 )}
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
-                      {row.brand || "GLOVA"}
-                    </span>
-                    {renderAvailabilityBadge(row)}
-                  </div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
+                    {row.brand || "GLOVA"}
+                  </span>
                   <p className="mt-0.5 line-clamp-2 text-xs font-semibold text-[#2e1520]">{row.name}</p>
                   <p className="mt-0.5 font-mono text-[11px] text-[#6b5a56]">
-                    {row.barcode} {row.size ? `· ${row.size}` : ""} · WMS: {row.activeWarehouseUnits} pcs
+                    {row.barcode}{row.size ? ` · ${row.size}` : ""}
                   </p>
                 </div>
               </div>
@@ -1692,9 +1702,10 @@ export default function WholesaleCatalog({
 
                 <div className="space-y-1">
                   <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">
-                    MOQ ({row.moqLabel})
+                    MOQ (PACK SIZE)
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex h-9 items-center gap-1.5 rounded-lg border border-[#ead7cf] bg-[#fdfaf8] px-2.5 text-xs font-semibold text-[#2e1520]">
+                    <span className="shrink-0">1 Box =</span>
                     <input
                       type="number"
                       min="1"
@@ -1709,9 +1720,9 @@ export default function WholesaleCatalog({
                       }}
                       onBlur={() => clearDraft(uboxDraftKey)}
                       aria-label={`Units per box for ${row.name}`}
-                      className={`${cellInput} h-9 w-full tabular-nums`}
+                      className="w-12 rounded border border-[#dfc1b5] bg-white px-1 py-0.5 text-center font-bold tabular-nums outline-none focus:border-[#9a5d52]"
                     />
-                    <span className="shrink-0 text-[10px] text-[#6b5a56]">pcs/box</span>
+                    <span className="shrink-0">pcs</span>
                   </div>
                 </div>
 
@@ -1729,60 +1740,42 @@ export default function WholesaleCatalog({
                     }}
                     className={`${cellInput} h-9 w-full text-xs`}
                   />
-                  <div>{renderExpiryBadge(row)}</div>
                 </label>
               </div>
 
-              <div className="space-y-1.5 border-t border-[#f1e4df] pt-2">
+              <div className="space-y-1 border-t border-[#f1e4df] pt-2">
                 <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">
-                  AVAILABILITY OVERRIDE
+                  AVAILABILITY
                 </span>
                 <div className="flex items-center gap-2">
                   <select
-                    value={row.availabilityMode}
-                    onChange={(e) => {
-                      const mode = e.target.value as WholesaleAvailabilityMode;
-                      const defaultLim =
-                        mode === "limited" && row.effectiveLimitedQty <= 0
-                          ? Math.max(1, row.activeWarehouseUnits || row.unitsPerBox)
-                          : row.effectiveLimitedQty;
-                      patchLocalSync(row.id, row, {
-                        availabilityMode: mode,
-                        limitedQty: mode === "limited" ? defaultLim : row.effectiveLimitedQty,
-                      });
-                      schedulePatchSave(
-                        `${row.id}:avail`,
-                        {
-                          productId: row.id,
-                          availabilityMode: mode,
-                          ...(mode === "limited" ? { limitedQty: defaultLim } : {}),
-                        },
-                        true,
-                      );
-                    }}
-                    className={`${cellInput} h-9 flex-1 text-xs`}
+                    value={row.resolvedAvailability}
+                    onChange={(e) => handleAvailabilityChange(row, e.target.value as ResolvedAvailability)}
+                    className={`h-9 flex-1 rounded-full border px-3 text-xs outline-none transition ${availabilitySelectStyle(row.resolvedAvailability)}`}
                   >
-                    <option value="auto">Auto Sync ({autoTag})</option>
                     <option value="available">Available</option>
-                    <option value="limited">Limited Qty (Custom)</option>
                     <option value="on_request">On Request</option>
+                    <option value="limited">Limited Qty</option>
                   </select>
-                  {row.resolvedAvailability === "limited" && (
-                    <input
-                      type="number"
-                      min="1"
-                      value={limValue}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setDrafts((prev) => ({ ...prev, [limDraftKey]: raw }));
-                        const qty = Math.max(0, Math.round(Number(raw) || 0));
-                        patchLocalSync(row.id, row, { availabilityMode: "limited", limitedQty: qty });
-                        schedulePatchSave(limDraftKey, { productId: row.id, availabilityMode: "limited", limitedQty: qty });
-                      }}
-                      onBlur={() => clearDraft(limDraftKey)}
-                      aria-label={`Remaining limited units for ${row.name}`}
-                      className={`${cellInput} h-9 w-20 text-center font-semibold tabular-nums`}
-                    />
+                  {row.availabilityMode === "limited" && (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min="1"
+                        value={limValue}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setDrafts((prev) => ({ ...prev, [limDraftKey]: raw }));
+                          const qty = Math.max(0, Math.round(Number(raw) || 0));
+                          patchLocalSync(row.id, row, { availabilityMode: "limited", limitedQty: qty });
+                          schedulePatchSave(limDraftKey, { productId: row.id, availabilityMode: "limited", limitedQty: qty });
+                        }}
+                        onBlur={() => clearDraft(limDraftKey)}
+                        aria-label={`Remaining limited units for ${row.name}`}
+                        className={`${cellInput} h-9 w-16 text-center font-semibold tabular-nums`}
+                      />
+                      <span className="text-[10px] font-medium text-[#6b5a56]">pcs</span>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1793,7 +1786,7 @@ export default function WholesaleCatalog({
 
       {/* Desktop Sticky B2B Rate Card Table (md: and up) */}
       <div className="hidden max-h-[calc(100dvh-235px)] overflow-auto rounded-xl border border-[#f1e4df] md:block">
-        <table className="w-full min-w-[1060px] table-auto text-left text-xs">
+        <table className="w-full min-w-[980px] table-auto text-left text-xs">
           <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[10px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
             <tr>
               <th className="sticky top-0 z-20 bg-[#faf6f4] px-3 py-2.5 font-semibold">PRODUCT</th>
@@ -1816,7 +1809,6 @@ export default function WholesaleCatalog({
             {shownRows.map((row) => {
               const costDraftKey = `${row.id}:cost`;
               const b2bDraftKey = `${row.id}:b2b`;
-              const moqBoxesDraftKey = `${row.id}:moqBoxes`;
               const uboxDraftKey = `${row.id}:ubox`;
               const limDraftKey = `${row.id}:lim`;
 
@@ -1832,19 +1824,10 @@ export default function WholesaleCatalog({
                   : row.b2bPrice != null
                     ? (row.b2bPrice / 100).toFixed(2)
                     : "";
-              const moqBoxesValue =
-                moqBoxesDraftKey in drafts ? drafts[moqBoxesDraftKey] : String(row.moqBoxes);
               const uboxValue =
                 uboxDraftKey in drafts ? drafts[uboxDraftKey] : String(row.unitsPerBox);
               const limValue =
                 limDraftKey in drafts ? drafts[limDraftKey] : String(row.effectiveLimitedQty);
-
-              const autoTag =
-                row.autoAvailability === "available"
-                  ? "Available"
-                  : row.autoAvailability === "limited"
-                    ? `Limited (${row.activeWarehouseUnits} pcs)`
-                    : "On Request";
 
               return (
                 <tr
@@ -1879,16 +1862,13 @@ export default function WholesaleCatalog({
                     </div>
                   </td>
 
-                  {/* 2. Barcode / Size / Live WMS Stock */}
+                  {/* 2. Clean Barcode & Size (No redundant WMS Stock text) */}
                   <td className="whitespace-nowrap px-2.5 py-2">
                     <span className="block font-mono text-xs font-medium text-[#2e1520]">
                       {row.barcode}
                     </span>
                     <span className="mt-0.5 block text-[11px] text-[#6b5a56]">
                       {row.size || `SKU-${row.id}`}
-                    </span>
-                    <span className="mt-0.5 block tabular-nums text-[10px] font-medium text-[#9a5d52]">
-                      WMS Stock: {row.activeWarehouseUnits.toLocaleString("en-US")} pcs
                     </span>
                   </td>
 
@@ -1925,9 +1905,6 @@ export default function WholesaleCatalog({
                       />
                       {renderMarginBadge(row.marginPct)}
                     </div>
-                    <span className="mt-1 block text-[10px] text-[#8a7975]">
-                      {row.warehouseLinked ? "Synced w/ Warehouse" : "Internal Cost"}
-                    </span>
                   </td>
 
                   {/* 4. Editable B2B Price (AED) + Auto-Calculated Box Total */}
@@ -1968,55 +1945,29 @@ export default function WholesaleCatalog({
                     </span>
                   </td>
 
-                  {/* 5. Warehouse-Synced Availability Dropdown + Custom Limited Qty */}
+                  {/* 5. Clean Single Badge-Styled Availability Dropdown (+ Custom Qty ONLY when Limited Qty is manually chosen) */}
                   <td className="whitespace-nowrap px-2.5 py-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        {renderAvailabilityBadge(row)}
-                        {row.availabilityMode !== "auto" && (
-                          <span className="text-[9px] font-medium text-[#9a5d52]">Manual</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <select
-                          value={row.availabilityMode}
-                          aria-label={`Availability override for ${row.name}`}
-                          onChange={(e) => {
-                            const mode = e.target.value as WholesaleAvailabilityMode;
-                            const defaultLim =
-                              mode === "limited" && row.effectiveLimitedQty <= 0
-                                ? Math.max(1, row.activeWarehouseUnits || row.unitsPerBox)
-                                : row.effectiveLimitedQty;
-                            patchLocalSync(row.id, row, {
-                              availabilityMode: mode,
-                              limitedQty: mode === "limited" ? defaultLim : row.effectiveLimitedQty,
-                            });
-                            schedulePatchSave(
-                              `${row.id}:avail`,
-                              {
-                                productId: row.id,
-                                availabilityMode: mode,
-                                ...(mode === "limited" ? { limitedQty: defaultLim } : {}),
-                              },
-                              true,
-                            );
-                          }}
-                          className={`${cellInput} w-36 py-1 text-[11px]`}
-                        >
-                          <option value="auto">Auto ({autoTag})</option>
-                          <option value="available">Available</option>
-                          <option value="limited">Limited Qty (Custom)</option>
-                          <option value="on_request">On Request</option>
-                        </select>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={row.resolvedAvailability}
+                        aria-label={`Availability for ${row.name}`}
+                        onChange={(e) => handleAvailabilityChange(row, e.target.value as ResolvedAvailability)}
+                        className={`rounded-full border px-3 py-1.5 text-xs outline-none transition ${availabilitySelectStyle(row.resolvedAvailability)}`}
+                      >
+                        <option value="available">Available</option>
+                        <option value="on_request">On Request</option>
+                        <option value="limited">Limited Qty</option>
+                      </select>
 
-                        {row.resolvedAvailability === "limited" && (
+                      {row.availabilityMode === "limited" && (
+                        <div className="flex items-center gap-1">
                           <input
                             type="number"
                             min="1"
                             step="1"
                             onWheel={(e) => e.currentTarget.blur()}
                             value={limValue}
-                            title="Custom remaining units shown for Limited Qty"
+                            title="Custom remaining units for Limited Qty"
                             aria-label={`Limited quantity remaining for ${row.name}`}
                             onChange={(e) => {
                               const raw = e.target.value;
@@ -2032,35 +1983,16 @@ export default function WholesaleCatalog({
                             onBlur={() => clearDraft(limDraftKey)}
                             className={`${cellInput} w-14 py-1 text-center font-semibold tabular-nums`}
                           />
-                        )}
-                      </div>
+                          <span className="text-[10px] text-[#6b5a56]">pcs</span>
+                        </div>
+                      )}
                     </div>
                   </td>
 
-                  {/* 6. Smart MOQ (1 Box = X pcs) with Inline Pack/Box Settings */}
+                  {/* 6. Concise MOQ (Pack Size): 1 Box = [ 60 ] pcs */}
                   <td className="whitespace-nowrap px-2.5 py-2">
-                    <span className="inline-block rounded-md bg-[#fdf0eb] px-2 py-0.5 text-[11px] font-bold text-[#2e1520]">
-                      {row.moqLabel}
-                    </span>
-                    <div className="mt-1 flex items-center gap-1 text-[10px] text-[#6b5a56]">
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        onWheel={(e) => e.currentTarget.blur()}
-                        value={moqBoxesValue}
-                        aria-label={`MOQ boxes for ${row.name}`}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setDrafts((prev) => ({ ...prev, [moqBoxesDraftKey]: raw }));
-                          const boxes = Math.max(1, Math.round(Number(raw) || 1));
-                          patchLocalSync(row.id, row, { moqBoxes: boxes });
-                          schedulePatchSave(moqBoxesDraftKey, { productId: row.id, moqBoxes: boxes });
-                        }}
-                        onBlur={() => clearDraft(moqBoxesDraftKey)}
-                        className={`${cellInput} w-11 px-1.5 py-0.5 text-center tabular-nums text-[11px]`}
-                      />
-                      <span>Box ×</span>
+                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#ead7cf] bg-[#fdfaf8] px-2.5 py-1 text-xs font-semibold text-[#2e1520]">
+                      <span>1 Box =</span>
                       <input
                         type="number"
                         min="1"
@@ -2076,13 +2008,19 @@ export default function WholesaleCatalog({
                           schedulePatchSave(uboxDraftKey, { productId: row.id, unitsPerBox: ubox });
                         }}
                         onBlur={() => clearDraft(uboxDraftKey)}
-                        className={`${cellInput} w-13 px-1.5 py-0.5 text-center tabular-nums text-[11px]`}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-12 rounded border border-[#dfc1b5] bg-white px-1.5 py-0.5 text-center font-bold tabular-nums text-[#2e1520] outline-none transition focus:border-[#9a5d52]"
                       />
                       <span>pcs</span>
                     </div>
                   </td>
 
-                  {/* 7. Warehouse-Synced Expiry Date + Remaining Shelf Life Badge */}
+                  {/* 7. Clean Expiry Date Only (No Shelf Life Countdown) */}
                   <td className="whitespace-nowrap px-2.5 py-2">
                     <input
                       type="date"
@@ -2093,9 +2031,8 @@ export default function WholesaleCatalog({
                         patchLocalSync(row.id, row, { expiry: nextExp });
                         schedulePatchSave(`${row.id}:exp`, { productId: row.id, expiry: nextExp }, true);
                       }}
-                      className={`${cellInput} w-31 py-1 text-[11px]`}
+                      className={`${cellInput} w-32 py-1 text-xs`}
                     />
-                    <div className="mt-1">{renderExpiryBadge(row)}</div>
                   </td>
                 </tr>
               );

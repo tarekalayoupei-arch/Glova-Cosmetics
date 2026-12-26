@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { desc, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { enquiries, orders, subscribers } from "@/db/schema";
+import { enquiries, orders, settings, subscribers } from "@/db/schema";
 import { getAllProducts } from "@/lib/products";
 import { getSettings } from "@/lib/settings";
 import { getAdminActor, isAdminConfigured } from "@/lib/admin-auth";
@@ -20,6 +20,7 @@ import type { LeadView } from "./Crm";
 import OrdersModule from "./OrdersModule";
 import type { OrderView } from "./OrdersModule";
 import Overview from "./Overview";
+import type { OverviewProductMeta } from "./Overview";
 import ProductsManager from "./ProductsManager";
 import type { ProductRow } from "./ProductsManager";
 import Promotions from "./Promotions";
@@ -74,7 +75,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const allowed = candidate === "warehouse" ? actor.role !== "b2b" : candidate === "wholesale" ? actor.role !== "warehouse" : candidate === "team" ? actor.role === "super" : canAccess(actor.role, candidate);
   const tab = allowed ? candidate : actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview";
   const editId = params.edit ? Number(params.edit) : undefined;
-  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit, warehouseBatches] = await Promise.all([
+  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit, warehouseBatches, catalogMetaRows] = await Promise.all([
     getSettings(),
     getAllProducts(),
     db.select().from(orders).orderBy(desc(orders.createdAt)),
@@ -88,7 +89,24 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
     actor.role === "super" ? listStaff() : Promise.resolve([]),
     actor.role === "super" ? getAuditLog() : Promise.resolve([]),
     getWarehouseBatches(),
+    db.select().from(settings).where(eq(settings.id, 41)).catch(() => []),
   ]);
+
+  let productMeta: Record<number, OverviewProductMeta> = {};
+  try {
+    const rawMeta = catalogMetaRows[0]
+      ? (JSON.parse(catalogMetaRows[0].data) as { products?: Record<string, OverviewProductMeta> }).products
+      : undefined;
+    if (rawMeta && typeof rawMeta === "object") {
+      productMeta = Object.fromEntries(
+        Object.entries(rawMeta)
+          .map(([k, v]) => [Number(k), v] as const)
+          .filter(([k]) => Number.isFinite(k) && k > 0),
+      );
+    }
+  } catch {
+    productMeta = {};
+  }
 
   const stats = dashboard(orderRows, orderMeta, productList, enquiryRows, leadMeta, actor.role === "super" ? economics : {});
   const customers = buildCustomers(orderRows, enquiryRows, orderMeta);
@@ -116,7 +134,19 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   return (
     <AdminShell lowStockAlert={s.adminLowStockBanner !== "false"} actor={actor} brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length }} index={index}>
       {params.saved && <div className="mb-4 rounded-xl border border-[#bfe0c8] bg-[#e9f6ee] px-4 py-3 text-sm text-[#1d5634]">Saved successfully ✓</div>}
-      {tab === "overview" && <Overview stats={stats} currency={s.currency} canViewProfit={actor.role === "super" && s.adminProfitDisplay !== "false"} />}
+      {tab === "overview" && (
+        <Overview
+          stats={stats}
+          currency={s.currency}
+          canViewProfit={actor.role === "super" && s.adminProfitDisplay !== "false"}
+          orders={orderViews}
+          products={rows}
+          batches={warehouseBatches}
+          leads={leadViews}
+          costs={costs}
+          productMeta={productMeta}
+        />
+      )}
       {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} canViewProfit={actor.role === "super" && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
       {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} wholesaleItems={wholesaleItems} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}

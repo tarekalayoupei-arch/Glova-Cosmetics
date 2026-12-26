@@ -10,7 +10,7 @@ import { closeAdminSession, getAdminActor, openAdminSession, openStaffSession } 
 import type { AdminRole } from "@/lib/team";
 import { removeStaffAccount, saveStaffAccount, setStaffActive } from "@/lib/team";
 import { DEFAULT_MAINTENANCE_MESSAGE, defaultSettings, getSettings, saveSettings, type SiteSettings, type TextSettingKey } from "@/lib/settings";
-import { sendTestAlert, notifyCustomerOrderStatus } from "@/lib/notify";
+import { sendTestAlert, notifyCustomerOrderConfirmation, notifyCustomerOrderStatus, cleanDeliveryOtp, customerWaybill } from "@/lib/notify";
 import type { CustomerNotifyResult, CustomerOrderStatus } from "@/lib/notify";
 import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/products";
 import { STATUS_IDS, STAGE_IDS, ensureOrdersWaybillAndOtp, formatGlovaWaybill, generateCustomerOtp, getCourierPortalPinInfo, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, normalizeWaybillCode, orderPayment, orderStatus, saveCourierPortalPin, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, verifyCourierAccessPin, type DeliveryAttempt, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, warehouseUnits, getDrivers, saveDrivers, findDriverByPin, findDriverInRoster,
@@ -26,7 +26,7 @@ async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
   return actor;
 }
 
-async function deliverCustomerNotification(id: number, status: CustomerOrderStatus, courier: string, awb: string, force = false): Promise<CustomerNotifyResult> {
+async function deliverCustomerNotification(id: number, status: CustomerOrderStatus, courier: string, awb: string, force = false, waybillHint = "", otpHint = ""): Promise<CustomerNotifyResult> {
   const meta = await getOrderMeta();
   const current = meta[id];
   if (!force && current?.customerNotifiedStatus === status && current.customerNotifiedAt && !current.customerNotifyError) {
@@ -35,6 +35,12 @@ async function deliverCustomerNotification(id: number, status: CustomerOrderStat
   if ((await getSettings()).adminCustomerEmails === "false") return { ok: false, error: "Automatic customer status emails are disabled in Master Control Panel.", status };
   const [record] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
   if (!record) return { ok: false, error: "Order not found.", status };
+  // The sequential Glova waybill and the secret 4-digit Customer Delivery OTP are generated and
+  // persisted BEFORE the e-mail is built, so a customer never receives a status update without a PIN.
+  const ensured = await ensureOrdersWaybillAndOtp([{ id: record.id, createdAt: record.createdAt, address: record.address }]);
+  const shipment = ensured[id] ?? current;
+  const waybill = shipment?.waybill || waybillHint || awb || formatGlovaWaybill(record.id, record.createdAt);
+  const deliveryOtp = cleanDeliveryOtp(shipment?.deliveryOtp) || cleanDeliveryOtp(otpHint);
   const order = {
     ...record,
     createdAt: record.createdAt.toISOString(),
@@ -42,10 +48,14 @@ async function deliverCustomerNotification(id: number, status: CustomerOrderStat
     payment: current?.payment ?? "cod",
     promo: current?.promo ?? "",
     items: orderLines(record),
+    waybill: customerWaybill({ id: record.id, createdAt: record.createdAt, waybill, awb }, awb),
+    deliveryOtp,
   };
   const result = await notifyCustomerOrderStatus(order, status, courier, awb);
   meta[id] = {
     ...current,
+    waybill,
+    deliveryOtp: deliveryOtp || current?.deliveryOtp,
     customerNotifiedStatus: status,
     customerNotifiedAt: result.sentAt || current?.customerNotifiedAt,
     customerNotifyError: result.error || "",
@@ -305,14 +315,14 @@ export async function setOrderStatus(fd: FormData) {
   if (!targets.length && Number(fd.get("id"))) targets.push(Number(fd.get("id")));
   if (STATUS_IDS.includes(status)) {
     const meta = await getOrderMeta();
-    const transitions: { id: number; previous?: OrderStatus; courier: string; awb: string }[] = [];
+    const transitions: { id: number; previous?: OrderStatus; courier: string; awb: string; waybill: string; otp: string }[] = [];
     for (const id of targets) {
       const current = meta[id];
       const waybill = current?.waybill || formatGlovaWaybill(id);
       const otp = current?.deliveryOtp || generateCustomerOtp();
       const paymentMethod = current?.payment ?? "cod";
       const awb = current?.awb || waybill;
-      transitions.push({ id, previous: current?.status, courier: current?.courier || "Glova Express", awb });
+      transitions.push({ id, previous: current?.status, courier: current?.courier || "Glova Express", awb, waybill, otp });
       meta[id] = {
         ...current,
         status: status as OrderStatus,
@@ -333,7 +343,10 @@ export async function setOrderStatus(fd: FormData) {
     if (status === "packing" || status === "out") {
       for (const transition of transitions) {
         const readyToShip = status === "packing" || (!!transition.courier && !!transition.awb);
-        if (readyToShip && transition.previous !== status) await deliverCustomerNotification(transition.id, status, transition.courier, transition.awb);
+        if (readyToShip && transition.previous !== status) {
+          const result = await deliverCustomerNotification(transition.id, status, transition.courier, transition.awb, false, transition.waybill, transition.otp);
+          if (!result.ok && result.error) console.error(`Customer ${status} e-mail for #${transition.id}: ${result.error}`);
+        }
       }
     }
   }
@@ -546,7 +559,7 @@ export async function setShipment(fd: FormData) {
   await saveOrderMeta(meta);
   await recordAudit(actor.name, "Shipment", `Order #${id} (${waybill}): ${courier} ${awb}`);
   if (complete && (previous?.status !== "out" || previous?.courier !== courier || previous?.awb !== awb || !previous?.customerNotifiedAt || previous?.customerNotifyError)) {
-    await deliverCustomerNotification(id, "out", courier, awb, previous?.courier !== courier || previous?.awb !== awb);
+    await deliverCustomerNotification(id, "out", courier, awb, previous?.courier !== courier || previous?.awb !== awb, waybill, deliveryOtp);
   }
   revalidatePath("/admin", "page");
   revalidatePath("/deliver", "page");

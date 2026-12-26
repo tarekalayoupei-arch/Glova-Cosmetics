@@ -16,6 +16,8 @@ const PROMOS_ROW = 3;
 const ORDER_META_ROW = 4;
 const LEAD_META_ROW = 5;
 const COURIER_CONFIG_ROW = 43;
+/** Driver roster lives in its own settings row, exactly like the other ERP JSON stores. */
+const DRIVERS_ROW = 44;
 
 export type Promo = { code: string; type: "percent" | "fixed"; value: number; minOrder: number; active: boolean; uses: number };
 export type OrderStatus = "new" | "confirmed" | "packing" | "out" | "delivered" | "cancelled";
@@ -44,6 +46,9 @@ export type OrderMeta = {
   customerNotifiedStatus?: string;
   customerNotifiedAt?: string;
   customerNotifyError?: string;
+  /** Individual in-house driver who physically handed over the package (from /deliver personal PIN login). */
+  deliveredByDriverId?: string;
+  deliveredByDriverName?: string;
 };
 export type LeadMeta = { stage: LeadStage; notes: Note[] };
 export type OrderLine = { id: number; qty: number; name: string; brand: string; size: string; price: number };
@@ -243,6 +248,102 @@ export async function verifyCourierAccessPin(candidate: string): Promise<boolean
   if (supplied.length < 4 || supplied.length > 64) return false;
   const { pin } = await getCourierPortalPinInfo();
   return safeEqualStrings(supplied, pin);
+}
+
+/* ------------------------------------------------------ In-House Driver Roster (managed 100% inside /admin) */
+
+export type DriverStatus = "active" | "suspended";
+export type Driver = {
+  id: string;
+  name: string;
+  phone: string;
+  vehicle: string;
+  /** Personal 4-digit PIN used to unlock /deliver for this driver only. */
+  pin: string;
+  status: DriverStatus;
+  createdAt: string;
+};
+
+export const DRIVER_PIN_LENGTH = 4;
+const MASTER_DRIVER_ID = "dispatch-master";
+
+/** Strict 4-digit driver PIN: digits only. */
+export function normalizeDriverPin(raw: string): string {
+  return (raw || "").replace(/\D/g, "").slice(0, DRIVER_PIN_LENGTH);
+}
+
+export function isValidDriverPin(raw: string): boolean {
+  return new RegExp(`^\\d{${DRIVER_PIN_LENGTH}}$`).test(normalizeDriverPin(raw));
+}
+
+/** 1-tap "Generate PIN" helper — random 4-digit PIN (1000–9999). */
+export function generateDriverPin(): string {
+  return String(randomInt(1000, 10000));
+}
+
+/** Session identity used when a driver unlocks /deliver with the shared master Courier PIN. */
+export function masterDriverIdentity(): { id: string; name: string } {
+  return { id: MASTER_DRIVER_ID, name: "Glova Dispatch (Master PIN)" };
+}
+
+function sanitizeDriver(raw: unknown): Driver | null {
+  if (!raw || typeof raw !== "object") return null;
+  const draft = raw as Partial<Driver>;
+  const name = (draft.name || "").trim().slice(0, 80);
+  if (!name) return null;
+  return {
+    id: (draft.id || "").trim().slice(0, 48) || `drv-${randomInt(100000, 1000000).toString(36)}`,
+    name,
+    phone: (draft.phone || "").trim().slice(0, 32),
+    vehicle: (draft.vehicle || "").trim().slice(0, 90),
+    pin: normalizeDriverPin(draft.pin || ""),
+    status: draft.status === "suspended" ? "suspended" : "active",
+    createdAt: (draft.createdAt || "").trim() || new Date().toISOString(),
+  };
+}
+
+/** Unlimited drivers, persisted as JSON in the existing settings store (no migration required). */
+export async function getDrivers(): Promise<Driver[]> {
+  try {
+    const row = await readRow<{ drivers?: unknown[] }>(DRIVERS_ROW, {});
+    if (!Array.isArray(row.drivers)) return [];
+    return row.drivers.map(sanitizeDriver).filter((driver): driver is Driver => driver !== null);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveDrivers(list: Driver[]): Promise<void> {
+  const cleaned = list.map(sanitizeDriver).filter((driver): driver is Driver => driver !== null);
+  await writeRow(DRIVERS_ROW, { drivers: cleaned, updatedAt: new Date().toISOString() });
+}
+
+export function findDriverInRoster(roster: Driver[], driverId?: string): Driver | null {
+  const id = (driverId || "").trim();
+  if (!id) return null;
+  return roster.find((driver) => driver.id === id) ?? null;
+}
+
+/** Resolves the display name of the driver who delivered an order. */
+export function driverNameOf(roster: Driver[], driverId?: string, fallbackName?: string): string {
+  const saved = findDriverInRoster(roster, driverId);
+  if (saved) return saved.name;
+  return (fallbackName || "").trim();
+}
+
+/** Matches a personal 4-digit PIN against the roster — suspended drivers are returned too for a clear error. */
+export async function findDriverByPin(pin: string): Promise<Driver | null> {
+  const cleaned = normalizeDriverPin(pin);
+  if (!isValidDriverPin(cleaned)) return null;
+  const roster = await getDrivers();
+  return roster.find((driver) => driver.pin === cleaned) ?? null;
+}
+
+export async function isDriverPinTaken(pin: string, ignoreDriverId?: string): Promise<boolean> {
+  const cleaned = normalizeDriverPin(pin);
+  if (!isValidDriverPin(cleaned)) return false;
+  const roster = await getDrivers();
+  return roster.some((driver) => driver.pin === cleaned && driver.id !== (ignoreDriverId || "").trim());
 }
 
 /** Counts one use of a promo code. */

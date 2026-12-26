@@ -1766,6 +1766,14 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     }
   }
 
+  function handleSkipAndScanNext() {
+    if (scanSheetSaving) return;
+    setDuplicateConfirm(null);
+    setScanSheet(null);
+    resetQuickAddFields();
+    triggerFollowUpScan();
+  }
+
   function handleConfirmUpdateExisting() {
     if (!duplicateConfirm || duplicateBusy) return;
     const { existingBatch, incoming, source, scanNext } = duplicateConfirm;
@@ -3680,13 +3688,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   </label>
                 </div>
 
-                {/* Primary Save & Scan Next CTA */}
-                <div className="flex flex-col gap-2 border-t border-[#f1e4df] pt-3 sm:flex-row-reverse">
+                {/* Primary Save & Scan Next + Spot-Check Skip CTA */}
+                <div className="flex flex-col gap-2 border-t border-[#f1e4df] pt-3 sm:flex-row-reverse sm:flex-wrap">
                   <button
                     type="button"
                     disabled={scanSheetSaving}
                     onClick={() => handleSaveScanSheet(true)}
-                    className="flex-1 rounded-full bg-[#2e1520] px-5 py-3 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-50"
+                    className="flex-1 whitespace-nowrap rounded-full bg-[#2e1520] px-5 py-3 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-50"
                   >
                     Save &amp; Scan Next 📷
                   </button>
@@ -3694,9 +3702,17 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     type="button"
                     disabled={scanSheetSaving}
                     onClick={() => handleSaveScanSheet(false)}
-                    className="rounded-full border border-[#9a5d52] bg-white px-4 py-2.5 text-xs font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
+                    className="whitespace-nowrap rounded-full border border-[#9a5d52] bg-white px-4 py-2.5 text-xs font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
                   >
                     Save &amp; Done
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scanSheetSaving}
+                    onClick={handleSkipAndScanNext}
+                    className="whitespace-nowrap rounded-full border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Scan Next (No Save) 📷
                   </button>
                 </div>
               </div>
@@ -3855,13 +3871,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   </label>
                 </div>
 
-                {/* Primary Add to Warehouse & Scan Next CTA */}
-                <div className="flex flex-col gap-2 border-t border-[#f1e4df] pt-3 sm:flex-row-reverse">
+                {/* Primary Add to Warehouse & Scan Next + Spot-Check Skip CTA */}
+                <div className="flex flex-col gap-2 border-t border-[#f1e4df] pt-3 sm:flex-row-reverse sm:flex-wrap">
                   <button
                     type="button"
                     disabled={scanSheetSaving}
                     onClick={() => handleSaveScanSheet(true)}
-                    className="flex-1 rounded-full bg-[#2e1520] px-5 py-3 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-50"
+                    className="flex-1 whitespace-nowrap rounded-full bg-[#2e1520] px-5 py-3 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-50"
                   >
                     Add to Warehouse &amp; Scan Next 📷
                   </button>
@@ -3869,9 +3885,17 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     type="button"
                     disabled={scanSheetSaving}
                     onClick={() => handleSaveScanSheet(false)}
-                    className="rounded-full border border-[#9a5d52] bg-white px-4 py-2.5 text-xs font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
+                    className="whitespace-nowrap rounded-full border border-[#9a5d52] bg-white px-4 py-2.5 text-xs font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
                   >
                     Add &amp; Done
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scanSheetSaving}
+                    onClick={handleSkipAndScanNext}
+                    className="whitespace-nowrap rounded-full border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Scan Next (No Save) 📷
                   </button>
                 </div>
               </div>

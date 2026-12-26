@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { warehouseUnits } from "@/lib/warehouse-utils";
 import {
   fetchImageAsDataUrl,
   getWholesaleRateCardState,
   saveWholesaleRateCardPatch,
+  syncWholesaleFromWarehouse,
 } from "./actions";
 import type {
   WholesaleAvailabilityMode,
@@ -1311,9 +1313,13 @@ export default function WholesaleCatalog({
   currency: string;
   initialBatches?: WarehouseBatch[];
 }) {
+  const router = useRouter();
+  const [syncedItems, setSyncedItems] = useState<WholesaleItem[] | null>(null);
   const [syncMap, setSyncMap] = useState<Record<number, WholesaleSyncedItemState>>(() =>
     deriveInitialFromBatches(items, initialBatches),
   );
+  const [syncingWarehouse, setSyncingWarehouse] = useState(false);
+  const [syncToast, setSyncToast] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [savingIds, setSavingIds] = useState<Record<number, boolean>>({});
   const [query, setQuery] = useState("");
@@ -1322,15 +1328,43 @@ export default function WholesaleCatalog({
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
   const timersRef = useRef<Record<string, number>>({});
+  const syncToastTimerRef = useRef<number | undefined>(undefined);
 
-  const refreshSyncState = useCallback(async () => {
-    try {
-      const state = await getWholesaleRateCardState();
-      setSyncMap(state);
-    } catch {
-      /* Preserve existing client state if offline */
+  const effectiveItems = useMemo(() => {
+    if (!syncedItems) return items;
+    const byId = new Map<number, WholesaleItem>(syncedItems.map((it) => [it.id, it]));
+    for (const it of items) {
+      if (!byId.has(it.id)) byId.set(it.id, it);
     }
-  }, []);
+    return Array.from(byId.values());
+  }, [items, syncedItems]);
+
+  const handleSyncWarehouse = useCallback(async () => {
+    if (syncingWarehouse) return;
+    setSyncingWarehouse(true);
+    setSyncToast("");
+    window.clearTimeout(syncToastTimerRef.current);
+    try {
+      const result = await syncWholesaleFromWarehouse();
+      setSyncedItems(result.items);
+      setSyncMap(result.state);
+      setDrafts({});
+      setSyncToast("✓ Synced with Warehouse");
+      syncToastTimerRef.current = window.setTimeout(() => setSyncToast(""), 3000);
+      router.refresh();
+    } catch {
+      const fallbackState = await getWholesaleRateCardState().catch(() => null);
+      if (fallbackState) {
+        setSyncMap(fallbackState);
+        setDrafts({});
+        setSyncToast("✓ Synced with Warehouse");
+        syncToastTimerRef.current = window.setTimeout(() => setSyncToast(""), 3000);
+      }
+      router.refresh();
+    } finally {
+      setSyncingWarehouse(false);
+    }
+  }, [router, syncingWarehouse]);
 
   useEffect(() => {
     let active = true;
@@ -1349,6 +1383,7 @@ export default function WholesaleCatalog({
       window.clearTimeout(timer);
     }
     timersRef.current = {};
+    window.clearTimeout(syncToastTimerRef.current);
   }, []);
 
   function patchLocalSync(productId: number, baseRow: EnrichedWholesaleRow, patch: Partial<WholesaleSyncedItemState>) {
@@ -1416,8 +1451,8 @@ export default function WholesaleCatalog({
   }
 
   const enrichedRows = useMemo(
-    () => buildEnrichedRows(items, syncMap, initialBatches),
-    [items, syncMap, initialBatches],
+    () => buildEnrichedRows(effectiveItems, syncMap, initialBatches),
+    [effectiveItems, syncMap, initialBatches],
   );
   const brands = useMemo(
     () => [...new Set(enrichedRows.map((r) => r.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
@@ -1436,9 +1471,11 @@ export default function WholesaleCatalog({
 
   const stats = useMemo(() => {
     const available = enrichedRows.filter((r) => r.resolvedAvailability === "available").length;
-    const limited = enrichedRows.filter((r) => r.resolvedAvailability === "limited").length;
+    const manualLimited = enrichedRows.filter(
+      (r) => r.availabilityMode === "limited" && r.resolvedAvailability === "limited",
+    ).length;
     const onRequest = enrichedRows.filter((r) => r.resolvedAvailability === "on_request").length;
-    return { available, limited, onRequest };
+    return { available, manualLimited, onRequest };
   }, [enrichedRows]);
 
   const cellInput =
@@ -1513,13 +1550,28 @@ export default function WholesaleCatalog({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {syncToast && (
+            <span
+              role="status"
+              className="inline-flex items-center rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-3 py-1.5 text-xs font-semibold text-[#1d5634] shadow-2xs"
+            >
+              {syncToast}
+            </span>
+          )}
           <button
             type="button"
-            onClick={() => void refreshSyncState()}
-            title="Re-sync latest cost, stock, pack sizes, images, and expiry dates from Warehouse Inventory"
-            className="rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-3.5 py-2 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb]"
+            disabled={syncingWarehouse}
+            onClick={() => void handleSyncWarehouse()}
+            title="Re-sync latest cost, stock, pack sizes, images, expiry dates, and new items from Warehouse Inventory"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-3.5 py-2 text-xs font-medium text-[#4a2535] transition hover:border-[#9a5d52] hover:bg-[#fdf0eb] disabled:cursor-wait disabled:opacity-70"
           >
-            ↻ Sync Warehouse
+            <span
+              aria-hidden="true"
+              className={`inline-block leading-none ${syncingWarehouse ? "animate-spin text-[#9a5d52]" : ""}`}
+            >
+              ↻
+            </span>
+            <span>{syncingWarehouse ? "Syncing..." : "Sync Warehouse"}</span>
           </button>
           <button
             type="button"
@@ -1538,14 +1590,14 @@ export default function WholesaleCatalog({
           <span className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-0.5 font-semibold text-[#1d5634]">
             Available: {stats.available}
           </span>
-          {stats.limited > 0 && (
-            <span className="rounded-full border border-[#e8c987] bg-[#fbf3dd] px-2.5 py-0.5 font-semibold text-[#5b4310]">
-              Limited: {stats.limited}
-            </span>
-          )}
           <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800">
             On Request: {stats.onRequest}
           </span>
+          {stats.manualLimited > 0 && (
+            <span className="rounded-full border border-[#e8c987] bg-[#fbf3dd] px-2.5 py-0.5 font-semibold text-[#5b4310]">
+              Limited: {stats.manualLimited}
+            </span>
+          )}
         </div>
       </div>
 

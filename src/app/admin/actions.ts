@@ -1337,7 +1337,7 @@ export async function getWholesaleRateCardState(): Promise<Record<number, Wholes
       linkedBatches[0]?.unitsPerBox;
     const unitsPerBox = Math.max(
       1,
-      wMeta.unitsPerBox ?? batchUnitsPerBox ?? (econ.wholesaleMoq && econ.wholesaleMoq > 0 ? econ.wholesaleMoq : 1),
+      batchUnitsPerBox ?? wMeta.unitsPerBox ?? (econ.wholesaleMoq && econ.wholesaleMoq > 0 ? econ.wholesaleMoq : 1),
     );
     const moqBoxes = Math.max(1, wMeta.moqBoxes ?? 1);
 
@@ -1375,6 +1375,216 @@ export async function getWholesaleRateCardState(): Promise<Record<number, Wholes
   }
 
   return result;
+}
+
+export type SyncedWholesaleCatalogItem = {
+  id: number;
+  name: string;
+  brand: string;
+  size: string;
+  image: string;
+  price: number;
+  stock: number | null;
+  costPrice: number | null;
+  wholesalePrice: number | null;
+  wholesaleMoq: number | null;
+  locked: boolean;
+  barcode: string;
+};
+
+export async function syncWholesaleFromWarehouse(): Promise<{
+  state: Record<number, WholesaleSyncedItemState>;
+  items: SyncedWholesaleCatalogItem[];
+  addedCount: number;
+  syncedCount: number;
+}> {
+  const actor = await guard(["super", "b2b", "warehouse"]);
+  const [rawBatches, initialProducts, economics, catalogMeta, wholesaleMeta] = await Promise.all([
+    getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
+    getAllProducts(),
+    getProductEconomics(),
+    getProductCatalogMeta(),
+    getWholesaleRateMetaMap(),
+  ]);
+
+  const productIds = new Set(initialProducts.map((p) => p.id));
+
+  // 1. Pull in any newly added active (!hidden) warehouse batches not yet listed in Catalog Products
+  const unlinkedActive = rawBatches.filter((batch) => {
+    if (isStoredBatchHidden(batch)) return false;
+    if (batch.productId > 0 && productIds.has(batch.productId)) return false;
+    const matchedExisting = initialProducts.some(
+      (product) =>
+        isBatchLinkedToProduct(batch, product, catalogMeta[product.id]?.barcode) ||
+        compactTitleKey(batch.title || "") === compactTitleKey(product.name) ||
+        (Boolean(product.brand.trim()) &&
+          compactTitleKey(batch.title || "") === compactTitleKey(`${product.brand} ${product.name}`)),
+    );
+    return !matchedExisting;
+  });
+
+  const unlinkedGroups = new Map<string, StoredWarehouseBatch[]>();
+  for (const batch of unlinkedActive) {
+    const norm = normalizeBarcode(batch.barcode);
+    const groupKey = norm ? `code:${norm}` : `id:${batch.id}`;
+    if (!unlinkedGroups.has(groupKey)) {
+      const peers = norm
+        ? unlinkedActive.filter((candidate) => barcodesMatch(candidate.barcode, batch.barcode))
+        : [batch];
+      unlinkedGroups.set(groupKey, peers);
+    }
+  }
+
+  let addedCount = 0;
+  let batchesMutated = false;
+  let econMutated = false;
+  let catalogMetaMutated = false;
+  let wholesaleMetaMutated = false;
+
+  for (const [, batchGroup] of unlinkedGroups) {
+    const primary = batchGroup[0];
+    if (!primary) continue;
+    const cleanCode = cleanStoredBarcode(primary.barcode);
+    const { brand, title } = splitBrandAndTitle(primary.title);
+    const cleanImg = extractBatchImage(primary);
+    const totalActiveUnits = batchGroup
+      .filter((b) => !isStoredBatchHidden(b))
+      .reduce((sum, b) => sum + warehouseUnits(b), 0);
+    const costFils = primary.costPrice ?? null;
+    const ubox = Math.max(1, primary.unitsPerBox || 1);
+
+    const [inserted] = await db
+      .insert(products)
+      .values({
+        brand,
+        name: title.slice(0, 240),
+        size: "",
+        category: "General",
+        description: title,
+        price: costFils ?? 0,
+        image: cleanImg,
+        lifestyleImage: "",
+        rating: 4.8,
+        visible: true,
+        featured: false,
+        stock: totalActiveUnits,
+        badge: "",
+        sortOrder: 0,
+      })
+      .returning({ id: products.id });
+
+    if (inserted?.id) {
+      addedCount += 1;
+      productIds.add(inserted.id);
+      for (const b of rawBatches) {
+        if (batchGroup.some((member) => member.id === b.id) || (cleanCode && barcodesMatch(b.barcode, cleanCode))) {
+          b.productId = inserted.id;
+          batchesMutated = true;
+        }
+      }
+      economics[inserted.id] = {
+        ...economics[inserted.id],
+        costPrice: costFils,
+        wholesaleMoq: ubox,
+      };
+      econMutated = true;
+      catalogMeta[inserted.id] = {
+        ...catalogMeta[inserted.id],
+        locked: false,
+        barcode: cleanCode || String(inserted.id),
+      };
+      catalogMetaMutated = true;
+      wholesaleMeta[inserted.id] = {
+        ...wholesaleMeta[inserted.id],
+        unitsPerBox: ubox,
+        availabilityMode: "auto",
+        limitedQty: null,
+      };
+      wholesaleMetaMutated = true;
+    }
+  }
+
+  if (batchesMutated) await saveWarehouseBatches(rawBatches);
+  if (catalogMetaMutated) await saveProductCatalogMeta(catalogMeta);
+
+  // 2. Reconcile product stock & refresh Cost, Units/Box, Expiry Date, and Auto-Availability across all matching products
+  const { storeProducts } = await syncLinkedProductsStockFromWarehouse(rawBatches);
+  let syncedCount = 0;
+
+  for (const product of storeProducts) {
+    const cMeta = catalogMeta[product.id] || {};
+    const linkedBatches = findBatchesForWholesaleProduct(rawBatches, product, cMeta.barcode);
+    if (linkedBatches.length === 0) continue;
+    syncedCount += 1;
+
+    const activeBatches = linkedBatches.filter((b) => !isStoredBatchHidden(b));
+    const batchWithCost =
+      activeBatches.find((b) => b.costPrice != null) ??
+      linkedBatches.find((b) => b.costPrice != null);
+    if (batchWithCost?.costPrice != null && economics[product.id]?.costPrice !== batchWithCost.costPrice) {
+      economics[product.id] = { ...economics[product.id], costPrice: batchWithCost.costPrice };
+      econMutated = true;
+    }
+
+    const batchUbox =
+      activeBatches.find((b) => b.unitsPerBox > 1)?.unitsPerBox ??
+      activeBatches[0]?.unitsPerBox ??
+      linkedBatches[0]?.unitsPerBox;
+    const sortedExpiries = activeBatches
+      .map((b) => (b.expiry || "").trim())
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    const warehouseExpiry =
+      sortedExpiries[0] ||
+      linkedBatches.map((b) => (b.expiry || "").trim()).find(Boolean) ||
+      "";
+
+    const currentWMeta = wholesaleMeta[product.id] || {};
+    wholesaleMeta[product.id] = {
+      ...currentWMeta,
+      ...(batchUbox ? { unitsPerBox: Math.max(1, batchUbox) } : {}),
+      expiryOverride: warehouseExpiry,
+      availabilityMode: "auto",
+      limitedQty: null,
+    };
+    wholesaleMetaMutated = true;
+
+    const cleanImg = extractBatchImage(activeBatches[0] ?? linkedBatches[0]);
+    if (!cleanStoredImageUrl(product.image || "") && cleanImg) {
+      product.image = cleanImg;
+      await db.update(products).set({ image: cleanImg }).where(eq(products.id, product.id));
+    }
+  }
+
+  if (econMutated) await saveProductEconomics(economics);
+  if (wholesaleMetaMutated) await saveWholesaleRateMetaMap(wholesaleMeta);
+
+  await recordAudit(actor.name, "B2B Sync Warehouse", `${syncedCount} synced · ${addedCount} added from Warehouse`);
+  revalidatePath("/", "layout");
+  revalidatePath("/admin", "page");
+
+  const [freshState, freshProducts] = await Promise.all([getWholesaleRateCardState(), getAllProducts()]);
+  const freshItems: SyncedWholesaleCatalogItem[] = freshProducts.map((product) => ({
+    id: product.id,
+    name: product.name,
+    brand: product.brand,
+    size: product.size,
+    image: freshState[product.id]?.image || product.image,
+    price: product.price,
+    stock: freshState[product.id]?.activeWarehouseUnits ?? product.stock,
+    costPrice: freshState[product.id]?.costPrice ?? economics[product.id]?.costPrice ?? null,
+    wholesalePrice: freshState[product.id]?.b2bPrice ?? economics[product.id]?.wholesalePrice ?? null,
+    wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null,
+    locked: Boolean(catalogMeta[product.id]?.locked),
+    barcode: freshState[product.id]?.barcode || catalogMeta[product.id]?.barcode || `GLV-${product.id}`,
+  }));
+
+  return {
+    state: freshState,
+    items: freshItems,
+    addedCount,
+    syncedCount,
+  };
 }
 
 export async function fetchImageAsDataUrl(url: string): Promise<string | null> {

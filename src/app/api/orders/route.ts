@@ -4,9 +4,9 @@ import { db } from "@/db";
 import { orders, products } from "@/db/schema";
 import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getSettings } from "@/lib/settings";
-import { getPromos, recordOrder, usePromo } from "@/lib/operations";
+import { ensureOrdersWaybillAndOtp, getPromos, getOrderMeta, orderLines, phoneOf, recordOrder, usePromo } from "@/lib/operations";
 import { quoteOrder, shippingSettings } from "@/lib/pricing";
-import { notifyAdmin } from "@/lib/notify";
+import { notifyAdmin, notifyCustomerOrderConfirmation } from "@/lib/notify";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -54,12 +54,26 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Please contact Glova directly for an order of this size." }, { status: 400 });
     }
     const currency = (await getSettings()).currency;
-    const [order] = await db.insert(orders).values({ name, email, address: `${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total }).returning({ id: orders.id });
+    const [order] = await db.insert(orders).values({ name, email, address: `${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total }).returning();
     await recordOrder(order.id, "cod", quote.promo?.code ?? "");
     await usePromo(quote.promo);
+    // The sequential Glova waybill and the secret 4-digit Customer Delivery OTP are generated and
+    // persisted BEFORE any e-mail leaves the server, so every customer e-mail can carry both codes.
+    await ensureOrdersWaybillAndOtp([{ id: order.id, createdAt: order.createdAt, address: order.address }]);
+    const meta = await getOrderMeta();
+    const waybill = meta[order.id]?.waybill || "";
+    const deliveryOtp = meta[order.id]?.deliveryOtp || "";
+    const confirmationOrder = {
+      id: order.id, name: order.name, email: order.email, address: order.address,
+      total: order.total, createdAt: order.createdAt, payment: "cod", promo: quote.promo?.code ?? "",
+      items: orderLines(order), phone: phoneOf(order.address), waybill, deliveryOtp,
+    };
+    // The customer order confirmation / invoice e-mail — with the Delivery Verification PIN box.
+    const customerEmail = await notifyCustomerOrderConfirmation(confirmationOrder, waybill);
+    if (!customerEmail.ok && customerEmail.error) console.error(`Order confirmation e-mail for #${order.id}: ${customerEmail.error}`);
     // The team is e-mailed about each new order. Nothing is sent while e-mail is not configured.
-    await notifyAdmin("order", `New order #${order.id} — cash on delivery`, [`Customer: ${name}`, `E-mail: ${email}`, `Phone: ${phone}`, `Address: ${address}`, "", ...items.map((item) => `${item.qty} × ${item.brand} ${item.name}`), "", `Total: ${currency}${(quote.total / 100).toFixed(2)}`]);
-    return NextResponse.json({ id: order.id, total: quote.total }, { status: 201 });
+    await notifyAdmin("order", `New order #${order.id} — cash on delivery`, [`Customer: ${name}`, `E-mail: ${email}`, `Phone: ${phone}`, `Address: ${address}`, "", ...items.map((item) => `${item.qty} × ${item.brand} ${item.name}`), "", `Total: ${currency}${(quote.total / 100).toFixed(2)}`, "", `Glova Waybill: ${waybill || "(assigned)"}`, `Customer Delivery OTP: ${deliveryOtp || "(pending)"}`]);
+    return NextResponse.json({ id: order.id, total: quote.total, waybill, deliveryOtp }, { status: 201 });
   } catch {
     console.error("Unable to save order in the database");
     return NextResponse.json({ error: "Your order could not be saved. Please try again shortly." }, { status: 500 });

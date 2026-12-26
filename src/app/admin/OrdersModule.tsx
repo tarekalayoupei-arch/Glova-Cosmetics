@@ -49,6 +49,9 @@ export type OrderView = {
   deliveredAt?: string;
   deliveredByDriverId?: string;
   deliveredByDriverName?: string;
+  /** Warehouse → driver parcel pickup scan reconciliation. */
+  driverPickedUpAt?: string;
+  driverPickedUpBy?: string;
   deliveryMethod?: "otp" | "leave_at_door" | "";
   podPhoto?: string;
   podGps?: string;
@@ -438,6 +441,8 @@ export default function OrdersModule({
           deliveredAt: entry?.deliveredAt || order.deliveredAt || "",
           deliveredByDriverId: entry?.deliveredByDriverId || order.deliveredByDriverId || "",
           deliveredByDriverName: entry?.deliveredByDriverName || order.deliveredByDriverName || "",
+          driverPickedUpAt: entry?.driverPickedUpAt || order.driverPickedUpAt || "",
+          driverPickedUpBy: entry?.driverPickedUpBy || order.driverPickedUpBy || "",
           deliveryMethod: (entry?.deliveryMethod || order.deliveryMethod || "") as "" | "otp" | "leave_at_door",
           podPhoto: entry?.podPhoto || order.podPhoto || "",
           podGps: entry?.podGps || order.podGps || "",
@@ -447,6 +452,21 @@ export default function OrdersModule({
       }),
     [orders, ledger],
   );
+
+  // Warehouse dispatch count vs mandatory driver pickup scans: the live handover reconciliation.
+  const pickupStats = useMemo(() => {
+    let ready = 0;
+    let dispatched = 0;
+    let scanned = 0;
+    for (const order of enrichedOrders) {
+      if (order.status === "packing") ready += 1;
+      if (order.status !== "out") continue;
+      dispatched += 1;
+      if (order.driverPickedUpAt && !Number.isNaN(Date.parse(order.driverPickedUpAt))) scanned += 1;
+    }
+    return { ready, dispatched, scanned, matched: dispatched > 0 && scanned >= dispatched };
+  }, [enrichedOrders]);
+  const pickupPercent = pickupStats.dispatched ? Math.round((pickupStats.scanned / pickupStats.dispatched) * 100) : 0;
 
   // Strict COD Cash Liability Accounting Summary (Delivered COD orders where !codSettled)
   const unsettledCodOrders = useMemo(
@@ -930,6 +950,23 @@ export default function OrdersModule({
   }
 
   /** Delivered-by badge so Finance knows exactly which courier/driver closed the order. */
+  // ✓ Driver Verified Pickup — appears the moment the driver scans the G-... parcel at the warehouse.
+  function renderPickupBadge(order: OrderView) {
+    if (!order.driverPickedUpAt) return null;
+    const when = new Date(order.driverPickedUpAt);
+    const stamp = Number.isNaN(when.getTime())
+      ? ""
+      : when.toLocaleString("en-AE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    return (
+      <span
+        title={`Parcel scanned at warehouse pickup${stamp ? ` · ${stamp}` : ""}${order.driverPickedUpBy ? ` · ${order.driverPickedUpBy}` : ""}`}
+        className="inline-flex items-center gap-1 rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2 py-0.5 text-[9.5px] font-bold text-[#1d5634]"
+      >
+        ✓ Driver Verified Pickup{stamp ? ` · ${stamp}` : ""}
+      </span>
+    );
+  }
+
   function renderDriverBadge(order: OrderView) {
     const name = driverDisplayName(order);
     if (!name) return null;
@@ -1017,6 +1054,35 @@ export default function OrdersModule({
           </a>
           <ExportCsv filename="glova-orders.csv" rows={csv} label="Export CSV" />
         </div>
+      </div>
+
+      {/* Warehouse Dispatch Count & Mandatory Driver Pickup Scan Reconciliation Bar */}
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#dfc1b5]/80 bg-white p-3 shadow-xs">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e8c987] bg-[#fbf3dd] px-3.5 py-1.5 text-xs font-bold text-[#5b4310]">
+          📦 Ready for Dispatch (Packing): <span className="tabular-nums">{pickupStats.ready}</span> Parcels
+        </span>
+        <span className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3.5 py-1.5 text-xs font-bold text-sky-900">
+          🚚 Dispatched / Out for Delivery: <span className="tabular-nums">{pickupStats.dispatched}</span> Parcels
+          <span className="rounded-full bg-white/80 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-sky-900">
+            (Driver Scanned: {pickupStats.scanned} / {pickupStats.dispatched})
+          </span>
+        </span>
+        <span className="inline-flex min-w-32 flex-1 items-center">
+          <span className="h-1.5 w-full max-w-56 overflow-hidden rounded-full bg-stone-100" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pickupPercent}>
+            <span className="block h-full rounded-full bg-[#1d5634] transition-all" style={{ width: `${pickupPercent}%` }} />
+          </span>
+        </span>
+        {pickupStats.dispatched === 0 ? (
+          <span className="text-[11px] font-semibold text-[#6b5a56]">No parcels handed over yet.</span>
+        ) : pickupStats.matched ? (
+          <span className="rounded-full border border-[#a9d5b7] bg-[#e9f6ee] px-2.5 py-1 text-[11px] font-bold text-[#1d5634]">
+            ✓ All {pickupStats.dispatched} {pickupStats.dispatched === 1 ? "parcel" : "parcels"} matched &amp; scanned at pickup
+          </span>
+        ) : (
+          <span className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-900">
+            ⚠ {pickupStats.dispatched - pickupStats.scanned} awaiting driver pickup scan
+          </span>
+        )}
       </div>
 
       {/* Top COD Cash Liability Settlement Alert Bar + Courier PIN Control */}
@@ -1182,6 +1248,7 @@ export default function OrdersModule({
                       {badge.label}
                     </span>
                     {renderDriverBadge(order)}
+                    {renderPickupBadge(order)}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#6b5a56]">
                     <span>{date(order.createdAt)} · {order.payment === "card" ? "Card / Paid" : "COD"}</span>
@@ -1635,6 +1702,7 @@ export default function OrdersModule({
                         {autoStatus(order).label}
                       </span>
                       {renderDriverBadge(order)}
+                      {renderPickupBadge(order)}
                       {renderDeliveryProofBlock(order)}
                     </td>
                   )}

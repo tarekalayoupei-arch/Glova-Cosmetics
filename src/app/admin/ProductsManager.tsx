@@ -6,13 +6,15 @@ import { useRouter } from "next/navigation";
 import { useFormStatus } from "react-dom";
 import {
   bulkProducts,
+  deleteProduct,
+  getProductInventoryInsights,
   getProductVideoUrl,
   getProductsWarehouseSyncState,
   publishWarehouseBatchesToCatalog,
   quickEditProduct,
   toggleProductLock,
 } from "./actions";
-import type { ProductCatalogMeta, UnlinkedWarehouseBatchView } from "./actions";
+import type { ProductCatalogMeta, ProductInventoryInsight, UnlinkedWarehouseBatchView } from "./actions";
 import ExportCsv from "./ExportCsv";
 import { WholesalePrintButton } from "./WholesaleCatalog";
 
@@ -84,6 +86,10 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
   const [brand, setBrand] = useState("all");
   const [category, setCategory] = useState("all");
   const [stock, setStock] = useState("all");
+  // Amazon Seller Central style status tabs + quick sort for the Manage All Inventory grid.
+  const [statusTab, setStatusTab] = useState<"all" | "active" | "locked" | "low">("all");
+  const [sortBy, setSortBy] = useState<"available-desc" | "available-asc" | "price-desc" | "best">("available-desc");
+  const [insights, setInsights] = useState<Record<number, ProductInventoryInsight>>({});
   const [selected, setSelected] = useState<number[]>([]);
   const [videoUrls, setVideoUrls] = useState<Record<number, string>>({});
 
@@ -106,14 +112,24 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
   const noticeTimerRef = useRef<number | undefined>(undefined);
   const pullSearchRef = useRef<HTMLInputElement | null>(null);
 
+  const refreshInventoryInsights = useCallback(async () => {
+    try {
+      const res = await getProductInventoryInsights();
+      setInsights(res.products);
+    } catch {
+      /* Sales, reserved units and carton packs simply stay blank until the next refresh. */
+    }
+  }, []);
+
   const refreshWarehouseSync = useCallback(async () => {
+    void refreshInventoryInsights();
     const snapshot = await getProductsWarehouseSyncState();
     setCatalogMeta(snapshot.meta);
     setSyncedStocks(snapshot.syncedStocks);
     setUnlinkedBatches(snapshot.unlinkedBatches);
     dispatchStockBadge(snapshot.activeLowStockCount);
     return snapshot;
-  }, []);
+  }, [refreshInventoryInsights]);
 
   useEffect(() => {
     let active = true;
@@ -123,6 +139,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
       })
       .catch(() => { /* Video fields remain editable even if metadata cannot load. */ });
 
+    void refreshInventoryInsights();
     getProductsWarehouseSyncState()
       .then((snapshot) => {
         if (!active) return;
@@ -136,7 +153,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
       .catch(() => { /* Fallback to initial server list if sync fails. */ });
 
     return () => { active = false; };
-  }, [list]);
+  }, [list, refreshInventoryInsights]);
 
   useEffect(() => () => {
     window.clearTimeout(noticeTimerRef.current);
@@ -197,12 +214,50 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
     dispatchStockBadge(activeLowStockCount);
   }, [activeLowStockCount]);
 
+  // Row status exactly as the Status column renders it, so tabs and pills can never disagree.
+  const isActiveRow = (product: ProductRow & { locked?: boolean; visible?: boolean }) =>
+    !product.locked && product.visible !== false;
+  const activeCount = useMemo(() => enrichedList.filter(isActiveRow).length, [enrichedList]);
+  const lockedInactiveCount = enrichedList.length - activeCount;
+
+  const gridRows = useMemo(
+    () =>
+      enrichedList.map((product) => {
+        const insight = insights[product.id];
+        const cost = insight?.costPrice ?? product.costPrice ?? null;
+        const net = cost === null ? null : product.price - cost;
+        return {
+          ...product,
+          available: product.stock,
+          reserved: insight?.reserved ?? 0,
+          carton: insight?.carton ?? 0,
+          soldUnits30: insight?.soldUnits30 ?? 0,
+          soldRevenue30: insight?.soldRevenue30 ?? 0,
+          b2bPrice: insight?.wholesalePrice ?? product.wholesalePrice ?? null,
+          costPrice: cost,
+          netPerUnit: net,
+          marginPct: net !== null && product.price > 0 ? Math.round((net / product.price) * 1000) / 10 : null,
+        };
+      }),
+    [enrichedList, insights],
+  );
+
   const brands = useMemo(() => [...new Set(enrichedList.map((product) => product.brand).filter(Boolean))].sort(), [enrichedList]);
   const categories = useMemo(() => [...new Set(enrichedList.map((product) => product.category))].sort(), [enrichedList]);
 
   const shown = useMemo(() => {
+    const tabbed = gridRows.filter((product) => {
+      if (statusTab === "active") return isActiveRow(product);
+      if (statusTab === "locked") return !isActiveRow(product);
+      if (statusTab === "low") return isActiveRow(product) && product.available !== null && product.available <= 10;
+      return true;
+    });
+    return tabbed;
+  }, [gridRows, statusTab]);
+
+  const searched = useMemo(() => {
     const wanted = query.trim().toLowerCase();
-    return enrichedList.filter((product) => {
+    const filtered = shown.filter((product) => {
       const brandMatch = brand === "all" || product.brand === brand;
       const catMatch = category === "all" || product.category === category;
       const stockMatch =
@@ -220,7 +275,14 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
         `${product.name} ${product.nameAr} ${product.brand} ${product.category} ${product.barcode}`.toLowerCase().includes(wanted);
       return brandMatch && catMatch && stockMatch && searchMatch;
     });
-  }, [enrichedList, query, brand, category, stock]);
+    const value = (item: (typeof filtered)[number]) => (item.available === null ? Number.MAX_SAFE_INTEGER : item.available);
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "available-desc") return value(b) - value(a);
+      if (sortBy === "available-asc") return value(a) - value(b);
+      if (sortBy === "price-desc") return b.price - a.price;
+      return b.soldUnits30 - a.soldUnits30 || b.soldRevenue30 - a.soldRevenue30;
+    });
+  }, [shown, query, brand, category, stock, sortBy]);
 
   const filteredUnlinkedBatches = useMemo(() => {
     const wanted = pullQuery.trim().toLowerCase();
@@ -312,7 +374,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
 
   const csv = [
     ["ID", "Name", "Name (Arabic)", "Brand", "Category", "Barcode", "Size", "Description", "Price (AED)", "Stock", "Badge", "Visible", "Featured", "Locked"],
-    ...shown.map((product) => [
+    ...searched.map((product) => [
       product.id,
       product.name,
       product.nameAr,
@@ -370,6 +432,33 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
         </div>
       </div>
 
+      {/* Amazon Seller Central status tabs with live counts */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#f1e4df] px-3 py-2.5" role="tablist" aria-label="Listing status">
+        {([
+          { id: "all", label: "All Listings", count: enrichedList.length, tone: "border-[#9a5d52] bg-[#2e1520] text-white" },
+          { id: "active", label: "Active", count: activeCount, tone: "border-[#a9d5b7] bg-[#e9f6ee] text-[#1d5634]" },
+          { id: "locked", label: "Locked / Inactive", count: lockedInactiveCount, tone: "border-stone-300 bg-stone-100 text-stone-700" },
+          { id: "low", label: "Low Stock", count: activeLowStockCount, tone: "border-[#e8c987] bg-[#fbf3dd] text-[#5b4310]" },
+        ] as const).map((tab) => {
+          const active = statusTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setStatusTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                active ? tab.tone : "border-[#dfc1b5]/70 bg-white text-[#6b5a56] hover:border-[#9a5d52] hover:text-[#2e1520]"
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span className={`tabular-nums ${active ? "" : "text-[#9a5d52]"}`}>{tab.count}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Stacked 2-column filter grid on mobile · Horizontal bar on md+ */}
       <div className="grid grid-cols-2 gap-2 p-3 md:flex md:flex-wrap md:items-center">
         <input
@@ -394,6 +483,17 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
           <option value="ok">In stock</option>
           <option value="locked">Locked / Archived ({lockedCount})</option>
         </select>
+        <select
+          value={sortBy}
+          onChange={(event) => setSortBy(event.target.value as typeof sortBy)}
+          aria-label="Sort inventory"
+          className={`${input} col-span-2 py-2 md:col-span-1 md:min-w-44`}
+        >
+          <option value="available-desc">Available: High to Low</option>
+          <option value="available-asc">Available: Low to High</option>
+          <option value="price-desc">Price: High to Low</option>
+          <option value="best">Best Selling</option>
+        </select>
       </div>
 
       {selected.length > 0 && (
@@ -416,7 +516,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
         {shown.length === 0 && (
           <p className="py-10 text-center text-sm text-[#6b5a56]">No products match.</p>
         )}
-        {shown.map((product) => {
+        {searched.map((product) => {
           const isLocked = Boolean(product.locked);
           return (
             <article
@@ -594,164 +694,221 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
         })}
       </div>
 
-      {/* Desktop Sticky Table (md: and up) */}
-      <div className="hidden max-h-[calc(100dvh-210px)] overflow-auto rounded-b-2xl md:block">
+      {/* Desktop: Amazon-style Manage All Inventory — 6 structured columns, zero horizontal scroll */}
+      <div className="hidden max-h-[calc(100dvh-260px)] overflow-auto rounded-b-2xl md:block">
         <table className="w-full min-w-0 table-fixed text-left text-xs">
           <colgroup>
-            <col className="w-[3%]" />
+            <col className="w-[11%]" />
+            <col className="w-[27%]" />
+            <col className="w-[13%]" />
             <col className="w-[16%]" />
-            <col className="w-[10%]" />
-            <col className="w-[7%]" />
-            <col className="w-[7%]" />
-            {showProfit && <><col className="w-[7%]" /><col className="w-[5%]" /></>}
-            <col className="w-[7%]" />
-            <col className="w-[5%]" />
-            <col className="w-[6%]" />
-            <col className="w-[8%]" />
-            <col className="w-[5%]" />
-            <col className="w-[5%]" />
-            <col className="w-[7%]" />
+            <col className="w-[19%]" />
+            <col className="w-[14%]" />
           </colgroup>
-          <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[11px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
+          <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[10.5px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
             <tr>
-              <th className="sticky top-0 z-20 w-10 bg-[#faf6f4] px-1.5 py-2"><input type="checkbox" aria-label="Select all shown products" checked={shown.length > 0 && shown.every((product) => selected.includes(product.id))} onChange={() => setSelected(shown.every((product) => selected.includes(product.id)) ? [] : shown.map((product) => product.id))} className="accent-[#9a5d52]" /></th>
-              <th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">PRODUCT</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">BRAND · CAT</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">RETAIL</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">COST</th>{showProfit && <><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">PROFIT</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">MARGIN</th></>}<th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">WHOLESALE</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">MOQ</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">STOCK</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">BADGE</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">VISIBLE</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">FEATURED</th><th className="sticky top-0 z-20 bg-[#faf6f4] px-1.5 py-2 font-semibold">ACTIONS</th>
+              <th className="sticky top-0 z-20 bg-[#faf6f4] px-2 py-2 font-semibold">Status</th>
+              <th className="sticky top-0 z-20 bg-[#faf6f4] px-2 py-2 font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all shown products"
+                    checked={searched.length > 0 && searched.every((product) => selected.includes(product.id))}
+                    onChange={() => setSelected(searched.every((product) => selected.includes(product.id)) ? [] : searched.map((product) => product.id))}
+                    className="h-3.5 w-3.5 accent-[#9a5d52]"
+                  />
+                  Product Details
+                </span>
+              </th>
+              <th className="sticky top-0 z-20 bg-[#faf6f4] px-2 py-2 font-semibold">Performance (30d)</th>
+              <th className="sticky top-0 z-20 bg-[#faf6f4] px-2 py-2 font-semibold">Inventory</th>
+              <th className="sticky top-0 z-20 bg-[#faf6f4] px-2 py-2 font-semibold">Pricing &amp; Net Margin</th>
+              <th className="sticky top-0 z-20 bg-[#faf6f4] px-2 py-2 font-semibold">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {shown.length === 0 && <tr><td colSpan={showProfit ? 14 : 12} className="px-3 py-10 text-center text-[#6b5a56]">No products match.</td></tr>}
-            {shown.map((product) => {
+            {searched.length === 0 && (
+              <tr><td colSpan={6} className="px-3 py-10 text-center text-[#6b5a56]">No listings match this view.</td></tr>
+            )}
+            {searched.map((product) => {
               const isLocked = Boolean(product.locked);
+              const isActive = isActiveRow(product);
+              const net = product.netPerUnit;
+              const margin = product.marginPct;
               return (
-                <tr
-                  key={product.id}
-                  className={`border-t transition-opacity ${
-                    isLocked ? "border-stone-200 bg-stone-50 opacity-60" : "border-[#f1e4df]"
-                  }`}
-                >
-                  <td className="px-1.5 py-1.5"><input type="checkbox" aria-label={`Select ${product.name}`} checked={selected.includes(product.id)} onChange={() => toggle(product.id)} className="accent-[#9a5d52]" /></td>
-                  <td className="px-1.5 py-1.5">
-                    <div className="flex items-center gap-2">
+                <tr key={product.id} className={`border-t align-top ${isActive ? "border-[#f1e4df] bg-white" : "border-stone-200 bg-stone-50/70"}`}>
+                  {/* 1 · STATUS */}
+                  <td className="px-2 py-2">
+                    <span
+                      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+                        isActive ? "bg-[#e9f6ee] text-[#1d5634] ring-1 ring-[#a9d5b7]" : "bg-stone-200 text-stone-700 ring-1 ring-stone-300"
+                      }`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${isActive ? "bg-[#1d5634]" : "bg-stone-500"}`} />
+                      {isActive ? "Active" : isLocked ? "Locked" : "Inactive"}
+                    </span>
+                    <Quick id={product.id} field="visible">
+                      <label className="mt-1.5 flex cursor-pointer items-center gap-1 text-[10px] text-[#6b5a56]" title="Quick visibility toggle">
+                        <input
+                          key={`vis-${product.id}-${product.visible}-${isLocked}`}
+                          type="checkbox"
+                          name="value"
+                          value="true"
+                          disabled={isLocked}
+                          defaultChecked={product.visible}
+                          onChange={(event) => event.currentTarget.form?.requestSubmit()}
+                          aria-label={`${product.name} visible in shop`}
+                          className="h-3.5 w-3.5 accent-[#9a5d52] disabled:cursor-not-allowed"
+                        />
+                        {product.visible ? "Live in shop" : "Hidden"}
+                      </label>
+                    </Quick>
+                  </td>
+
+                  {/* 2 · PRODUCT DETAILS */}
+                  <td className="px-2 py-2">
+                    <div className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${product.name}`}
+                        checked={selected.includes(product.id)}
+                        onChange={() => toggle(product.id)}
+                        className="mt-1 h-3.5 w-3.5 shrink-0 accent-[#9a5d52]"
+                      />
                       {product.image ? (
-                        <img src={product.image} alt="" className="h-9 w-9 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1" />
+                        <img src={product.image} alt="" className="h-14 w-14 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1 ring-1 ring-[#f1e4df]" />
                       ) : (
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#fdf0eb] text-[9px] font-medium text-[#9a5d52]">IMG</span>
+                        <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-[#fdf0eb] text-[9px] font-medium text-[#9a5d52] ring-1 ring-[#f1e4df]">IMG</span>
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <p className="truncate font-medium">{product.name}</p>
-                          {isLocked && (
-                            <span className="shrink-0 rounded-full border border-stone-300 bg-stone-200/80 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-stone-700">
-                              Locked
-                            </span>
-                          )}
-                        </div>
-                        {product.nameAr && <p className="truncate text-xs text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
-                        <Quick id={product.id} field="videoUrl">
-                          <input name="value" type="url" disabled={isLocked} value={videoUrls[product.id] || ""} onChange={(event) => setVideoUrls((current) => ({ ...current, [product.id]: event.target.value }))} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} placeholder="Video URL (MP4 / YouTube)" aria-label={`Video URL for ${product.name}`} className={`${input} mt-1 w-full min-w-0 text-[10px]`} />
-                        </Quick>
+                        <p className="line-clamp-2 text-[12.5px] font-semibold leading-snug text-[#2e1520]">{product.name}</p>
+                        {product.nameAr && <p className="truncate text-[10.5px] text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
+                        <p className="truncate text-[10.5px] text-[#6b5a56]">{product.brand || "Glova"} · {product.category}{product.size ? ` · ${product.size}` : ""}</p>
+                        <span className="mt-1 inline-flex max-w-full items-center gap-1 rounded border border-[#dfc1b5] bg-[#fdf0eb] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#9a5d52]" title="EAN / Barcode">
+                          <span className="text-[8.5px] uppercase tracking-wide text-[#6b5a56]">EAN / Barcode</span>
+                          <span className="truncate">{product.barcode || "—"}</span>
+                        </span>
+                        {isLocked && (
+                          <span className="mt-1 block text-[9.5px] font-semibold uppercase tracking-wide text-stone-500">Locked · excluded from low-stock alerts</span>
+                        )}
                       </div>
                     </div>
                   </td>
-                  <td className="px-1.5 py-1.5 text-xs text-[#6b5a56]">
-                    {product.brand || "—"}<br />{product.category}
-                    {product.barcode && <span className="mt-0.5 block truncate font-mono text-[10px] text-[#9a5d52]">{product.barcode}</span>}
+
+                  {/* 3 · PERFORMANCE (30d) */}
+                  <td className="px-2 py-2">
+                    <p className="text-[12px] font-bold tabular-nums text-[#2e1520]">{currency} {(product.soldRevenue30 / 100).toFixed(2)}</p>
+                    <p className="text-[9.5px] uppercase tracking-wide text-[#6b5a56]">Sales · last 30 days</p>
+                    <p className="mt-1 text-[11.5px] font-semibold tabular-nums text-[#1d5634]">{product.soldUnits30} units sold</p>
                   </td>
-                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="price"><input key={`price-${product.id}-${product.price}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={(product.price / 100).toFixed(2)} onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Price of ${product.name}`} className={`${input} w-16`} /></Quick></td>
-                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="costPrice"><input key={`cost-${product.id}-${product.costPrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-14`} /></Quick></td>
-                  {showProfit && <td className="px-1.5 py-1.5 text-xs font-semibold text-[#1d5634]">{product.costPrice != null ? `${currency}${((product.price - product.costPrice) / 100).toFixed(2)}` : "—"}</td>}
-                  {showProfit && <td className="px-1.5 py-1.5 text-xs">{product.costPrice != null && product.price > 0 ? `${Math.round(((product.price - product.costPrice) / product.price) * 100)}%` : "—"}</td>}
-                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="wholesalePrice"><input key={`ws-${product.id}-${product.wholesalePrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.wholesalePrice != null ? (product.wholesalePrice / 100).toFixed(2) : ""} placeholder="Optional" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale price of ${product.name}`} className={`${input} w-14`} /></Quick></td>
-                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="wholesaleMoq"><input key={`moq-${product.id}-${product.wholesaleMoq ?? "null"}`} name="value" type="number" min="0" step="1" disabled={isLocked} defaultValue={product.wholesaleMoq ?? ""} placeholder="MOQ" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Wholesale MOQ of ${product.name}`} className={`${input} w-14`} /></Quick></td>
-                  <td className="px-1.5 py-1.5">
-                    <Quick id={product.id} field="stock">
+
+                  {/* 4 · INVENTORY */}
+                  <td className="px-2 py-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-[#6b5a56]">Available</span>
+                      <Quick id={product.id} field="stock">
+                        <input
+                          key={`stock-${product.id}-${product.available ?? "null"}`}
+                          name="value"
+                          type="number"
+                          min="0"
+                          step="1"
+                          disabled={isLocked}
+                          defaultValue={product.available ?? ""}
+                          placeholder="—"
+                          onBlur={(event) => save(event.currentTarget)}
+                          onKeyDown={onEnter}
+                          aria-label={`Available stock of ${product.name}`}
+                          title={product.warehouseLinked ? "Active warehouse units (FEFO batches)" : undefined}
+                          className={`${input} w-14 px-2 py-1 text-[11px] tabular-nums ${
+                            !isLocked && product.available === 0 ? "bg-[#fdecea]" : !isLocked && product.available !== null && product.available <= 10 ? "bg-[#fbf3dd]" : ""
+                          }`}
+                        />
+                      </Quick>
+                    </div>
+                    <p className="mt-1 text-[10.5px] text-[#6b5a56]">
+                      Reserved <b className="tabular-nums text-[#5b4310]" title="Units inside open New / Confirmed / Packing orders">{product.reserved}</b>
+                    </p>
+                    <p className="text-[10.5px] text-[#6b5a56]">
+                      Carton Pack <b className="tabular-nums text-[#2e1520]">{product.carton ? `${product.carton} Units/Box` : "—"}</b>
+                    </p>
+                    {product.warehouseLinked && <span className="mt-0.5 block text-[9px] font-medium text-[#9a5d52]">WMS synced</span>}
+                  </td>
+
+                  {/* 5 · PRICING & NET MARGIN */}
+                  <td className="px-2 py-2">
+                    <p className="text-[9.5px] uppercase tracking-wide text-[#6b5a56]">Retail Price ({currency})</p>
+                    <Quick id={product.id} field="price">
                       <input
-                        key={`stock-${product.id}-${product.stock ?? "null"}`}
+                        key={`price-${product.id}-${product.price}`}
                         name="value"
                         type="number"
+                        step="0.01"
                         min="0"
-                        step="1"
                         disabled={isLocked}
-                        defaultValue={product.stock ?? ""}
-                        placeholder="—"
+                        defaultValue={(product.price / 100).toFixed(2)}
                         onBlur={(event) => save(event.currentTarget)}
                         onKeyDown={onEnter}
-                        aria-label={`Stock of ${product.name}`}
-                        title={product.warehouseLinked ? "Synced with active Warehouse Inventory batches" : undefined}
-                        className={`${input} w-14 ${
-                          !isLocked && product.stock === 0
-                            ? "bg-[#fdecea]"
-                            : !isLocked && product.stock !== null && product.stock <= 5
-                              ? "bg-[#fbf3dd]"
-                              : ""
-                        }`}
+                        aria-label={`Retail price of ${product.name}`}
+                        className={`${input} w-20 py-1 text-[11px] tabular-nums`}
                       />
                     </Quick>
-                    {product.warehouseLinked && (
-                      <span className="mt-0.5 block text-[9px] font-medium text-[#9a5d52]">WMS synced</span>
+                    <p className="mt-1 text-[9.5px] uppercase tracking-wide text-[#6b5a56]">B2B Price ({currency})</p>
+                    <Quick id={product.id} field="wholesalePrice">
+                      <input
+                        key={`ws-${product.id}-${product.b2bPrice ?? "null"}`}
+                        name="value"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={isLocked}
+                        defaultValue={product.b2bPrice != null ? (product.b2bPrice / 100).toFixed(2) : ""}
+                        placeholder="Optional"
+                        onBlur={(event) => save(event.currentTarget)}
+                        onKeyDown={onEnter}
+                        aria-label={`B2B wholesale price of ${product.name}`}
+                        className={`${input} w-20 py-1 text-[11px] tabular-nums`}
+                      />
+                    </Quick>
+                    {showProfit && (
+                      <p className={`mt-1.5 text-[10.5px] font-semibold tabular-nums ${net !== null && net < 0 ? "text-[#8a2f25]" : "text-[#1d5634]"}`} title={product.costPrice != null ? `Unit cost ${currency} ${(product.costPrice / 100).toFixed(2)}` : "Set a unit cost to calculate margin"}>
+                        Net Profit / Unit: {net !== null ? `${currency} ${(net / 100).toFixed(2)}` : "—"}{margin !== null ? ` · ${margin}%` : ""}
+                      </p>
                     )}
                   </td>
-                  <td className="px-1.5 py-1.5"><Quick id={product.id} field="badge"><input key={`badge-${product.id}-${product.badge}`} name="value" maxLength={40} disabled={isLocked} defaultValue={product.badge} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Badge of ${product.name}`} className={`${input} w-18`} /></Quick></td>
-                  <td className="px-1.5 py-1.5">
-                    <Quick id={product.id} field="visible">
-                      <input
-                        key={`vis-${product.id}-${product.visible}-${isLocked}`}
-                        type="checkbox"
-                        name="value"
-                        value="true"
-                        disabled={isLocked}
-                        defaultChecked={product.visible}
-                        onChange={(event) => event.currentTarget.form?.requestSubmit()}
-                        aria-label={`${product.name} visible in shop`}
-                        className="h-4 w-4 accent-[#9a5d52] disabled:cursor-not-allowed"
-                      />
-                    </Quick>
-                  </td>
-                  <td className="px-1.5 py-1.5">
-                    <Quick id={product.id} field="featured">
-                      <input
-                        key={`feat-${product.id}-${product.featured}`}
-                        type="checkbox"
-                        name="value"
-                        value="true"
-                        disabled={isLocked}
-                        defaultChecked={product.featured}
-                        onChange={(event) => event.currentTarget.form?.requestSubmit()}
-                        aria-label={`${product.name} featured`}
-                        className="h-5 w-5 cursor-pointer appearance-none text-xl leading-none text-[#e0b35a] outline-none before:content-['☆'] checked:before:content-['★'] disabled:cursor-not-allowed"
-                      />
-                    </Quick>
-                  </td>
-                  <td className="px-1.5 py-1.5">
-                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+
+                  {/* 6 · ACTIONS */}
+                  <td className="px-2 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <a
+                        href={`/admin?tab=products&edit=${product.id}`}
+                        className="inline-flex items-center rounded-full border border-[#9a5d52] bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#9a5d52] transition hover:bg-[#9a5d52] hover:text-white"
+                      >
+                        Edit
+                      </a>
                       <button
                         type="button"
                         disabled={Boolean(lockingIds[product.id])}
                         onClick={() => void handleToggleLock(product)}
                         aria-pressed={isLocked}
-                        aria-label={isLocked ? `Unlock ${product.name}` : `Lock and archive ${product.name}`}
                         title={isLocked ? "Locked (hidden from shop & excluded from low-stock alerts) — click to unlock" : "Lock / Freeze product (hide from storefront & exclude from low-stock alerts)"}
-                        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border transition ${
-                          isLocked
-                            ? "border-stone-700 bg-stone-700 text-white hover:bg-[#2e1520]"
-                            : "border-[#dfc1b5] bg-white text-[#6b5a56] hover:border-[#9a5d52] hover:bg-[#fdf0eb] hover:text-[#2e1520]"
+                        className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition disabled:opacity-50 ${
+                          isLocked ? "border-stone-700 bg-stone-700 text-white hover:bg-[#2e1520]" : "border-[#dfc1b5] bg-white text-[#6b5a56] hover:border-[#9a5d52] hover:text-[#2e1520]"
                         }`}
                       >
-                        {isLocked ? (
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="4" y="11" width="16" height="10" rx="2" />
-                            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-                          </svg>
-                        ) : (
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="4" y="11" width="16" height="10" rx="2" />
-                            <path d="M8 11V7a4 4 0 0 1 7.9-1" />
-                          </svg>
-                        )}
+                        {lockingIds[product.id] ? "…" : isLocked ? "Unlock" : "Lock"}
                       </button>
-                      <a href={`/admin?tab=products&edit=${product.id}`} className="text-xs text-[#9a5d52] underline underline-offset-4">
-                        Edit
-                      </a>
+                      <form
+                        action={deleteProduct}
+                        onSubmit={(event) => {
+                          if (!window.confirm(`Delete “${product.name}” from the catalog? This cannot be undone.`)) event.preventDefault();
+                        }}
+                      >
+                        <input type="hidden" name="id" value={product.id} />
+                        <button type="submit" className="inline-flex items-center rounded-full border border-[#e6a39a] bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#8a2f25] transition hover:bg-[#fdecea]">
+                          Delete
+                        </button>
+                      </form>
                     </div>
                   </td>
                 </tr>

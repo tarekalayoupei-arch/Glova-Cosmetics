@@ -16,7 +16,8 @@ import { arabicFieldsFromForm, getAllProducts, productColumns } from "@/lib/prod
 import { STATUS_IDS, STAGE_IDS, ensureOrdersWaybillAndOtp, formatGlovaWaybill, generateCustomerOtp, getCourierPortalPinInfo, getGalleries, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, normalizeWaybillCode, orderPayment, orderStatus, saveCourierPortalPin, saveGalleries, saveLeadMeta, saveOrderMeta, savePromos, saveSubscriberMeta, verifyCourierAccessPin, type DeliveryAttempt, type LeadStage, type OrderStatus, type Promo, getProductEconomics, saveProductEconomics, recordAudit, orderLines, phoneOf, getWarehouseBatches, saveWarehouseBatches, warehouseUnits, getDrivers, saveDrivers, findDriverByPin, findDriverInRoster,
   masterDriverIdentity, normalizeDriverPin, isValidDriverPin, generateDriverPin, isDriverPinTaken, driverNameOf,
   DRIVER_PIN_LENGTH,
-  type Driver, type DriverStatus } from "@/lib/operations";
+  type Driver, type DriverStatus,
+  cartonPackByProduct, isDriverPickupVerified, markDriverPickup, productInventoryStats } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/operations";
 import { whatsappNumber } from "@/lib/phone";
 
@@ -822,6 +823,59 @@ export async function getProductsWarehouseSyncState(): Promise<{
     unlinkedBatches,
     activeLowStockCount: countUnlockedLowStock(storeProducts, meta, syncedStocks),
   };
+}
+
+export type ProductInventoryInsight = {
+  soldUnits30: number;
+  soldRevenue30: number;
+  reserved: number;
+  carton: number;
+  available: number | null;
+  costPrice: number | null;
+  wholesalePrice: number | null;
+  warehouseLinked: boolean;
+};
+
+/**
+ * One roll-up for the Amazon-style Manage All Inventory grid: 30-day sales & units from real orders,
+ * units reserved inside open New/Confirmed/Packing orders, carton pack size from active warehouse
+ * batches, live available stock, and the cost/B2B prices needed for the net margin read-out.
+ */
+export async function getProductInventoryInsights(): Promise<{ products: Record<number, ProductInventoryInsight>; generatedAt: string }> {
+  await guard(["super", "warehouse", "b2b"]);
+  const rawBatches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
+  const [linked, orderRows, economics] = await Promise.all([
+    syncLinkedProductsStockFromWarehouse(rawBatches),
+    db.select().from(orders),
+    getProductEconomics(),
+  ]);
+  const orderMeta = await ensureOrdersWaybillAndOtp(orderRows);
+  const stats = productInventoryStats(orderRows, orderMeta, 30);
+
+  const barcodeToProductId: Record<string, number> = {};
+  for (const [id, entry] of Object.entries(linked.meta)) {
+    const code = normalizeWaybillCode(entry?.barcode || "");
+    if (code) barcodeToProductId[code] = Number(id);
+  }
+  const cartons = cartonPackByProduct(rawBatches, barcodeToProductId);
+
+  const products: Record<number, ProductInventoryInsight> = {};
+  for (const product of linked.storeProducts) {
+    const stat = stats[product.id];
+    const eco = economics[product.id];
+    const available = product.id in linked.syncedStocks ? linked.syncedStocks[product.id] : product.stock;
+    products[product.id] = {
+      soldUnits30: stat?.soldUnits ?? 0,
+      soldRevenue30: stat?.soldRevenue ?? 0,
+      reserved: stat?.reserved ?? 0,
+      carton: cartons[product.id] ?? 0,
+      available: typeof available === "number" ? available : null,
+      costPrice: eco?.costPrice ?? null,
+      wholesalePrice: eco?.wholesalePrice ?? null,
+      warehouseLinked: product.id in linked.syncedStocks,
+    };
+  }
+  return { products, generatedAt: new Date().toISOString() };
 }
 
 export async function toggleProductLock(
@@ -1801,6 +1855,9 @@ export type AdminOrderDeliveryEntry = {
   deliveredAt: string;
   deliveredByDriverId: string;
   deliveredByDriverName: string;
+  /** Warehouse → driver parcel pickup scan reconciliation. */
+  driverPickedUpAt: string;
+  driverPickedUpBy: string;
   deliveryMethod: "otp" | "leave_at_door" | "";
   podPhoto: string;
   podGps: string;
@@ -1991,6 +2048,8 @@ export async function getAdminOrdersDeliveryLedger(): Promise<{
       deliveredAt: m?.deliveredAt || "",
       deliveredByDriverId: m?.deliveredByDriverId || "",
       deliveredByDriverName: m?.deliveredByDriverName || "",
+      driverPickedUpAt: m?.driverPickedUpAt || "",
+      driverPickedUpBy: m?.driverPickedUpBy || "",
       deliveryMethod: m?.deliveryMethod || "",
       podPhoto: m?.podPhoto || "",
       podGps: m?.podGps || "",
@@ -2228,6 +2287,9 @@ export type CourierOrderCard = {
   courierPartner: string;
   attemptCount: number;
   lastAttemptNote: string;
+  /** Set once this parcel was scanned by the driver at the warehouse door. */
+  driverPickedUpAt: string;
+  driverPickedUpBy: string;
 };
 
 function cleanDisplayAddress(rawAddress: string): string {
@@ -2279,10 +2341,73 @@ export async function getCourierOutForDeliveryOrders(): Promise<{
       courierPartner: m?.courier || "Glova Express",
       attemptCount: attempts.length,
       lastAttemptNote: attempts[attempts.length - 1]?.note || "",
+      driverPickedUpAt: m?.driverPickedUpAt || "",
+      driverPickedUpBy: m?.driverPickedUpBy || "",
     });
   }
 
   return { authorized: true, driverId, driverName, orders: activeOutOrders };
+}
+
+/**
+ * Mandatory warehouse → driver parcel pickup scan. The driver scans each `G-...` barcode at the
+ * warehouse door; the parcel is then stamped with the driver and time so the admin manifest total and
+ * the driver's scanned count reconcile. Idempotent, and never exposes OTP or cost data.
+ */
+export async function recordDriverPickupScan(input: { waybill: string }): Promise<{
+  ok: boolean;
+  error?: string;
+  waybill?: string;
+  at?: string;
+  already?: boolean;
+  manifestTotal: number;
+  scannedCount: number;
+  orders: CourierOrderCard[];
+}> {
+  const empty = { manifestTotal: 0, scannedCount: 0, orders: [] as CourierOrderCard[] };
+  const session = await readCourierSession();
+  if (!session) return { ok: false, error: "Courier session expired. Please unlock with your Driver PIN.", ...empty };
+  const scanned = normalizeWaybillCode(input?.waybill || "");
+  if (!scanned) return { ok: false, error: "Scan or type the G-... parcel barcode first.", ...empty };
+
+  const roster = await getDrivers();
+  const driver = findDriverInRoster(roster, session.driverId);
+  const driverName = driver?.name || session.driverName || masterDriverIdentity().name;
+  const driverId = driver?.id || session.driverId || "";
+
+  const orderRows = await db.select().from(orders).orderBy(desc(orders.createdAt));
+  const meta = await ensureOrdersWaybillAndOtp(orderRows);
+
+  let targetId = 0;
+  for (const row of orderRows) {
+    if (orderStatus(row, meta) !== "out") continue;
+    const waybill = meta[row.id]?.waybill || formatGlovaWaybill(row.id, row.createdAt);
+    if (normalizeWaybillCode(waybill) === scanned) {
+      targetId = row.id;
+      break;
+    }
+  }
+  if (!targetId) return { ok: false, error: `Parcel ${scanned} is not on your Out for Delivery manifest. Check with Glova Dispatch.`, ...empty };
+
+  const stamped = markDriverPickup(meta[targetId], driverName, driverId);
+  if (stamped.changed) {
+    meta[targetId] = stamped.entry;
+    await saveOrderMeta(meta);
+    await recordAudit(driverName, "Warehouse Pickup", `Parcel ${scanned} scanned & verified at pickup`);
+    revalidatePath("/admin", "page");
+    revalidatePath("/deliver", "page");
+  }
+
+  const fresh = await getCourierOutForDeliveryOrders();
+  return {
+    ok: true,
+    waybill: scanned,
+    at: stamped.entry.driverPickedUpAt || "",
+    already: !stamped.changed,
+    manifestTotal: fresh.orders.length,
+    scannedCount: fresh.orders.filter((card) => isDriverPickupVerified(card)).length,
+    orders: fresh.orders,
+  };
 }
 
 async function sendCustomerDeliveredEmail(params: {
@@ -2385,6 +2510,15 @@ export async function completeCourierDelivery(input: {
     return {
       ok: false,
       error: `Scanned barcode does not match package Waybill (${expectedWaybill}). Please scan the correct G-... label.`,
+    };
+  }
+
+  // WAREHOUSE → DRIVER RECONCILIATION: a parcel can only be delivered after it was physically
+  // scanned for pickup at the warehouse door, so manifest totals and driver counts always match.
+  if (!isDriverPickupVerified(current)) {
+    return {
+      ok: false,
+      error: `Parcel ${expectedWaybill} has not been scanned for pickup at the warehouse yet. Use "Scan Parcel for Pickup" at the warehouse door before confirming the delivery.`,
     };
   }
 

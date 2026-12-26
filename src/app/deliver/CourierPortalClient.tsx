@@ -494,7 +494,9 @@ export default function CourierPortalClient({
               <span className="block text-xs font-semibold text-slate-700">Your Personal 4-Digit Driver PIN</span>
               <input
                 type="password"
+                dir="ltr"
                 inputMode="numeric"
+                autoComplete="one-time-code"
                 required
                 autoFocus
                 maxLength={4}
@@ -807,6 +809,7 @@ export default function CourierPortalClient({
                         </span>
                         <input
                           type="text"
+                          dir="ltr"
                           inputMode="numeric"
                           maxLength={4}
                           disabled={!step1Unlocked || !st.cashCollected || st.submitting}
@@ -869,6 +872,7 @@ export default function CourierPortalClient({
                           </span>
                           <input
                             type="text"
+                            dir="ltr"
                             inputMode="numeric"
                             maxLength={4}
                             disabled={!step1Unlocked || st.submitting}

@@ -1001,6 +1001,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const [addedToast, setAddedToast] = useState("");
   const addedToastTimerRef = useRef<number | undefined>(undefined);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  /** Incremented by every reset so an in-flight barcode lookup can never re-paint a cleared screen. */
+  const lookupEpochRef = useRef(0);
   /** Per-thumbnail load stage: direct URL first, then one proxy retry, then the placeholder. */
   const [imageStages, setImageStages] = useState<Record<string, "proxy" | "failed">>({});
   const pickerSearchRef = useRef<HTMLInputElement | null>(null);
@@ -1429,6 +1431,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const codeNorm = normalizeBarcode(code);
     if (!code || !codeNorm) return;
     if (options.origin) lastScanOriginRef.current = options.origin;
+    const requestEpoch = lookupEpochRef.current;
 
     // Always populate Quick Add Barcode immediately
     setQuickBarcode(code);
@@ -1563,6 +1566,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
     try {
       const response = await fetch(`/api/barcode-lookup?code=${encodeURIComponent(code)}`);
+      // A reset happened while the request was in flight: do not re-populate the cleared screen.
+      if (requestEpoch !== lookupEpochRef.current) return;
       const data = (await response.json()) as {
         found?: boolean;
         title?: string;
@@ -1692,6 +1697,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         }
       }
     } catch {
+      if (requestEpoch !== lookupEpochRef.current) return;
       setQuickBarcode(code);
       setLookupStatus({
         tone: "warn",
@@ -1744,8 +1750,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setHoverPreview(null);
     setPhotoDecoding(true);
     setScannerError("");
+    const scanEpoch = lookupEpochRef.current;
     try {
       const { code, unsupported } = await decodeBarcodeFromPhoto(file);
+      // The operator reset / closed the scan while the photo was decoding — stay cleared.
+      if (scanEpoch !== lookupEpochRef.current) return;
       if (code) {
         closeCameraScanner();
         void resolveBarcodeLookup(code, { openSheet: true, origin: "photo" });
@@ -1859,6 +1868,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
    * after Add / Sync, Scan Next (No Save), skip, or closing the scan result.
    */
   function resetAllScanAndSearchState() {
+    lookupEpochRef.current += 1;
+    setLookupBusy(false);
     setQuery("");
     setBrandFilter("all");
     setScannerOpen(false);
@@ -1911,11 +1922,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       resetAllScanAndSearchState();
       triggerFollowUpScan();
     } else {
-      setDuplicateConfirm(null);
-      if (source === "scanSheet") setScanSheet(null);
+      resetAllScanAndSearchState();
+      if (source === "quickAdd") resetQuickAddFields();
     }
-
-    if (source === "quickAdd") resetQuickAddFields();
 
     // If 0 boxes & 0 loose units were entered (and no metadata change), jump directly to & focus the original row for editing
     if (addedUnits === 0 && !hasMetadataPatch && !latestExisting.hidden) {
@@ -1985,8 +1994,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       resetAllScanAndSearchState();
       triggerFollowUpScan();
     } else {
-      setDuplicateConfirm(null);
-      if (source === "scanSheet") setScanSheet(null);
+      resetAllScanAndSearchState();
       if (source === "quickAdd") resetQuickAddFields();
     }
 
@@ -2060,27 +2068,31 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   function handleSaveScanSheet(scanNext: boolean) {
     if (!scanSheet || scanSheet.loading || scanSheetSaving) return;
 
-    const code = cleanBarcode(scanSheet.code);
-    const boxes = Math.max(0, Math.round(Number(scanSheet.boxes) || 0));
-    const unitsPerBox = Math.max(1, Math.round(Number(scanSheet.unitsPerBox) || 1));
-    const looseUnits = Math.max(0, Math.round(Number(scanSheet.looseUnits) || 0));
-    const rawCost = scanSheet.costAed.trim();
+    // Snapshot the sheet and blank the whole search/lookup UI immediately; the rest works from `sheet`.
+    const sheet = { ...scanSheet };
+    resetAllScanAndSearchState();
+
+    const code = cleanBarcode(sheet.code);
+    const boxes = Math.max(0, Math.round(Number(sheet.boxes) || 0));
+    const unitsPerBox = Math.max(1, Math.round(Number(sheet.unitsPerBox) || 1));
+    const looseUnits = Math.max(0, Math.round(Number(sheet.looseUnits) || 0));
+    const rawCost = sheet.costAed.trim();
     const parsedCost = rawCost === "" ? null : Math.max(0, Math.round(Number(rawCost) * 100));
     const validCost = parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : null;
 
-    const linkedProduct = scanSheet.productId ? productById.get(scanSheet.productId) : undefined;
-    const rawTitle = scanSheet.title.trim();
-    const rawBrand = scanSheet.brand.trim();
+    const linkedProduct = sheet.productId ? productById.get(sheet.productId) : undefined;
+    const rawTitle = sheet.title.trim();
+    const rawBrand = sheet.brand.trim();
     const finalTitle =
       rawBrand && rawTitle && !rawTitle.toLowerCase().includes(rawBrand.toLowerCase())
         ? `${rawBrand} · ${rawTitle}`
         : rawTitle || rawBrand || linkedProduct?.name || `Item ${code}`;
-    const finalImage = cleanImageUrl(scanSheet.imageUrl) || cleanImageUrl(linkedProduct?.image || "");
+    const finalImage = cleanImageUrl(sheet.imageUrl) || cleanImageUrl(linkedProduct?.image || "");
     const fallbackCost = linkedProduct ? (economics[linkedProduct.id]?.costPrice ?? linkedProduct.costPrice ?? null) : null;
 
     const existing =
-      (scanSheet.existingBatchId
-        ? batchesRef.current.find((item) => item.id === scanSheet.existingBatchId)
+      (sheet.existingBatchId
+        ? batchesRef.current.find((item) => item.id === sheet.existingBatchId)
         : undefined) ??
       batchesRef.current.find(
         (item) => Boolean(normalizeBarcode(code)) && barcodesMatch(code, item.barcode),
@@ -2094,15 +2106,15 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         existingBatch: existing,
         incoming: {
           barcode: code || cleanBarcode(existing.barcode),
-          productId: scanSheet.productId || existing.productId || 0,
+          productId: sheet.productId || existing.productId || 0,
           title: finalTitle,
           hasExplicitTitle: Boolean(rawTitle) && rawTitle !== existing.title,
           image: finalImage,
           boxes,
           unitsPerBox,
           looseUnits,
-          hasExplicitUnitsPerBox: scanSheet.unitsPerBox.trim() !== "",
-          expiry: scanSheet.expiry,
+          hasExplicitUnitsPerBox: sheet.unitsPerBox.trim() !== "",
+          expiry: sheet.expiry,
           costPrice: validCost,
           fallbackCost,
         },
@@ -2111,12 +2123,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     }
 
     // Trigger next scan synchronously inside the user gesture so mobile browsers open native camera immediately
-    if (scanNext) {
-      resetAllScanAndSearchState();
-      triggerFollowUpScan();
-    } else {
-      resetAllScanAndSearchState();
-    }
+    if (scanNext) triggerFollowUpScan();
 
     setScanSheetSaving(true);
     window.clearTimeout(pullTimerRef.current);
@@ -2124,14 +2131,14 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const newId = createClientBatchId();
     const createdBatch: WarehouseBatchRow = {
       id: newId,
-      productId: scanSheet.productId || 0,
+      productId: sheet.productId || 0,
       barcode: code || newId,
       title: finalTitle,
       image: finalImage,
       boxes,
       unitsPerBox,
       looseUnits,
-      expiry: scanSheet.expiry,
+      expiry: sheet.expiry,
       costPrice: validCost !== null ? validCost : fallbackCost,
       hidden: false,
     };
@@ -2143,6 +2150,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setPullFeedback(`✓ Added "${finalTitle}" (${warehouseUnits(createdBatch)} units)`);
     pullTimerRef.current = window.setTimeout(() => setPullFeedback(""), 3500);
     if (!scanNext) flashHighlightBatch(newId);
+    showAddedToast();
 
     void saveWarehouseBatch(batchToFormData(createdBatch, finalImage))
       .then(() => {
@@ -2181,6 +2189,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const fallbackCost = linkedProduct ? (economics[productId]?.costPrice ?? linkedProduct.costPrice ?? null) : null;
     const finalCost = validCost !== null ? validCost : fallbackCost;
     const finalImage = cleanImageUrl(quickImage) || cleanImageUrl(linkedProduct?.image || "");
+
+    // Clear the sticky search/scan bar, green lookup card and every quick-add field the instant the
+    // user commits, even if a duplicate dialog or a slow network follows.
+    resetAllScanAndSearchState();
 
     const existing =
       batchesRef.current.find(
@@ -2243,7 +2255,6 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         }, 0);
       }
       flashHighlightBatch(newId);
-      resetAllScanAndSearchState();
       showAddedToast();
       router.refresh();
     } finally {
@@ -2283,6 +2294,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     }
 
     let cancelled = false;
+    const scanSessionEpoch = lookupEpochRef.current;
 
     void (async () => {
       const DetectorCtor = getBarcodeDetectorCtor();
@@ -2348,7 +2360,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 stopCameraStream();
                 setLiveVideoEnabled(false);
                 setScannerOpen(false);
-                void resolveBarcodeLookup(hit, { openSheet: true, origin: "video" });
+                // Ignore a barcode that landed after the operator reset the scan state.
+                if (scanSessionEpoch === lookupEpochRef.current) {
+                  void resolveBarcodeLookup(hit, { openSheet: true, origin: "video" });
+                }
               }
             })
             .catch(() => { /* ignore transient frame decode error */ })
@@ -2386,7 +2401,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     if (!duplicateConfirm) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !duplicateBusy) {
-        setDuplicateConfirm(null);
+        resetAllScanAndSearchState();
       }
     };
     window.addEventListener("keydown", onKeyDown);

@@ -932,9 +932,16 @@ function buildWarehouseOnlyRows(items: WholesaleItem[], batches: StoredBatch[]):
   for (const batch of batches) {
     if (isBatchHidden(batch)) continue;
     if (warehouseUnits(batch) <= 0) continue;
-    // Already represented by a catalog product? Then the product row covers it.
-    if (items.some((item) => findMatchingBatchesForItem(item, [batch]).length > 0)) continue;
-    const key = normalizeBarcode(batch.barcode) || `batch:${batch.id}`;
+    const batchBarcodeKey = normalizeBarcode(batch.barcode);
+    // Match a catalog row strictly by productId or normalized barcode. Title matching is deliberately
+    // avoided here: it falsely hides distinct parcels that share a generic product name.
+    const linkedToCatalog = items.some((item) => {
+      if (batch.productId > 0 && batch.productId === item.id) return true;
+      const itemBarcodeKey = normalizeBarcode(item.barcode || "");
+      return Boolean(batchBarcodeKey && itemBarcodeKey && batchBarcodeKey === itemBarcodeKey);
+    });
+    if (linkedToCatalog) continue;
+    const key = batchBarcodeKey || `batch:${batch.id}`;
     const group = groups.get(key);
     if (group) group.push(batch);
     else groups.set(key, [batch]);
@@ -954,11 +961,11 @@ function buildWarehouseOnlyRows(items: WholesaleItem[], batches: StoredBatch[]):
       .sort()[0] ?? "";
     const barcode = cleanBarcode(primary.barcode || "") || `WMS-${key}`;
     const rawTitle = (primary.title || "").trim() || "Warehouse item";
-    const [brandPart, ...restParts] = rawTitle.split(/\s+·\s+|\s+/);
+    // Pre-fill the exact warehouse title. Only split a brand off when the batch title uses " · ".
     const hasSeparator = rawTitle.includes("·");
-    const name = hasSeparator && restParts.length ? rawTitle.split("·").slice(1).join("·").trim() : rawTitle;
-    const brand = hasSeparator && restParts.length ? rawTitle.split("·")[0].trim() : restParts.length ? brandPart : "";
-    const title = restParts.length ? (hasSeparator ? name : restParts.join(" ")) : rawTitle;
+    const titleParts = hasSeparator ? rawTitle.split("·") : [];
+    const brand = hasSeparator ? titleParts.shift()?.trim() || "" : "";
+    const title = hasSeparator ? titleParts.join("·").trim() || rawTitle : rawTitle;
     const b2bPrice = costPrice;
     const moqLabel = `1 Box = ${unitsPerBox} pcs`;
     const effectiveLimitedQty = activeWarehouseUnits;
@@ -1461,9 +1468,15 @@ export default function WholesaleCatalog({
 }) {
   const router = useRouter();
   const [syncedItems, setSyncedItems] = useState<WholesaleItem[] | null>(null);
+  const [warehouseBatches, setWarehouseBatches] = useState<WarehouseBatch[]>(initialBatches);
   const [syncMap, setSyncMap] = useState<Record<number, WholesaleSyncedItemState>>(() =>
     deriveInitialFromBatches(items, initialBatches),
   );
+
+  // Server refresh (after ↻ Sync Warehouse) delivers the full live batch list — keep the grid in sync.
+  useEffect(() => {
+    setWarehouseBatches(initialBatches);
+  }, [initialBatches]);
   const [syncingWarehouse, setSyncingWarehouse] = useState(false);
   const [syncToast, setSyncToast] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -1494,6 +1507,9 @@ export default function WholesaleCatalog({
       const result = await syncWholesaleFromWarehouse();
       setSyncedItems(result.items);
       setSyncMap(result.state);
+      // `result.items` now contains the synced warehouse lines; re-merge every active batch on the next
+      // refresh so no saved retail-only rate-card state can hide warehouse stock.
+      setWarehouseBatches((current) => [...current]);
       setDrafts({});
       setSyncToast("✓ Synced with Warehouse");
       syncToastTimerRef.current = window.setTimeout(() => setSyncToast(""), 3000);
@@ -1599,8 +1615,8 @@ export default function WholesaleCatalog({
   }
 
   const enrichedRows = useMemo(
-    () => buildEnrichedRows(effectiveItems, syncMap, initialBatches),
-    [effectiveItems, syncMap, initialBatches],
+    () => buildEnrichedRows(effectiveItems, syncMap, warehouseBatches),
+    [effectiveItems, syncMap, warehouseBatches],
   );
   const brands = useMemo(
     () => [...new Set(enrichedRows.map((r) => r.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),

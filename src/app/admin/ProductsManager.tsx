@@ -77,14 +77,15 @@ function dispatchStockBadge(count: number) {
 }
 
 /**
- * Auto-healing thumbnail: legacy `mafrservices.com` / `carrefouruae.com` URLs stored in the DB are treated
- * as EMPTY (never a broken icon); the direct URL is tried first, then one server-proxy retry, then a glyph.
+ * Renders the real stored photo (`product.image` / `batch.image`) exactly as saved, with
+ * `referrerPolicy="no-referrer"` so hotlink-guarded CDNs still load. No URL is blocked, rewritten or
+ * hidden — a package glyph appears only when the stored URL is genuinely empty or fails to load.
  */
-function Thumbnail({ src, alt, className, placeholderClassName, imageKey }: { src: string; alt: string; className: string; placeholderClassName: string; imageKey: string }) {
-  const [stage, setStage] = useState<"direct" | "proxy" | "failed">(src ? "direct" : "failed");
-  useEffect(() => setStage(src ? "direct" : "failed"), [src]);
+function Thumbnail({ src, alt, className, placeholderClassName }: { src: string; alt: string; className: string; placeholderClassName: string }) {
   const direct = usableThumbnailUrl(src);
-  if (!direct || stage === "failed") {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [direct]);
+  if (!direct || failed) {
     return (
       <span role="img" aria-label="No product image" className={placeholderClassName}>
         <svg width="55%" height="55%" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -93,18 +94,25 @@ function Thumbnail({ src, alt, className, placeholderClassName, imageKey }: { sr
       </span>
     );
   }
-  const proxy = `/api/image-proxy?url=${encodeURIComponent(direct)}`;
   return (
     <img
-      src={stage === "proxy" ? proxy : direct}
+      src={direct}
       alt={alt}
       referrerPolicy="no-referrer"
       loading="lazy"
       decoding="async"
-      onError={() => setStage((current) => (current === "direct" && /^https?:\/\//i.test(direct) ? "proxy" : "failed"))}
+      onError={() => setFailed(true)}
       className={className}
     />
   );
+}
+
+/**
+ * Canonical barcode key: strips the internal GLV- prefix plus every space/dash and case difference.
+ * Deliberately barcode-only — title and brand similarity must never decide whether a batch is linked.
+ */
+function normalizeBarcode(raw: string): string {
+  return (raw || "").trim().toUpperCase().replace(/^GLV-/, "").replace(/[\s\-_]/g, "");
 }
 
 function formatAed(fils: number | null | undefined): string {
@@ -331,32 +339,84 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
 
   /** Live server batches merged with the server-computed unlinked list, so a just-scanned parcel shows
    *  up in Pull from Warehouse immediately instead of waiting for the next page render. */
+  /**
+   * STRICT BARCODE / PRODUCT-ID MATCHING ONLY.
+   *
+   * Root cause of the missing TOCOBO shades: the server-side unlinked list also compares titles and
+   * brands, so seven distinct shade batches (8809835060805 / 80768 / 80775 …) were all treated as
+   * "already linked" to the single existing TOCOBO product and hidden here.
+   *
+   * A warehouse batch counts as already in the Catalog ONLY when
+   *   a) batch.productId equals an existing product id, or
+   *   b) both sides have a non-empty barcode and normalizeBarcode(batch.barcode) === normalizeBarcode(product.barcode).
+   * Title and brand similarity are never used, so every genuinely distinct parcel stays selectable.
+   */
   const effectiveUnlinkedBatches = useMemo(() => {
     if (liveBatches.length === 0) return unlinkedBatches;
-    const seen = new Set(unlinkedBatches.map((batch) => batch.id));
-    const linkedIds = new Set(enrichedList.map((product) => product.id));
-    const liveExtras: UnlinkedWarehouseBatchView[] = [];
-    for (const batch of liveBatches) {
-      const hidden = batch.hidden === true || /#wms-hidden$/i.test(batch.image || "");
-      const units = Math.max(0, batch.boxes) * Math.max(1, batch.unitsPerBox) + Math.max(0, batch.looseUnits);
-      if (hidden || units <= 0) continue;
-      if (seen.has(batch.id)) continue;
-      if (batch.productId > 0 && linkedIds.has(batch.productId)) continue;
-      liveExtras.push({
-        id: batch.id,
-        productId: batch.productId,
-        barcode: batch.barcode,
-        title: batch.title,
-        image: batch.image,
-        boxes: batch.boxes,
-        unitsPerBox: batch.unitsPerBox,
-        looseUnits: batch.looseUnits,
-        totalUnits: units,
-        expiry: batch.expiry,
-        costPrice: batch.costPrice ?? null,
-      } as UnlinkedWarehouseBatchView);
+
+    const catalogIds = new Set(enrichedList.map((product) => product.id));
+    const catalogBarcodes = new Set<string>();
+    for (const product of enrichedList) {
+      const code = normalizeBarcode(product.barcode || "");
+      if (code) catalogBarcodes.add(code);
     }
-    return [...unlinkedBatches, ...liveExtras];
+
+    const isAlreadyInCatalog = (batch: LiveWarehouseBatch) => {
+      if (batch.productId > 0 && catalogIds.has(batch.productId)) return true;
+      const code = normalizeBarcode(batch.barcode || "");
+      return Boolean(code) && catalogBarcodes.has(code);
+    };
+
+    const isUsable = (batch: LiveWarehouseBatch) => {
+      if (batch.hidden === true || /#wms-hidden$/i.test(batch.image || "")) return false;
+      return Math.max(0, batch.boxes) * Math.max(1, batch.unitsPerBox) + Math.max(0, batch.looseUnits) > 0;
+    };
+
+    // Group repeated lots of one EAN into a single selectable row; distinct barcodes stay distinct.
+    const groups = new Map<string, LiveWarehouseBatch[]>();
+    for (const batch of liveBatches) {
+      if (!isUsable(batch) || isAlreadyInCatalog(batch)) continue;
+      const key = normalizeBarcode(batch.barcode || "") || `batch:${batch.id}`;
+      const group = groups.get(key);
+      if (group) group.push(batch);
+      else groups.set(key, [batch]);
+    }
+
+    const rows: UnlinkedWarehouseBatchView[] = [];
+    const seenIds = new Set<string>();
+    for (const [key, group] of groups) {
+      const primary = group[0];
+      if (!primary) continue;
+      const boxes = group.reduce((sum, b) => sum + Math.max(0, b.boxes), 0);
+      const looseUnits = group.reduce((sum, b) => sum + Math.max(0, b.looseUnits), 0);
+      const unitsPerBox = Math.max(1, ...group.map((b) => Math.max(1, b.unitsPerBox || 1)));
+      rows.push({
+        id: primary.id,
+        productId: primary.productId,
+        barcode: primary.barcode,
+        title: primary.title,
+        image: primary.image,
+        boxes,
+        unitsPerBox,
+        looseUnits,
+        totalUnits: boxes * unitsPerBox + looseUnits,
+        expiry: group
+          .map((b) => (b.expiry || "").trim())
+          .filter(Boolean)
+          .sort()[0] ?? "",
+        costPrice: group.map((b) => b.costPrice).find((v) => v !== null && v !== undefined) ?? null,
+      } as UnlinkedWarehouseBatchView);
+      for (const b of group) seenIds.add(b.id);
+      if (key !== primary.id) seenIds.add(key);
+    }
+
+    // Keep any server-reported batch that the strict pass did not already produce.
+    const merged = [...rows];
+    for (const batch of unlinkedBatches) {
+      if (seenIds.has(batch.id)) continue;
+      merged.push(batch);
+    }
+    return merged;
   }, [liveBatches, unlinkedBatches, enrichedList]);
 
   const filteredUnlinkedBatches = useMemo(() => {
@@ -609,7 +669,6 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                   className="mt-1 h-4 w-4 shrink-0 accent-[#9a5d52]"
                 />
                 <Thumbnail
-                  imageKey={`row-${product.id}`}
                   src={product.image}
                   alt={product.name}
                   className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
@@ -851,7 +910,6 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                         className="mt-1 h-3.5 w-3.5 shrink-0 accent-[#9a5d52]"
                       />
                       <Thumbnail
-                        imageKey={`mob-${product.id}`}
                         src={product.image}
                         alt={product.name}
                         className="h-14 w-14 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1 ring-1 ring-[#f1e4df]"
@@ -1087,7 +1145,6 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                         className="h-4 w-4 shrink-0 accent-[#9a5d52]"
                       />
                       <Thumbnail
-                        imageKey={`pull-${batch.id}`}
                         src={batch.image}
                         alt={batch.title}
                         className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"

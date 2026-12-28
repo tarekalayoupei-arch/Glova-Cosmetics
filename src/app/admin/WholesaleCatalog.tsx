@@ -63,8 +63,6 @@ type EnrichedWholesaleRow = {
   availabilityText: string;
   /** True for rows sourced straight from the warehouse (not yet a published catalog product). */
   warehouseOnly?: boolean;
-  /** True when the stored image URL is blocked/empty and a Re-fetch Photo is offered. */
-  needsPhoto?: boolean;
 };
 
 const SAVE_DEBOUNCE_MS = 550;
@@ -73,45 +71,14 @@ const cleanImageUrl = (value: string) => (value || "").replace(/#wms-(?:hidden|a
 const cleanBarcode = (value: string) => (value || "").trim().replace(/^\s*GLV-/i, "").replace(/[\s-]+/g, "").trim();
 const compactTitleKey = (value: string) => (value || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\uac00-\ud7af]+/g, "");
 
-/* --------------------------- Product thumbnails: DIRECT-FIRST + on-error /api/image-proxy fallback */
-
-/** Hosts that refuse browser embedding and server proxying alike (Akamai / CORP same-site). */
-const BLOCKED_IMAGE_HOSTS = ["mafrservices.com", "carrefouruae.com", "carrefoursaudi.com"];
-
-/** True when a stored image URL can never render — legacy Majid Al Futtaim / Carrefour assets. */
-export function isBlockedThumbnailHost(raw: string): boolean {
-  const value = (raw || "").trim();
-  if (!/^https?:\/\//i.test(value)) return false;
-  try {
-    const host = new URL(value).hostname.toLowerCase();
-    return BLOCKED_IMAGE_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
-  } catch {
-    return false;
-  }
-}
+/* --------------------------- Product thumbnails: real stored URL, rendered directly --------------------- */
 
 /**
- * AUTO-HEAL: a legacy saved `mafrservices.com` / `carrefouruae.com` URL is treated as EMPTY instead of
- * being rendered as a broken icon, so the row can offer a one-click "Re-fetch Photo" instead.
+ * Every stored product photo is real catalog data (NUMBUZIN, VT COSMETICS, DR.ALTHEA, …) and must render.
+ * Only the internal #wms-hidden / #wms-active markers are stripped — no host is ever blocked or hidden.
  */
 export function usableThumbnailUrl(raw: string | null | undefined): string {
-  const value = (raw || "").replace(/#wms-(?:hidden|active)$/i, "").trim();
-  if (!value) return "";
-  if (isBlockedThumbnailHost(value)) return "";
-  return value;
-}
-
-const IMAGE_PROXY_PATH = "/api/image-proxy";
-
-function isExternalImageUrl(raw: string): boolean {
-  return /^https?:\/\//i.test(raw);
-}
-
-/** Second chance only: retried once after the direct URL fails, never used as the default src. */
-function imageProxyUrl(raw: string): string {
-  const src = (raw || "").trim();
-  if (!src || src.startsWith(IMAGE_PROXY_PATH) || !isExternalImageUrl(src)) return src;
-  return `${IMAGE_PROXY_PATH}?url=${encodeURIComponent(src)}`;
+  return (raw || "").replace(/#wms-(?:hidden|active)$/i, "").trim();
 }
 
 function PackageGlyph({ className }: { className: string }) {
@@ -127,9 +94,9 @@ function PackageGlyph({ className }: { className: string }) {
 }
 
 /**
- * Renders the original CDN URL first (so valid Supabase/Shopify images keep loading instantly), falls back
- * to the server proxy once when the browser blocks it (CORP / referer hotlink rules), and only then shows a
- * clean package icon instead of the broken-image glyph.
+ * Renders the item\'s real stored image (`item.image`, `item.images[0]` or the matched `batch.image`) exactly
+ * as saved, with `referrerPolicy="no-referrer"` so hotlink-guarded CDNs still load. Nothing is blocked,
+ * rewritten or overridden; a package glyph only appears when the URL is genuinely empty or fails to load.
  */
 function RateCardThumb({
   src,
@@ -142,24 +109,23 @@ function RateCardThumb({
   className: string;
   placeholderClassName: string;
 }) {
-  // Legacy cloud-blocked URLs are healed to empty up front: never even attempted, never a broken icon.
   const direct = usableThumbnailUrl(src);
-  const [stage, setStage] = useState<"direct" | "proxy" | "failed">(direct ? "direct" : "failed");
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    setStage(direct ? "direct" : "failed");
+    setFailed(false);
   }, [direct]);
 
-  if (!direct || stage === "failed") return <PackageGlyph className={placeholderClassName} />;
+  if (!direct || failed) return <PackageGlyph className={placeholderClassName} />;
 
   return (
     <img
-      src={stage === "proxy" ? imageProxyUrl(direct) : direct}
+      src={direct}
       alt={alt}
       referrerPolicy="no-referrer"
       loading="lazy"
       decoding="async"
-      onError={() => setStage((current) => (current === "direct" && isExternalImageUrl(direct) ? "proxy" : "failed"))}
+      onError={() => setFailed(true)}
       className={className}
     />
   );
@@ -1499,8 +1465,6 @@ export default function WholesaleCatalog({
   /** Live batches re-read from the operations store on mount and on every Sync Warehouse click. */
   const [liveBatches, setLiveBatches] = useState<LiveWarehouseBatch[]>([]);
   const [liveFetchedAt, setLiveFetchedAt] = useState("");
-  const [photoBusy, setPhotoBusy] = useState<Record<number, boolean>>({});
-  const [photoNotice, setPhotoNotice] = useState("");
   const [syncToast, setSyncToast] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [savingIds, setSavingIds] = useState<Record<number, boolean>>({});
@@ -1508,8 +1472,6 @@ export default function WholesaleCatalog({
   const [brandFilter, setBrandFilter] = useState("all");
   const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [exportModalOpen, setExportModalOpen] = useState(false);
-  /** Healed photo URLs from manual Re-fetch Photo clicks (keyed by row id). */
-  const [photoOverrides, setPhotoOverrides] = useState<Record<number, string>>({});
 
   const timersRef = useRef<Record<string, number>>({});
   const syncToastTimerRef = useRef<number | undefined>(undefined);
@@ -1532,39 +1494,6 @@ export default function WholesaleCatalog({
   useEffect(() => {
     void refreshLiveBatches();
   }, [refreshLiveBatches]);
-
-  /**
-   * 1-click "Re-fetch Photo": runs the barcode lookup for this row and stores the first usable image,
-   * healing legacy `mafrservices.com` / `carrefouruae.com` URLs that can never render.
-   */
-  const refetchPhoto = useCallback(
-    async (row: EnrichedWholesaleRow) => {
-      if (photoBusy[row.id]) return;
-      setPhotoBusy((prev) => ({ ...prev, [row.id]: true }));
-      setPhotoNotice("");
-      try {
-        const code = row.barcode.replace(/[^0-9A-Za-z]/g, "");
-        const res = await fetch(`/api/barcode-lookup?code=${encodeURIComponent(code || row.barcode)}`, { cache: "no-store" });
-        const data = (await res.json().catch(() => null)) as { imageUrl?: string; title?: string } | null;
-        const healed = usableThumbnailUrl(data?.imageUrl || "");
-        if (!healed) {
-          setPhotoNotice(`No open product photo found for ${row.barcode} — the lookup skipped blocked CDNs. Try again or upload one manually.`);
-          return;
-        }
-        setPhotoOverrides((prev) => ({ ...prev, [row.id]: healed }));
-        setPhotoNotice(`✓ Photo re-fetched for ${row.name}`);
-      } catch {
-        setPhotoNotice("Photo re-fetch failed — check your connection and try again.");
-      } finally {
-        setPhotoBusy((prev) => {
-          const next = { ...prev };
-          delete next[row.id];
-          return next;
-        });
-      }
-    },
-    [photoBusy],
-  );
 
   const effectiveItems = useMemo(() => {
     const byId = new Map<number, WholesaleItem>();
@@ -1699,15 +1628,12 @@ export default function WholesaleCatalog({
   );
 
   const enrichedRows = useMemo(() => {
-    const rows = buildEnrichedRows(effectiveItems, syncMap, activeWarehouseBatches);
-    // Apply healed photos from Re-fetch Photo, and auto-heal any legacy blocked URL stored in DB.
-    return rows.map((row) => {
-      const override = photoOverrides[row.id];
-      const usable = usableThumbnailUrl(override || row.image);
-      const needsPhoto = !usable;
-      return override || usable !== row.image || needsPhoto ? { ...row, image: usable, needsPhoto } : row;
-    });
-  }, [effectiveItems, syncMap, activeWarehouseBatches, photoOverrides]);
+    // Real stored photos only: show exactly what the product/batch holds.
+    return buildEnrichedRows(effectiveItems, syncMap, activeWarehouseBatches).map((row) => ({
+      ...row,
+      image: usableThumbnailUrl(row.image),
+    }));
+  }, [effectiveItems, syncMap, activeWarehouseBatches]);
   const brands = useMemo(
     () => [...new Set(enrichedRows.map((r) => r.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     [enrichedRows],
@@ -1944,17 +1870,6 @@ export default function WholesaleCatalog({
                   className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
                   placeholderClassName="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
                 />
-                  {row.needsPhoto && (
-                    <button
-                      type="button"
-                      disabled={Boolean(photoBusy[row.id])}
-                      onClick={() => void refetchPhoto(row)}
-                      title="Re-fetch an open product photo (legacy blocked CDN URLs are skipped)"
-                      className="shrink-0 rounded-full border border-[#9a5d52] bg-white px-2 py-0.5 text-[9.5px] font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
-                    >
-                      {photoBusy[row.id] ? "Fetching…" : "↻ Re-fetch Photo"}
-                    </button>
-                  )}
                 <div className="min-w-0 flex-1">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
                     {row.brand || "GLOVA"}
@@ -2162,17 +2077,6 @@ export default function WholesaleCatalog({
                         className="h-12 w-12 min-w-[48px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
                         placeholderClassName="flex h-12 w-12 min-w-[48px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
                       />
-                  {row.needsPhoto && (
-                          <button
-                            type="button"
-                            disabled={Boolean(photoBusy[row.id])}
-                            onClick={() => void refetchPhoto(row)}
-                            title="Re-fetch an open product photo (legacy blocked CDN URLs are skipped)"
-                            className="shrink-0 rounded-full border border-[#9a5d52] bg-white px-2 py-0.5 text-[9.5px] font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
-                          >
-                            {photoBusy[row.id] ? "Fetching…" : "↻ Re-fetch Photo"}
-                          </button>
-                        )}
                       <div className="min-w-0">
                         <span className="block text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
                           {row.brand || "GLOVA"}

@@ -410,10 +410,15 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
       if (key !== primary.id) seenIds.add(key);
     }
 
-    // Keep any server-reported batch that the strict pass did not already produce.
+    // The server-derived list is filtered through the SAME strict rule (no title/brand similarity), so a
+    // fallback path can never re-hide the TOCOBO shade batches.
     const merged = [...rows];
     for (const batch of unlinkedBatches) {
       if (seenIds.has(batch.id)) continue;
+      const rawAny = batch as unknown as { productId?: number };
+      if (rawAny.productId && catalogIds.has(rawAny.productId)) continue;
+      const code = normalizeBarcode(batch.barcode || "");
+      if (code && catalogBarcodes.has(code)) continue;
       merged.push(batch);
     }
     return merged;
@@ -464,7 +469,12 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
     setSelectedBatchIds(new Set());
     setPullModalOpen(true);
     setPullLoading(true);
-    void refreshWarehouseSync().finally(() => setPullLoading(false));
+    // Same live source WarehouseInventory reads from (fetchLiveWarehouseBatchesAction -> getWarehouseBatches).
+    // Awaited so newly added TOCOBO parcels are already in the list when the modal paints.
+    void refreshWarehouseSync()
+      .then(() => refreshLiveWarehouseBatches())
+      .catch(() => undefined)
+      .finally(() => setPullLoading(false));
   }
 
   function closePullFromWarehouseModal() {

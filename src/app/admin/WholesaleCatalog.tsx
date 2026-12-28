@@ -109,7 +109,7 @@ function RateCardThumb({
   className: string;
   placeholderClassName: string;
 }) {
-  const direct = usableThumbnailUrl(src);
+  const direct = usableThumbnailUrl(src); // strips only the internal #wms marker — never a URL block
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -1628,11 +1628,8 @@ export default function WholesaleCatalog({
   );
 
   const enrichedRows = useMemo(() => {
-    // Real stored photos only: show exactly what the product/batch holds.
-    return buildEnrichedRows(effectiveItems, syncMap, activeWarehouseBatches).map((row) => ({
-      ...row,
-      image: usableThumbnailUrl(row.image),
-    }));
+    // Real stored photos only: pass the batch/product image through untouched.
+    return buildEnrichedRows(effectiveItems, syncMap, activeWarehouseBatches);
   }, [effectiveItems, syncMap, activeWarehouseBatches]);
   const brands = useMemo(
     () => [...new Set(enrichedRows.map((r) => r.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),

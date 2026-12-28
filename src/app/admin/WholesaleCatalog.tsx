@@ -59,6 +59,8 @@ type EnrichedWholesaleRow = {
   resolvedAvailability: ResolvedAvailability;
   effectiveLimitedQty: number;
   availabilityText: string;
+  /** True for rows sourced straight from the warehouse (not yet a published catalog product). */
+  warehouseOnly?: boolean;
 };
 
 const SAVE_DEBOUNCE_MS = 550;
@@ -66,6 +68,71 @@ const SAVE_DEBOUNCE_MS = 550;
 const cleanImageUrl = (value: string) => (value || "").replace(/#wms-(?:hidden|active)$/i, "").trim();
 const cleanBarcode = (value: string) => (value || "").trim().replace(/^\s*GLV-/i, "").replace(/[\s-]+/g, "").trim();
 const compactTitleKey = (value: string) => (value || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\uac00-\ud7af]+/g, "");
+
+/* --------------------------- Product thumbnails: DIRECT-FIRST + on-error /api/image-proxy fallback */
+
+const IMAGE_PROXY_PATH = "/api/image-proxy";
+
+function isExternalImageUrl(raw: string): boolean {
+  return /^https?:\/\//i.test(raw);
+}
+
+/** Second chance only: retried once after the direct URL fails, never used as the default src. */
+function imageProxyUrl(raw: string): string {
+  const src = (raw || "").trim();
+  if (!src || src.startsWith(IMAGE_PROXY_PATH) || !isExternalImageUrl(src)) return src;
+  return `${IMAGE_PROXY_PATH}?url=${encodeURIComponent(src)}`;
+}
+
+function PackageGlyph({ className }: { className: string }) {
+  return (
+    <span role="img" aria-label="No product image" className={className}>
+      <svg width="58%" height="58%" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z" />
+        <path d="M3 8.5 12 14l9-5.5" />
+        <path d="M12 14v7" />
+      </svg>
+    </span>
+  );
+}
+
+/**
+ * Renders the original CDN URL first (so valid Supabase/Shopify images keep loading instantly), falls back
+ * to the server proxy once when the browser blocks it (CORP / referer hotlink rules), and only then shows a
+ * clean package icon instead of the broken-image glyph.
+ */
+function RateCardThumb({
+  src,
+  alt,
+  className,
+  placeholderClassName,
+}: {
+  src: string;
+  alt: string;
+  className: string;
+  placeholderClassName: string;
+}) {
+  const direct = (src || "").trim();
+  const [stage, setStage] = useState<"direct" | "proxy" | "failed">(direct ? "direct" : "failed");
+
+  useEffect(() => {
+    setStage(direct ? "direct" : "failed");
+  }, [direct]);
+
+  if (!direct || stage === "failed") return <PackageGlyph className={placeholderClassName} />;
+
+  return (
+    <img
+      src={stage === "proxy" ? imageProxyUrl(direct) : direct}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      decoding="async"
+      onError={() => setStage((current) => (current === "direct" && isExternalImageUrl(direct) ? "proxy" : "failed"))}
+      className={className}
+    />
+  );
+}
 
 function normalizeBarcode(code: string): string {
   const cleaned = (code || "")
@@ -846,12 +913,90 @@ function printWholesaleSheet(
   win.print();
 }
 
+type StoredBatch = WarehouseBatch & { hidden?: boolean; imageUrl?: string };
+
+/** Deterministic negative row id for warehouse-only lines so they never collide with product ids. */
+function warehouseOnlyRowId(key: string): number {
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) hash = (hash * 31 + key.charCodeAt(i)) | 0;
+  return -(Math.abs(hash) % 50_000_000) - 1;
+}
+
+/**
+ * Every ACTIVE warehouse parcel must show up in the B2B rate card, not only published retail products.
+ * Batches that match no catalog item (by productId, barcode or title) are merged in as editable rows
+ * pre-filled from the batch itself: title, barcode, image, cost, MOQ, availability and expiry.
+ */
+function buildWarehouseOnlyRows(items: WholesaleItem[], batches: StoredBatch[]): EnrichedWholesaleRow[] {
+  const groups = new Map<string, StoredBatch[]>();
+  for (const batch of batches) {
+    if (isBatchHidden(batch)) continue;
+    if (warehouseUnits(batch) <= 0) continue;
+    // Already represented by a catalog product? Then the product row covers it.
+    if (items.some((item) => findMatchingBatchesForItem(item, [batch]).length > 0)) continue;
+    const key = normalizeBarcode(batch.barcode) || `batch:${batch.id}`;
+    const group = groups.get(key);
+    if (group) group.push(batch);
+    else groups.set(key, [batch]);
+  }
+
+  const rows: EnrichedWholesaleRow[] = [];
+  for (const [key, group] of groups) {
+    const primary = group[0];
+    if (!primary) continue;
+    const unitsPerBox = Math.max(1, ...group.map((b) => Math.max(1, b.unitsPerBox || 1)));
+    const activeWarehouseUnits = group.reduce((sum, b) => sum + Math.max(0, warehouseUnits(b)), 0);
+    const costPrice = group.map((b) => b.costPrice).find((value) => value !== null && value !== undefined) ?? null;
+    const image = group.map((b) => cleanImageUrl(b.image || b.imageUrl || "")).find(Boolean) || "";
+    const expiry = group
+      .map((b) => (b.expiry || "").trim())
+      .filter(Boolean)
+      .sort()[0] ?? "";
+    const barcode = cleanBarcode(primary.barcode || "") || `WMS-${key}`;
+    const rawTitle = (primary.title || "").trim() || "Warehouse item";
+    const [brandPart, ...restParts] = rawTitle.split(/\s+·\s+|\s+/);
+    const hasSeparator = rawTitle.includes("·");
+    const name = hasSeparator && restParts.length ? rawTitle.split("·").slice(1).join("·").trim() : rawTitle;
+    const brand = hasSeparator && restParts.length ? rawTitle.split("·")[0].trim() : restParts.length ? brandPart : "";
+    const title = restParts.length ? (hasSeparator ? name : restParts.join(" ")) : rawTitle;
+    const b2bPrice = costPrice;
+    const moqLabel = `1 Box = ${unitsPerBox} pcs`;
+    const effectiveLimitedQty = activeWarehouseUnits;
+
+    rows.push({
+      id: warehouseOnlyRowId(key),
+      name: (title || rawTitle).slice(0, 240),
+      brand,
+      size: "",
+      image,
+      barcode,
+      locked: false,
+      warehouseLinked: true,
+      activeWarehouseUnits,
+      unitsPerBox,
+      moqLabel,
+      costPrice,
+      b2bPrice,
+      boxTotalPrice: b2bPrice !== null ? b2bPrice * unitsPerBox : null,
+      marginPct: null,
+      expiry,
+      availabilityMode: "auto",
+      autoAvailability: "available",
+      resolvedAvailability: "available",
+      effectiveLimitedQty,
+      availabilityText: "Available",
+      warehouseOnly: true,
+    });
+  }
+  return rows.sort((a, b) => `${a.brand} ${a.name}`.localeCompare(`${b.brand} ${b.name}`));
+}
+
 function buildEnrichedRows(
   items: WholesaleItem[],
   syncMap: Record<number, WholesaleSyncedItemState>,
   fallbackBatches: (WarehouseBatch & { hidden?: boolean; imageUrl?: string })[] = [],
 ): EnrichedWholesaleRow[] {
-  return items.map((item) => {
+  const catalogRows = items.map((item) => {
     const synced = syncMap[item.id];
     const matchedBatch =
       fallbackBatches.length > 0
@@ -933,6 +1078,12 @@ function buildEnrichedRows(
       availabilityText,
     };
   });
+
+  // Merge active warehouse parcels that have no catalog listing yet, so all 8+ WMS items always appear.
+  if (fallbackBatches.length > 0) {
+    return [...catalogRows, ...buildWarehouseOnlyRows(items, fallbackBatches)];
+  }
+  return catalogRows;
 }
 
 /* ------------------------------------------------ Pre-Export Configuration & Confirmation Modal */
@@ -1165,17 +1316,12 @@ function PreExportRateCardModal({
                     onChange={() => toggleRow(row.id)}
                     className="h-4 w-4 shrink-0 accent-[#9a5d52]"
                   />
-                  {row.image ? (
-                    <img
-                      src={row.image}
-                      alt={row.name}
-                      className="h-10 w-10 min-w-[40px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
-                    />
-                  ) : (
-                    <span className="flex h-10 w-10 min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-semibold text-[#9a5d52]">
-                      IMG
-                    </span>
-                  )}
+                  <RateCardThumb
+                    src={row.image}
+                    alt={row.name}
+                    className="h-10 w-10 min-w-[40px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
+                    placeholderClassName="flex h-10 w-10 min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-xs font-semibold text-[#2e1520]">
@@ -1421,6 +1567,8 @@ export default function WholesaleCatalog({
     }
 
     const execute = () => {
+      // Warehouse-only rows have no product id yet: the typed price stays local until it is published.
+      if (payload.productId < 0) return;
       setSavingIds((prev) => ({ ...prev, [payload.productId]: true }));
       void saveWholesaleRateCardPatch(payload).finally(() => {
         setSavingIds((prev) => {
@@ -1679,17 +1827,12 @@ export default function WholesaleCatalog({
           return (
             <article key={row.id} className="space-y-3 rounded-xl border border-[#dfc1b5]/70 bg-white p-3.5 shadow-xs">
               <div className="flex items-start gap-3">
-                {row.image ? (
-                  <img
-                    src={row.image}
-                    alt={row.name}
-                    className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
-                  />
-                ) : (
-                  <span className="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[10px] font-semibold text-[#9a5d52]">
-                    IMG
-                  </span>
-                )}
+                <RateCardThumb
+                  src={row.image}
+                  alt={row.name}
+                  className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
+                  placeholderClassName="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
+                />
                 <div className="min-w-0 flex-1">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
                     {row.brand || "GLOVA"}
@@ -1891,17 +2034,12 @@ export default function WholesaleCatalog({
                   {/* 1. Product Image + Brand & Name */}
                   <td className="min-w-[230px] px-3 py-2">
                     <div className="flex items-center gap-2.5">
-                      {row.image ? (
-                        <img
-                          src={row.image}
-                          alt={row.name}
-                          className="h-12 w-12 min-w-[48px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
-                        />
-                      ) : (
-                        <span className="flex h-12 w-12 min-w-[48px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-semibold text-[#9a5d52]">
-                          IMG
-                        </span>
-                      )}
+                      <RateCardThumb
+                        src={row.image}
+                        alt={row.name}
+                        className="h-12 w-12 min-w-[48px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
+                        placeholderClassName="flex h-12 w-12 min-w-[48px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
+                      />
                       <div className="min-w-0">
                         <span className="block text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
                           {row.brand || "GLOVA"}

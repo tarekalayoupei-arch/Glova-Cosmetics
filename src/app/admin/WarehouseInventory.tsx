@@ -49,17 +49,22 @@ function deriveInnerEanFromItf14(code: string): string | null {
 }
 
 /**
- * Routes any external product image through the server-side image proxy.
- * Supplier CDNs such as cdn.mafrservices.com send `Cross-Origin-Resource-Policy: same-site`, which makes
- * the browser refuse the <img> no matter the referrer policy — fetching it via /api/image-proxy fixes it
- * at the root. Same-origin, relative, data: and already-proxied URLs pass straight through.
+ * DIRECT-FIRST rule: render the image's own URL. Only if the browser refuses it (supplier CDNs such as
+ * cdn.mafrservices.com answer with `Cross-Origin-Resource-Policy: same-site`) do we retry ONCE through the
+ * server-side /api/image-proxy, and only then fall back to the package placeholder. Proxying everything by
+ * default previously broke valid CDN/Supabase thumbnails, so it must stay a fallback, never the default.
  */
-function proxiedImageSrc(raw: string | null | undefined): string {
+const IMAGE_PROXY_PATH = "/api/image-proxy";
+
+function isExternalImageUrl(raw: string): boolean {
+  return /^https?:\/\//i.test(raw);
+}
+
+function imageProxyUrl(raw: string): string {
   const src = (raw || "").trim();
-  if (!src) return "";
-  if (src.startsWith("/api/image-proxy")) return src;
-  if (!/^https?:\/\//i.test(src)) return src;
-  return `/api/image-proxy?url=${encodeURIComponent(src)}`;
+  if (!src || src.startsWith(IMAGE_PROXY_PATH)) return src;
+  if (!isExternalImageUrl(src)) return src;
+  return `${IMAGE_PROXY_PATH}?url=${encodeURIComponent(src)}`;
 }
 
 function barcodesMatch(a: string, b: string): boolean {
@@ -996,6 +1001,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const [addedToast, setAddedToast] = useState("");
   const addedToastTimerRef = useRef<number | undefined>(undefined);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  /** Per-thumbnail load stage: direct URL first, then one proxy retry, then the placeholder. */
+  const [imageStages, setImageStages] = useState<Record<string, "proxy" | "failed">>({});
   const pickerSearchRef = useRef<HTMLInputElement | null>(null);
   const exportSearchRef = useRef<HTMLInputElement | null>(null);
   const quickTitleRef = useRef<HTMLInputElement | null>(null);
@@ -1775,6 +1782,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setLookupStatus(null);
     setQuery("");
     setBrokenImages({});
+    setImageStages({});
   }
 
   /** Green confirmation toast; auto-dismisses after 3 seconds. */
@@ -1784,15 +1792,27 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     addedToastTimerRef.current = window.setTimeout(() => setAddedToast(""), 3000);
   }
 
-  /** Graceful package glyph when a remote CDN thumbnail is unreachable or blocked. */
-  function handleImageError(key: string) {
+  /**
+   * Direct-first failure handler: an external URL gets exactly one retry through /api/image-proxy, a
+   * same-origin/relative URL (which the proxy cannot help) and a second proxy failure both resolve to
+   * the clean package placeholder instead of re-requesting the same broken source.
+   */
+  function handleImageError(key: string, rawSrc = "") {
+    setImageStages((current) => {
+      const canProxy = isExternalImageUrl((rawSrc || "").trim());
+      if (!canProxy || current[key] === "proxy") return { ...current, [key]: "failed" };
+      return { ...current, [key]: "proxy" };
+    });
     setBrokenImages((current) => (current[key] ? current : { ...current, [key]: true }));
   }
 
   /** Package glyph used whenever a remote thumbnail is missing or failed to load. */
   function renderThumb(key: string, rawSrc: string, alt: string, className: string) {
-    const src = proxiedImageSrc(rawSrc);
-    if (!src || brokenImages[key]) {
+    const direct = (rawSrc || "").trim();
+    // Retry blocked CDN images once through the proxy before giving up on the thumbnail.
+    const src = imageProxyUrl(direct);
+    const stage = imageStages[key];
+    if (!direct || !src || stage === "failed" || (stage !== "proxy" && brokenImages[key] && !isExternalImageUrl(direct))) {
       return (
         <span
           role="img"
@@ -1809,10 +1829,12 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     }
     return (
       <img
-        src={src}
+        src={stage === "proxy" ? src : direct}
         alt={alt}
         referrerPolicy="no-referrer"
-        onError={() => handleImageError(key)}
+        loading="lazy"
+        decoding="async"
+        onError={() => handleImageError(key, direct)}
         className={`${className} object-contain`}
       />
     );
@@ -3545,16 +3567,18 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           style={{ top: hoverPreview.top, left: hoverPreview.left }}
           className="pointer-events-none fixed z-[60] flex h-[180px] w-[180px] items-center justify-center rounded-2xl border border-[#dfc1b5] bg-white p-2 shadow-2xl ring-1 ring-[#2e1520]/10"
         >
-          {brokenImages[`hover-${hoverPreview.src}`] ? (
+          {imageStages[`hover-${hoverPreview.src}`] === "failed" ? (
             <span role="img" aria-label="No product image" className="flex h-full w-full items-center justify-center rounded-xl bg-white text-[#9a5d52]">
               <svg width="40%" height="40%" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z" /><path d="M3 8.5 12 14l9-5.5" /><path d="M12 14v7" /></svg>
             </span>
           ) : (
             <img
-              src={proxiedImageSrc(hoverPreview.src)}
+              src={imageStages[`hover-${hoverPreview.src}`] === "proxy" ? imageProxyUrl(hoverPreview.src) : hoverPreview.src}
               alt={hoverPreview.title}
               referrerPolicy="no-referrer"
-              onError={() => handleImageError(`hover-${hoverPreview.src}`)}
+              loading="lazy"
+              decoding="async"
+              onError={() => handleImageError(`hover-${hoverPreview.src}`, hoverPreview.src)}
               className="h-full w-full rounded-xl bg-white object-contain"
             />
           )}

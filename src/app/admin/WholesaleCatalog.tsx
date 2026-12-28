@@ -411,6 +411,7 @@ async function renderImageUrlToPngBytes(imageUrl: string): Promise<Uint8Array | 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const element = new Image();
     if (!imageUrl.startsWith("data:") && !imageUrl.startsWith("blob:")) {
+      // anonymous + a CORS-enabled response keeps the canvas UNTAINTED so toBlob("image/png") can run.
       element.crossOrigin = "anonymous";
     }
     element.onload = () => resolve(element);
@@ -431,16 +432,68 @@ async function renderImageUrlToPngBytes(imageUrl: string): Promise<Uint8Array | 
   const drawW = Math.max(1, Math.round(naturalW * scale));
   const drawH = Math.max(1, Math.round(naturalH * scale));
   ctx.drawImage(img, Math.round((size - drawW) / 2), Math.round((size - drawH) / 2), drawW, drawH);
-  const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!pngBlob) return null;
-  return new Uint8Array(await pngBlob.arrayBuffer());
+  // Excel only accepts png/jpeg: rasterizing here converts WebP/AVIF/SVG into real PNG bytes.
+  try {
+    const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (pngBlob) return new Uint8Array(await pngBlob.arrayBuffer());
+  } catch {
+    /* Tainted canvas (SecurityError) or unsupported type - fall through to the data URL attempt. */
+  }
+  try {
+    const dataUrl = canvas.toDataURL("image/png");
+    const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    if (base64 && dataUrl.startsWith("data:image/png")) {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
+/** Same-origin assets load untainted as-is; anything else must come back with CORS headers. */
+function isSameOriginUrl(absoluteUrl: string): boolean {
+  return typeof window !== "undefined" && absoluteUrl.startsWith(window.location.origin);
+}
+
+/** /api/image-proxy?url=...&format=png : CORS-enabled, correct content-type, WebP-tolerant. */
+function proxyPngUrl(absoluteUrl: string): string {
+  return `/api/image-proxy?url=${encodeURIComponent(absoluteUrl)}&format=png`;
+}
+
+async function rasterizeObjectUrl(fetchUrl: string): Promise<Uint8Array | null> {
+  const response = await fetch(fetchUrl, { mode: "cors", credentials: "omit", cache: "force-cache" });
+  if (!response.ok) return null;
+  const blob = await response.blob();
+  if (!blob.size) return null;
+  // A blob: URL is same-origin by definition, so the canvas stays untainted for every image format
+  // the browser can decode - including image/webp coming from supplier CDNs.
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    return await renderImageUrlToPngBytes(objectUrl);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Loads ANY stored product image and returns real PNG bytes (Excel-compatible) - or null.
+ *
+ * Root cause of the "—" cells: the old code fetched the supplier URL directly. CDNs that omit
+ * `Access-Control-Allow-Origin: *` broke the fetch outright, and ones that allowed the <img> but not CORS
+ * TAINTED the canvas so `canvas.toBlob("image/png")` threw SecurityError; `.webp` assets additionally have
+ * no Excel-compatible raw encoding. Same-origin assets are read directly; everything else goes through
+ * /api/image-proxy (which always answers with `Access-Control-Allow-Origin: *`), is re-wrapped as a blob
+ * URL so the canvas can never be tainted, and is rasterized to PNG - so WebP/JPEG/AVIF/SVG all export.
+ */
 async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
   const absoluteUrl = toAbsoluteImageUrl(src);
   if (!absoluteUrl) return null;
 
-  if (absoluteUrl.startsWith("data:")) {
+  if (absoluteUrl.startsWith("data:") || absoluteUrl.startsWith("blob:")) {
     try {
       return await renderImageUrlToPngBytes(absoluteUrl);
     } catch {
@@ -448,43 +501,26 @@ async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
     }
   }
 
-  const isSameOrigin =
-    typeof window !== "undefined" && absoluteUrl.startsWith(window.location.origin);
+  const attempts: string[] = isSameOriginUrl(absoluteUrl)
+    ? [absoluteUrl, proxyPngUrl(absoluteUrl)]
+    : [proxyPngUrl(absoluteUrl), absoluteUrl];
 
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 4500);
-  try {
-    const response = await fetch(absoluteUrl, {
-      credentials: isSameOrigin ? "same-origin" : "omit",
-      signal: controller.signal,
-    });
-    if (response.ok) {
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      try {
-        const bytes = await renderImageUrlToPngBytes(objectUrl);
-        if (bytes) return bytes;
-      } finally {
-        URL.revokeObjectURL(objectUrl);
-      }
-    }
-  } catch {
-    /* Fall through to server-side proxy for external CDN URLs that block client CORS */
-  } finally {
-    window.clearTimeout(timeout);
-  }
-
-  if (!isSameOrigin && /^https?:\/\//i.test(absoluteUrl)) {
+  for (const attempt of attempts) {
     try {
-      const dataUrl = await fetchImageAsDataUrl(absoluteUrl);
-      if (dataUrl) {
-        return await renderImageUrlToPngBytes(dataUrl);
-      }
+      const bytes = await rasterizeObjectUrl(attempt);
+      if (bytes && bytes.length > 0) return bytes;
     } catch {
-      return null;
+      /* Try the next source. */
     }
   }
 
+  // Last resort: server-side fetch of the original URL returned as a data URL (no browser CORS at all).
+  try {
+    const dataUrl = await fetchImageAsDataUrl(absoluteUrl);
+    if (dataUrl) return await renderImageUrlToPngBytes(dataUrl);
+  } catch {
+    return null;
+  }
   return null;
 }
 
@@ -912,6 +948,24 @@ function printWholesaleSheet(
 
 type StoredBatch = WarehouseBatch & { hidden?: boolean; imageUrl?: string };
 
+/**
+ * A warehouse batch is considered already listed ONLY when it carries a catalog productId that exists, or
+ * its normalized barcode equals a listed product's normalized barcode (both non-empty). Deliberately free
+ * of any title/brand fuzzy matching.
+ */
+function isBatchListedStrictly(
+  batch: WarehouseBatch & { hidden?: boolean; imageUrl?: string },
+  items: WholesaleItem[],
+): boolean {
+  const batchCode = normalizeBarcode(batch.barcode || "");
+  for (const item of items) {
+    if (batch.productId > 0 && batch.productId === item.id) return true;
+    const itemCode = normalizeBarcode(item.barcode || "");
+    if (batchCode && itemCode && batchCode === itemCode) return true;
+  }
+  return false;
+}
+
 /** Deterministic negative row id for warehouse-only lines so they never collide with product ids. */
 function warehouseOnlyRowId(key: string): number {
   let hash = 0;
@@ -928,9 +982,11 @@ function buildWarehouseOnlyRows(items: WholesaleItem[], batches: StoredBatch[]):
   const groups = new Map<string, StoredBatch[]>();
   for (const batch of batches) {
     if (isBatchHidden(batch)) continue;
+    // Near-expiry / expired parcels are STILL shown - only a truly empty parcel is skipped.
     if (warehouseUnits(batch) <= 0) continue;
-    // Already represented by a catalog product? Then the product row covers it.
-    if (items.some((item) => findMatchingBatchesForItem(item, [batch]).length > 0)) continue;
+    // STRICT LINK CHECK: productId or exact normalized barcode ONLY. Title/brand similarity is never
+    // used here, otherwise every same-titled shade (e.g. the 7 TOCOBO lots) collapses onto one product.
+    if (isBatchListedStrictly(batch, items)) continue;
     const key = normalizeBarcode(batch.barcode) || `batch:${batch.id}`;
     const group = groups.get(key);
     if (group) group.push(batch);

@@ -233,6 +233,22 @@ function buildGoogleUrl(code: string): string {
   return `https://www.google.com/search?q=${encodeURIComponent(code)}`;
 }
 
+/**
+ * Akamai-protected storefronts that refuse BOTH server proxying and browser hotlinking (they answer
+ * 403 / CORP same-site for every request). A product image from these hosts is useless in the WMS, so
+ * skip it and take the next open CDN candidate (Amazon, Noon, Olive Young, YesStyle, iHerb, ...) instead.
+ */
+const BLOCKED_IMAGE_CDN_HOSTS = ["mafrservices.com", "carrefouruae.com"];
+
+function isBlockedImageCdn(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return BLOCKED_IMAGE_CDN_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeImageUrl(url: unknown): string {
   if (typeof url !== "string") return "";
   const trimmed = url.trim();
@@ -241,6 +257,8 @@ function sanitizeImageUrl(url: unknown): string {
   if (/(?:favicon|sprite|spacer|1x1|pixel\.gif|logo[-_.]?(?:header|footer|small|dark|light)?\.)/i.test(trimmed)) {
     return "";
   }
+  // Skip blocked CDNs here so every picker (Serper images, thumbnails, shopping, organic, UPC) benefits.
+  if (isBlockedImageCdn(trimmed)) return "";
   return trimmed;
 }
 

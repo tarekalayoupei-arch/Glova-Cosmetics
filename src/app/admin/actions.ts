@@ -766,6 +766,19 @@ export type UnlinkedWarehouseBatchView = {
   expiry: string;
 };
 
+export type LiveWarehouseBatch = WarehouseBatch & { hidden?: boolean; imageUrl?: string };
+
+/**
+ * ROOT-CAUSE FIX for stale warehouse data: reads the newest batches straight from the operations store on
+ * every call (no page-prop cache), so newly scanned/added parcels show up immediately in
+ * `WholesaleCatalog` and in the `Pull from Warehouse` modal.
+ */
+export async function fetchLiveWarehouseBatchesAction(): Promise<{ batches: LiveWarehouseBatch[]; fetchedAt: string }> {
+  await guard(["super", "warehouse", "b2b"]);
+  const raw = (await getWarehouseBatches()) as LiveWarehouseBatch[];
+  return { batches: raw, fetchedAt: new Date().toISOString() };
+}
+
 export async function getProductsWarehouseSyncState(): Promise<{
   meta: Record<number, ProductCatalogMeta>;
   syncedStocks: Record<number, number>;

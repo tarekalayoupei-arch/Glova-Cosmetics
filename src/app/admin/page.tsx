@@ -75,6 +75,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const allowed = candidate === "warehouse" ? actor.role !== "b2b" : candidate === "wholesale" ? actor.role !== "warehouse" : candidate === "team" ? actor.role === "super" : canAccess(actor.role, candidate);
   const tab = allowed ? candidate : actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview";
   const editId = params.edit ? Number(params.edit) : undefined;
+  // Batches are re-read on every render (dynamic page, no cache) so freshly scanned parcels are never stale.
   const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit, warehouseBatches, catalogMetaRows] = await Promise.all([
     getSettings(),
     getAllProducts(),

@@ -7,6 +7,7 @@ import { useFormStatus } from "react-dom";
 import {
   bulkProducts,
   deleteProduct,
+  fetchLiveWarehouseBatchesAction,
   getProductInventoryInsights,
   getProductVideoUrl,
   getProductsWarehouseSyncState,
@@ -14,9 +15,9 @@ import {
   quickEditProduct,
   toggleProductLock,
 } from "./actions";
-import type { ProductCatalogMeta, ProductInventoryInsight, UnlinkedWarehouseBatchView } from "./actions";
+import type { LiveWarehouseBatch, ProductCatalogMeta, ProductInventoryInsight, UnlinkedWarehouseBatchView } from "./actions";
 import ExportCsv from "./ExportCsv";
-import { WholesalePrintButton } from "./WholesaleCatalog";
+import { WholesalePrintButton, usableThumbnailUrl } from "./WholesaleCatalog";
 
 export type ProductRow = {
   id: number;
@@ -75,6 +76,37 @@ function dispatchStockBadge(count: number) {
   }
 }
 
+/**
+ * Auto-healing thumbnail: legacy `mafrservices.com` / `carrefouruae.com` URLs stored in the DB are treated
+ * as EMPTY (never a broken icon); the direct URL is tried first, then one server-proxy retry, then a glyph.
+ */
+function Thumbnail({ src, alt, className, placeholderClassName, imageKey }: { src: string; alt: string; className: string; placeholderClassName: string; imageKey: string }) {
+  const [stage, setStage] = useState<"direct" | "proxy" | "failed">(src ? "direct" : "failed");
+  useEffect(() => setStage(src ? "direct" : "failed"), [src]);
+  const direct = usableThumbnailUrl(src);
+  if (!direct || stage === "failed") {
+    return (
+      <span role="img" aria-label="No product image" className={placeholderClassName}>
+        <svg width="55%" height="55%" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z" /><path d="M3 8.5 12 14l9-5.5" /><path d="M12 14v7" />
+        </svg>
+      </span>
+    );
+  }
+  const proxy = `/api/image-proxy?url=${encodeURIComponent(direct)}`;
+  return (
+    <img
+      src={stage === "proxy" ? proxy : direct}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      decoding="async"
+      onError={() => setStage((current) => (current === "direct" && /^https?:\/\//i.test(direct) ? "proxy" : "failed"))}
+      className={className}
+    />
+  );
+}
+
 function formatAed(fils: number | null | undefined): string {
   if (fils == null) return "—";
   return `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -102,6 +134,8 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
 
   // Pull from Warehouse modal state
   const [unlinkedBatches, setUnlinkedBatches] = useState<UnlinkedWarehouseBatchView[]>([]);
+  /** Freshest batches straight from the operations store (never the stale page prop). */
+  const [liveBatches, setLiveBatches] = useState<LiveWarehouseBatch[]>([]);
   const [pullModalOpen, setPullModalOpen] = useState(false);
   const [pullLoading, setPullLoading] = useState(false);
   const [pullQuery, setPullQuery] = useState("");
@@ -121,15 +155,26 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
     }
   }, []);
 
+  const refreshLiveWarehouseBatches = useCallback(async () => {
+    try {
+      const res = await fetchLiveWarehouseBatchesAction();
+      setLiveBatches(res.batches);
+      return res.batches;
+    } catch {
+      return [] as LiveWarehouseBatch[];
+    }
+  }, []);
+
   const refreshWarehouseSync = useCallback(async () => {
     void refreshInventoryInsights();
+    void refreshLiveWarehouseBatches();
     const snapshot = await getProductsWarehouseSyncState();
     setCatalogMeta(snapshot.meta);
     setSyncedStocks(snapshot.syncedStocks);
     setUnlinkedBatches(snapshot.unlinkedBatches);
     dispatchStockBadge(snapshot.activeLowStockCount);
     return snapshot;
-  }, [refreshInventoryInsights]);
+  }, [refreshInventoryInsights, refreshLiveWarehouseBatches]);
 
   useEffect(() => {
     let active = true;
@@ -284,15 +329,45 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
     });
   }, [shown, query, brand, category, stock, sortBy]);
 
+  /** Live server batches merged with the server-computed unlinked list, so a just-scanned parcel shows
+   *  up in Pull from Warehouse immediately instead of waiting for the next page render. */
+  const effectiveUnlinkedBatches = useMemo(() => {
+    if (liveBatches.length === 0) return unlinkedBatches;
+    const seen = new Set(unlinkedBatches.map((batch) => batch.id));
+    const linkedIds = new Set(enrichedList.map((product) => product.id));
+    const liveExtras: UnlinkedWarehouseBatchView[] = [];
+    for (const batch of liveBatches) {
+      const hidden = batch.hidden === true || /#wms-hidden$/i.test(batch.image || "");
+      const units = Math.max(0, batch.boxes) * Math.max(1, batch.unitsPerBox) + Math.max(0, batch.looseUnits);
+      if (hidden || units <= 0) continue;
+      if (seen.has(batch.id)) continue;
+      if (batch.productId > 0 && linkedIds.has(batch.productId)) continue;
+      liveExtras.push({
+        id: batch.id,
+        productId: batch.productId,
+        barcode: batch.barcode,
+        title: batch.title,
+        image: batch.image,
+        boxes: batch.boxes,
+        unitsPerBox: batch.unitsPerBox,
+        looseUnits: batch.looseUnits,
+        totalUnits: units,
+        expiry: batch.expiry,
+        costPrice: batch.costPrice ?? null,
+      } as UnlinkedWarehouseBatchView);
+    }
+    return [...unlinkedBatches, ...liveExtras];
+  }, [liveBatches, unlinkedBatches, enrichedList]);
+
   const filteredUnlinkedBatches = useMemo(() => {
     const wanted = pullQuery.trim().toLowerCase();
-    if (!wanted) return unlinkedBatches;
+    if (!wanted) return effectiveUnlinkedBatches;
     const tokens = wanted.split(/\s+/).filter(Boolean);
-    return unlinkedBatches.filter((batch) => {
+    return effectiveUnlinkedBatches.filter((batch) => {
       const haystack = `${batch.title} ${batch.barcode} ${batch.totalUnits}`.toLowerCase();
       return tokens.every((token) => haystack.includes(token));
     });
-  }, [unlinkedBatches, pullQuery]);
+  }, [effectiveUnlinkedBatches, pullQuery]);
 
   const toggle = (id: number) => setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
 
@@ -533,13 +608,13 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                   onChange={() => toggle(product.id)}
                   className="mt-1 h-4 w-4 shrink-0 accent-[#9a5d52]"
                 />
-                {product.image ? (
-                  <img src={product.image} alt="" className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1" />
-                ) : (
-                  <span className="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[10px] font-medium text-[#9a5d52]">
-                    IMG
-                  </span>
-                )}
+                <Thumbnail
+                  imageKey={`row-${product.id}`}
+                  src={product.image}
+                  alt={product.name}
+                  className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
+                  placeholderClassName="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
+                />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <p className="line-clamp-2 text-xs font-semibold leading-4 text-[#2e1520]">{product.name}</p>
@@ -775,11 +850,13 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                         onChange={() => toggle(product.id)}
                         className="mt-1 h-3.5 w-3.5 shrink-0 accent-[#9a5d52]"
                       />
-                      {product.image ? (
-                        <img src={product.image} alt="" className="h-14 w-14 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1 ring-1 ring-[#f1e4df]" />
-                      ) : (
-                        <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-[#fdf0eb] text-[9px] font-medium text-[#9a5d52] ring-1 ring-[#f1e4df]">IMG</span>
-                      )}
+                      <Thumbnail
+                        imageKey={`mob-${product.id}`}
+                        src={product.image}
+                        alt={product.name}
+                        className="h-14 w-14 shrink-0 rounded-lg bg-[#fdf0eb] object-contain p-1 ring-1 ring-[#f1e4df]"
+                        placeholderClassName="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-[#fdf0eb] text-[#9a5d52] ring-1 ring-[#f1e4df]"
+                      />
                       <div className="min-w-0 flex-1">
                         <p className="line-clamp-2 text-[12.5px] font-semibold leading-snug text-[#2e1520]">{product.name}</p>
                         {product.nameAr && <p className="truncate text-[10.5px] text-[#6b5a56]" dir="rtl" lang="ar">{product.nameAr}</p>}
@@ -1009,17 +1086,13 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                         onChange={() => toggleBatchSelection(batch.id)}
                         className="h-4 w-4 shrink-0 accent-[#9a5d52]"
                       />
-                      {batch.image ? (
-                        <img
-                          src={batch.image}
-                          alt={batch.title}
-                          className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
-                        />
-                      ) : (
-                        <span className="flex h-11 w-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">
-                          IMG
-                        </span>
-                      )}
+                      <Thumbnail
+                        imageKey={`pull-${batch.id}`}
+                        src={batch.image}
+                        alt={batch.title}
+                        className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
+                        placeholderClassName="flex h-11 w-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
+                      />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-semibold text-[#2e1520]">{batch.title}</p>
                         <p className="mt-0.5 truncate font-mono text-[11px] text-[#6b5a56]">

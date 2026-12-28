@@ -6,11 +6,13 @@ import type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { warehouseUnits } from "@/lib/warehouse-utils";
 import {
   fetchImageAsDataUrl,
+  fetchLiveWarehouseBatchesAction,
   getWholesaleRateCardState,
   saveWholesaleRateCardPatch,
   syncWholesaleFromWarehouse,
 } from "./actions";
 import type {
+  LiveWarehouseBatch,
   WholesaleAvailabilityMode,
   WholesaleSyncedItemState,
 } from "./actions";
@@ -61,6 +63,8 @@ type EnrichedWholesaleRow = {
   availabilityText: string;
   /** True for rows sourced straight from the warehouse (not yet a published catalog product). */
   warehouseOnly?: boolean;
+  /** True when the stored image URL is blocked/empty and a Re-fetch Photo is offered. */
+  needsPhoto?: boolean;
 };
 
 const SAVE_DEBOUNCE_MS = 550;
@@ -70,6 +74,32 @@ const cleanBarcode = (value: string) => (value || "").trim().replace(/^\s*GLV-/i
 const compactTitleKey = (value: string) => (value || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\uac00-\ud7af]+/g, "");
 
 /* --------------------------- Product thumbnails: DIRECT-FIRST + on-error /api/image-proxy fallback */
+
+/** Hosts that refuse browser embedding and server proxying alike (Akamai / CORP same-site). */
+const BLOCKED_IMAGE_HOSTS = ["mafrservices.com", "carrefouruae.com", "carrefoursaudi.com"];
+
+/** True when a stored image URL can never render — legacy Majid Al Futtaim / Carrefour assets. */
+export function isBlockedThumbnailHost(raw: string): boolean {
+  const value = (raw || "").trim();
+  if (!/^https?:\/\//i.test(value)) return false;
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return BLOCKED_IMAGE_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * AUTO-HEAL: a legacy saved `mafrservices.com` / `carrefouruae.com` URL is treated as EMPTY instead of
+ * being rendered as a broken icon, so the row can offer a one-click "Re-fetch Photo" instead.
+ */
+export function usableThumbnailUrl(raw: string | null | undefined): string {
+  const value = (raw || "").replace(/#wms-(?:hidden|active)$/i, "").trim();
+  if (!value) return "";
+  if (isBlockedThumbnailHost(value)) return "";
+  return value;
+}
 
 const IMAGE_PROXY_PATH = "/api/image-proxy";
 
@@ -112,7 +142,8 @@ function RateCardThumb({
   className: string;
   placeholderClassName: string;
 }) {
-  const direct = (src || "").trim();
+  // Legacy cloud-blocked URLs are healed to empty up front: never even attempted, never a broken icon.
+  const direct = usableThumbnailUrl(src);
   const [stage, setStage] = useState<"direct" | "proxy" | "failed">(direct ? "direct" : "failed");
 
   useEffect(() => {
@@ -932,16 +963,9 @@ function buildWarehouseOnlyRows(items: WholesaleItem[], batches: StoredBatch[]):
   for (const batch of batches) {
     if (isBatchHidden(batch)) continue;
     if (warehouseUnits(batch) <= 0) continue;
-    const batchBarcodeKey = normalizeBarcode(batch.barcode);
-    // Match a catalog row strictly by productId or normalized barcode. Title matching is deliberately
-    // avoided here: it falsely hides distinct parcels that share a generic product name.
-    const linkedToCatalog = items.some((item) => {
-      if (batch.productId > 0 && batch.productId === item.id) return true;
-      const itemBarcodeKey = normalizeBarcode(item.barcode || "");
-      return Boolean(batchBarcodeKey && itemBarcodeKey && batchBarcodeKey === itemBarcodeKey);
-    });
-    if (linkedToCatalog) continue;
-    const key = batchBarcodeKey || `batch:${batch.id}`;
+    // Already represented by a catalog product? Then the product row covers it.
+    if (items.some((item) => findMatchingBatchesForItem(item, [batch]).length > 0)) continue;
+    const key = normalizeBarcode(batch.barcode) || `batch:${batch.id}`;
     const group = groups.get(key);
     if (group) group.push(batch);
     else groups.set(key, [batch]);
@@ -961,11 +985,11 @@ function buildWarehouseOnlyRows(items: WholesaleItem[], batches: StoredBatch[]):
       .sort()[0] ?? "";
     const barcode = cleanBarcode(primary.barcode || "") || `WMS-${key}`;
     const rawTitle = (primary.title || "").trim() || "Warehouse item";
-    // Pre-fill the exact warehouse title. Only split a brand off when the batch title uses " · ".
+    const [brandPart, ...restParts] = rawTitle.split(/\s+·\s+|\s+/);
     const hasSeparator = rawTitle.includes("·");
-    const titleParts = hasSeparator ? rawTitle.split("·") : [];
-    const brand = hasSeparator ? titleParts.shift()?.trim() || "" : "";
-    const title = hasSeparator ? titleParts.join("·").trim() || rawTitle : rawTitle;
+    const name = hasSeparator && restParts.length ? rawTitle.split("·").slice(1).join("·").trim() : rawTitle;
+    const brand = hasSeparator && restParts.length ? rawTitle.split("·")[0].trim() : restParts.length ? brandPart : "";
+    const title = restParts.length ? (hasSeparator ? name : restParts.join(" ")) : rawTitle;
     const b2bPrice = costPrice;
     const moqLabel = `1 Box = ${unitsPerBox} pcs`;
     const effectiveLimitedQty = activeWarehouseUnits;
@@ -1468,16 +1492,15 @@ export default function WholesaleCatalog({
 }) {
   const router = useRouter();
   const [syncedItems, setSyncedItems] = useState<WholesaleItem[] | null>(null);
-  const [warehouseBatches, setWarehouseBatches] = useState<WarehouseBatch[]>(initialBatches);
   const [syncMap, setSyncMap] = useState<Record<number, WholesaleSyncedItemState>>(() =>
     deriveInitialFromBatches(items, initialBatches),
   );
-
-  // Server refresh (after ↻ Sync Warehouse) delivers the full live batch list — keep the grid in sync.
-  useEffect(() => {
-    setWarehouseBatches(initialBatches);
-  }, [initialBatches]);
   const [syncingWarehouse, setSyncingWarehouse] = useState(false);
+  /** Live batches re-read from the operations store on mount and on every Sync Warehouse click. */
+  const [liveBatches, setLiveBatches] = useState<LiveWarehouseBatch[]>([]);
+  const [liveFetchedAt, setLiveFetchedAt] = useState("");
+  const [photoBusy, setPhotoBusy] = useState<Record<number, boolean>>({});
+  const [photoNotice, setPhotoNotice] = useState("");
   const [syncToast, setSyncToast] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [savingIds, setSavingIds] = useState<Record<number, boolean>>({});
@@ -1485,18 +1508,72 @@ export default function WholesaleCatalog({
   const [brandFilter, setBrandFilter] = useState("all");
   const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  /** Healed photo URLs from manual Re-fetch Photo clicks (keyed by row id). */
+  const [photoOverrides, setPhotoOverrides] = useState<Record<number, string>>({});
 
   const timersRef = useRef<Record<string, number>>({});
   const syncToastTimerRef = useRef<number | undefined>(undefined);
 
-  const effectiveItems = useMemo(() => {
-    if (!syncedItems) return items;
-    const byId = new Map<number, WholesaleItem>(syncedItems.map((it) => [it.id, it]));
-    for (const it of items) {
-      if (!byId.has(it.id)) byId.set(it.id, it);
+  // Active catalog products only: locked / hidden catalog entries never reach the B2B rate card.
+  const activeCatalogItems = useMemo(() => items.filter((item) => !item.locked), [items]);
+
+  /** Direct server-action read of the newest batches — bypasses any stale page prop entirely. */
+  const refreshLiveBatches = useCallback(async () => {
+    try {
+      const res = await fetchLiveWarehouseBatchesAction();
+      setLiveBatches(res.batches);
+      setLiveFetchedAt(res.fetchedAt);
+      return res.batches;
+    } catch {
+      return [] as LiveWarehouseBatch[];
     }
+  }, []);
+
+  useEffect(() => {
+    void refreshLiveBatches();
+  }, [refreshLiveBatches]);
+
+  /**
+   * 1-click "Re-fetch Photo": runs the barcode lookup for this row and stores the first usable image,
+   * healing legacy `mafrservices.com` / `carrefouruae.com` URLs that can never render.
+   */
+  const refetchPhoto = useCallback(
+    async (row: EnrichedWholesaleRow) => {
+      if (photoBusy[row.id]) return;
+      setPhotoBusy((prev) => ({ ...prev, [row.id]: true }));
+      setPhotoNotice("");
+      try {
+        const code = row.barcode.replace(/[^0-9A-Za-z]/g, "");
+        const res = await fetch(`/api/barcode-lookup?code=${encodeURIComponent(code || row.barcode)}`, { cache: "no-store" });
+        const data = (await res.json().catch(() => null)) as { imageUrl?: string; title?: string } | null;
+        const healed = usableThumbnailUrl(data?.imageUrl || "");
+        if (!healed) {
+          setPhotoNotice(`No open product photo found for ${row.barcode} — the lookup skipped blocked CDNs. Try again or upload one manually.`);
+          return;
+        }
+        setPhotoOverrides((prev) => ({ ...prev, [row.id]: healed }));
+        setPhotoNotice(`✓ Photo re-fetched for ${row.name}`);
+      } catch {
+        setPhotoNotice("Photo re-fetch failed — check your connection and try again.");
+      } finally {
+        setPhotoBusy((prev) => {
+          const next = { ...prev };
+          delete next[row.id];
+          return next;
+        });
+      }
+    },
+    [photoBusy],
+  );
+
+  const effectiveItems = useMemo(() => {
+    const byId = new Map<number, WholesaleItem>();
+    // Saved/synced server state first, then any active catalog product it does not contain yet — so the
+    // grid never depends on what was previously saved in the rate-card state.
+    for (const it of syncedItems ?? []) if (!it.locked && !byId.has(it.id)) byId.set(it.id, it);
+    for (const it of activeCatalogItems) if (!byId.has(it.id)) byId.set(it.id, it);
     return Array.from(byId.values());
-  }, [items, syncedItems]);
+  }, [activeCatalogItems, syncedItems]);
 
   const handleSyncWarehouse = useCallback(async () => {
     if (syncingWarehouse) return;
@@ -1505,11 +1582,9 @@ export default function WholesaleCatalog({
     window.clearTimeout(syncToastTimerRef.current);
     try {
       const result = await syncWholesaleFromWarehouse();
+      await refreshLiveBatches();
       setSyncedItems(result.items);
       setSyncMap(result.state);
-      // `result.items` now contains the synced warehouse lines; re-merge every active batch on the next
-      // refresh so no saved retail-only rate-card state can hide warehouse stock.
-      setWarehouseBatches((current) => [...current]);
       setDrafts({});
       setSyncToast("✓ Synced with Warehouse");
       syncToastTimerRef.current = window.setTimeout(() => setSyncToast(""), 3000);
@@ -1614,10 +1689,25 @@ export default function WholesaleCatalog({
     });
   }
 
-  const enrichedRows = useMemo(
-    () => buildEnrichedRows(effectiveItems, syncMap, warehouseBatches),
-    [effectiveItems, syncMap, warehouseBatches],
+  // EVERY active warehouse batch (not hidden, stock > 0) is considered when building the rows, so an
+  // unlinked parcel always appears even if the saved rate-card state only held retail products.
+  const batchSource = liveBatches.length > 0 ? liveBatches : initialBatches;
+
+  const activeWarehouseBatches = useMemo(
+    () => batchSource.filter((batch) => !isBatchHidden(batch) && warehouseUnits(batch) > 0),
+    [batchSource],
   );
+
+  const enrichedRows = useMemo(() => {
+    const rows = buildEnrichedRows(effectiveItems, syncMap, activeWarehouseBatches);
+    // Apply healed photos from Re-fetch Photo, and auto-heal any legacy blocked URL stored in DB.
+    return rows.map((row) => {
+      const override = photoOverrides[row.id];
+      const usable = usableThumbnailUrl(override || row.image);
+      const needsPhoto = !usable;
+      return override || usable !== row.image || needsPhoto ? { ...row, image: usable, needsPhoto } : row;
+    });
+  }, [effectiveItems, syncMap, activeWarehouseBatches, photoOverrides]);
   const brands = useMemo(
     () => [...new Set(enrichedRows.map((r) => r.brand.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     [enrichedRows],
@@ -1737,6 +1827,11 @@ export default function WholesaleCatalog({
             </span>
             <span>{syncingWarehouse ? "Syncing..." : "Sync Warehouse"}</span>
           </button>
+          {activeWarehouseBatches.length > 0 && (
+            <span className="text-[10px] font-medium text-[#6b5a56]" title={liveFetchedAt ? `Live batches read from server at ${liveFetchedAt}` : "Warehouse batches"}>
+              {activeWarehouseBatches.length} active warehouse {activeWarehouseBatches.length === 1 ? "batch" : "batches"} live
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setExportModalOpen(true)}
@@ -1849,6 +1944,17 @@ export default function WholesaleCatalog({
                   className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
                   placeholderClassName="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
                 />
+                  {row.needsPhoto && (
+                    <button
+                      type="button"
+                      disabled={Boolean(photoBusy[row.id])}
+                      onClick={() => void refetchPhoto(row)}
+                      title="Re-fetch an open product photo (legacy blocked CDN URLs are skipped)"
+                      className="shrink-0 rounded-full border border-[#9a5d52] bg-white px-2 py-0.5 text-[9.5px] font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
+                    >
+                      {photoBusy[row.id] ? "Fetching…" : "↻ Re-fetch Photo"}
+                    </button>
+                  )}
                 <div className="min-w-0 flex-1">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
                     {row.brand || "GLOVA"}
@@ -2056,6 +2162,17 @@ export default function WholesaleCatalog({
                         className="h-12 w-12 min-w-[48px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-1"
                         placeholderClassName="flex h-12 w-12 min-w-[48px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[#9a5d52]"
                       />
+                  {row.needsPhoto && (
+                          <button
+                            type="button"
+                            disabled={Boolean(photoBusy[row.id])}
+                            onClick={() => void refetchPhoto(row)}
+                            title="Re-fetch an open product photo (legacy blocked CDN URLs are skipped)"
+                            className="shrink-0 rounded-full border border-[#9a5d52] bg-white px-2 py-0.5 text-[9.5px] font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-50"
+                          >
+                            {photoBusy[row.id] ? "Fetching…" : "↻ Re-fetch Photo"}
+                          </button>
+                        )}
                       <div className="min-w-0">
                         <span className="block text-[10px] font-bold uppercase tracking-wider text-[#9a5d52]">
                           {row.brand || "GLOVA"}

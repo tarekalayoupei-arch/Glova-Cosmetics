@@ -75,11 +75,33 @@ export async function OPTIONS() {
   return new Response(null, { status: 204, headers: CORS_HEADERS });
 }
 
+/**
+ * SERVER-SIDE PNG CONVERSION (`?format=png`) — the permanent fix for Excel thumbnails.
+ *
+ * Browser-side `<canvas>` rasterization still missed rows (NUMBUZIN, VT COSMETICS, DR.ALTHEA, CELIMAX):
+ * `new Image()` can fail to decode certain .avif/.webp builds, and a cross-origin response without a CORS
+ * header taints the canvas so `toDataURL("image/png")` throws SecurityError. Decoding on the server with
+ * sharp removes both failure classes entirely: libvips decodes every supplier format (JPEG, PNG, WebP,
+ * AVIF, GIF, SVG, TIFF) and always re-encodes to a clean 120x120 PNG on a white matte, which is exactly
+ * what Excel requires.
+ */
+async function convertToPng(bytes: Uint8Array): Promise<Buffer | null> {
+  try {
+    const sharp = (await import("sharp")).default;
+    return await sharp(Buffer.from(bytes), { animated: false, failOn: "none" })
+      .resize(120, 120, { fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 } })
+      .png()
+      .toBuffer();
+  } catch {
+    // Corrupt payload, unsupported vector or a sharp native failure: caller answers 422 cleanly.
+    return null;
+  }
+}
+
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const target = safeImageUrl(params.get("url"));
-  // ?format=png = caller wants PNG bytes for spreadsheet embedding. The payload is always returned with
-  // CORS enabled + correct content-type so the browser can untainted-rasterize WebP/JPEG to PNG.
+  // ?format=png = spreadsheet embedding: the server returns ready-to-embed PNG bytes, no browser canvas.
   const wantsPng = (params.get("format") || "").toLowerCase() === "png";
   if (!target) return failure("Invalid image URL.", 400);
 
@@ -87,11 +109,11 @@ export async function GET(request: Request) {
     const upstream = await fetch(target.toString(), {
       method: "GET",
       redirect: "follow",
-      // Never let a slow or black-holing supplier CDN stall an export batch.
-      signal: AbortSignal.timeout(12_000),
+      // Export batches run many of these at once, so never let a black-holing CDN stall the request.
+      signal: AbortSignal.timeout(4000),
       cache: "no-store",
       headers: {
-        // Present as a normal browser navigation to the supplier CDN.
+        // Present as a normal Chrome navigation to the supplier CDN.
         "User-Agent": BROWSER_USER_AGENT,
         Accept: "image/avif,image/webp,image/apng,image/png,image/jpeg,image/svg+xml,image/*;q=0.9,*/*;q=0.5",
         "Accept-Language": "en-US,en;q=0.9",
@@ -110,22 +132,40 @@ export async function GET(request: Request) {
     if (bytes.byteLength > 8 * 1024 * 1024) return failure("Image too large.", 413);
 
     // Many supplier CDNs answer with a generic/absent content-type, so always confirm by magic bytes.
-    // WebP/AVIF are valid here: the caller rasterizes them to PNG client-side (canvas), which Excel accepts.
     const sniffed = sniffImageType(bytes);
+
+    if (wantsPng) {
+      // Under format=png, sharp is the authority on whether the payload is a decodable image: anything it
+      // rejects (corrupt bytes, unsupported vector, truncated download) comes back as a clean 422 so the
+      // exporter can skip that row instead of embedding bytes Excel would refuse.
+      const png = await convertToPng(bytes);
+      if (!png) return failure("Could not convert this image to PNG.", 422);
+      return new Response(new Uint8Array(png), {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Content-Length": String(png.byteLength),
+          "Cache-Control": "public, max-age=86400",
+          "Cross-Origin-Resource-Policy": "cross-origin",
+          ...CORS_HEADERS,
+          "X-Image-Source-Type": sniffed || declared || "image/unknown",
+          "X-Converted-By": "sharp",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
     if (declared && !declared.startsWith("image/") && !sniffed) return failure("URL is not an image.", 415);
-    if (wantsPng && !sniffed && !declared.startsWith("image/")) return failure("URL is not an image.", 415);
 
     return new Response(bytes, {
       status: 200,
       headers: {
-        // PNG / JPEG / WebP / GIF / SVG / AVIF are all served with their real type.
+        // Plain image mode still serves the real type (PNG / JPEG / WebP / GIF / SVG / AVIF).
         "Content-Type": sniffed || (declared.startsWith("image/") ? declared : "image/jpeg"),
         "Content-Length": String(bytes.byteLength),
         "Cache-Control": "public, max-age=86400",
         "Cross-Origin-Resource-Policy": "cross-origin",
         ...CORS_HEADERS,
-        // Hint for the caller/debug: the type the client must rasterize from.
-        ...(wantsPng ? { "X-Image-Source-Type": sniffed || declared || "image/unknown" } : {}),
         "X-Content-Type-Options": "nosniff",
         Vary: "Accept",
       },

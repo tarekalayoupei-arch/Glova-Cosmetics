@@ -3332,7 +3332,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         {/* Desktop Table (md: and up — untouched) */}
         <div
           onScroll={() => { if (hoverPreview) setHoverPreview(null); }}
-          className="hidden max-h-[calc(100dvh-230px)] overflow-auto rounded-xl md:block"
+          className="hidden overflow-x-auto rounded-xl md:block"
         >
           <table className="w-full min-w-0 table-auto text-left text-xs">
             <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[10px] uppercase tracking-wider text-[#9a5d52] shadow-xs">

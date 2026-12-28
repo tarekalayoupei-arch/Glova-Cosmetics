@@ -418,7 +418,7 @@ async function renderImageUrlToPngBytes(imageUrl: string): Promise<Uint8Array | 
     element.onerror = () => reject(new Error("Image decode failed"));
     element.src = imageUrl;
   });
-  const size = 96;
+  const size = 120; // Excel thumbnails are rasterized at exactly 120x120 PNG
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
@@ -501,9 +501,12 @@ async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
     }
   }
 
+  // DIRECT FIRST: try the stored URL as-is with crossOrigin="anonymous" (works for same-origin and any
+  // CORS-enabled CDN). Only if that load fails do we retry through /api/image-proxy, which always answers
+  // with Access-Control-Allow-Origin: * so the canvas stays untainted and toDataURL("image/png") succeeds.
   const attempts: string[] = isSameOriginUrl(absoluteUrl)
     ? [absoluteUrl, proxyPngUrl(absoluteUrl)]
-    : [proxyPngUrl(absoluteUrl), absoluteUrl];
+    : [absoluteUrl, proxyPngUrl(absoluteUrl)];
 
   for (const attempt of attempts) {
     try {
@@ -2070,7 +2073,7 @@ export default function WholesaleCatalog({
       </div>
 
       {/* Desktop Sticky B2B Rate Card Table (md: and up) */}
-      <div className="hidden max-h-[calc(100dvh-235px)] overflow-auto rounded-xl border border-[#f1e4df] md:block">
+      <div className="hidden overflow-x-auto rounded-xl border border-[#f1e4df] md:block">
         <table className="w-full min-w-[980px] table-auto text-left text-xs">
           <thead className="sticky top-0 z-20 bg-[#faf6f4] text-[10px] uppercase tracking-wider text-[#9a5d52] shadow-xs">
             <tr>

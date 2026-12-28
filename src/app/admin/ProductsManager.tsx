@@ -839,7 +839,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
       </div>
 
       {/* Desktop: Amazon-style Manage All Inventory — 6 structured columns, zero horizontal scroll */}
-      <div className="hidden max-h-[calc(100dvh-260px)] overflow-auto rounded-b-2xl md:block">
+      <div className="hidden overflow-x-auto rounded-b-2xl md:block">
         <table className="w-full min-w-0 table-fixed text-left text-xs">
           <colgroup>
             <col className="w-[11%]" />

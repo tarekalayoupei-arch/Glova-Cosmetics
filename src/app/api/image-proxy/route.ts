@@ -39,6 +39,23 @@ function safeImageUrl(raw: string | null): URL | null {
   return url;
 }
 
+/**
+ * Excel embedding fetches these bytes with fetch() from the browser and rasterizes them onto a canvas.
+ * Both steps demand CORS: without `Access-Control-Allow-Origin: *` the fetch is blocked, and a
+ * cross-origin image drawn without CORS TAINTS the canvas so `canvas.toBlob("image/png")` throws
+ * SecurityError - which is exactly why some supplier rows exported as "—" while others worked.
+ */
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Accept, Range",
+  "Access-Control-Max-Age": "86400",
+} as const;
+
+function failure(body: string, status: number): Response {
+  return new Response(body, { status, headers: CORS_HEADERS });
+}
+
 /** Detects PNG / JPEG / WEBP / GIF / SVG / AVIF from the first bytes of the payload. */
 function sniffImageType(bytes: Uint8Array): string {
   if (bytes.byteLength < 12) return "";
@@ -53,9 +70,18 @@ function sniffImageType(bytes: Uint8Array): string {
   return "";
 }
 
+/** Browsers accept preflighted simple requests; answer it so fetch(mode:"cors") never fails early. */
+export async function OPTIONS() {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
 export async function GET(request: Request) {
-  const target = safeImageUrl(new URL(request.url).searchParams.get("url"));
-  if (!target) return new Response("Invalid image URL.", { status: 400 });
+  const params = new URL(request.url).searchParams;
+  const target = safeImageUrl(params.get("url"));
+  // ?format=png = caller wants PNG bytes for spreadsheet embedding. The payload is always returned with
+  // CORS enabled + correct content-type so the browser can untainted-rasterize WebP/JPEG to PNG.
+  const wantsPng = (params.get("format") || "").toLowerCase() === "png";
+  if (!target) return failure("Invalid image URL.", 400);
 
   try {
     const upstream = await fetch(target.toString(), {
@@ -74,16 +100,18 @@ export async function GET(request: Request) {
       },
     });
 
-    if (!upstream.ok) return new Response("Upstream image is unavailable.", { status: 502 });
+    if (!upstream.ok) return failure("Upstream image is unavailable.", 502);
 
     const declared = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     const bytes = new Uint8Array(await upstream.arrayBuffer());
     // Guard against abusive payloads: a supplier image is never this large.
-    if (bytes.byteLength > 8 * 1024 * 1024) return new Response("Image too large.", { status: 413 });
+    if (bytes.byteLength > 8 * 1024 * 1024) return failure("Image too large.", 413);
 
     // Many supplier CDNs answer with a generic/absent content-type, so always confirm by magic bytes.
+    // WebP/AVIF are valid here: the caller rasterizes them to PNG client-side (canvas), which Excel accepts.
     const sniffed = sniffImageType(bytes);
-    if (declared && !declared.startsWith("image/") && !sniffed) return new Response("URL is not an image.", { status: 415 });
+    if (declared && !declared.startsWith("image/") && !sniffed) return failure("URL is not an image.", 415);
+    if (wantsPng && !sniffed && !declared.startsWith("image/")) return failure("URL is not an image.", 415);
 
     return new Response(bytes, {
       status: 200,
@@ -92,13 +120,15 @@ export async function GET(request: Request) {
         "Content-Type": sniffed || (declared.startsWith("image/") ? declared : "image/jpeg"),
         "Content-Length": String(bytes.byteLength),
         "Cache-Control": "public, max-age=86400",
-        // The admin <img> tags are same-origin, but keep the response embeddable regardless.
         "Cross-Origin-Resource-Policy": "cross-origin",
+        ...CORS_HEADERS,
+        // Hint for the caller/debug: the type the client must rasterize from.
+        ...(wantsPng ? { "X-Image-Source-Type": sniffed || declared || "image/unknown" } : {}),
         "X-Content-Type-Options": "nosniff",
         Vary: "Accept",
       },
     });
   } catch {
-    return new Response("Could not fetch the image.", { status: 502 });
+    return failure("Could not fetch the image.", 502);
   }
 }

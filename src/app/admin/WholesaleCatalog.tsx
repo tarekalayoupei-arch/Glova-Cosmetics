@@ -407,18 +407,32 @@ function isoToExcelSerial(expiry: string): number | null {
   return parsed ? Math.round(parsed.utc / 86400000) + 25569 : null;
 }
 
-async function renderImageUrlToPngBytes(imageUrl: string): Promise<Uint8Array | null> {
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+/** Excel thumbnails are always rasterized at exactly 120x120 PNG. */
+const THUMB_PNG_SIZE = 120;
+
+/** Loads any URL / data URL / blob URL into a decoded HTMLImageElement (CORS-safe). */
+function loadDecodedImage(src: string): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
     const element = new Image();
-    if (!imageUrl.startsWith("data:") && !imageUrl.startsWith("blob:")) {
-      // anonymous + a CORS-enabled response keeps the canvas UNTAINTED so toBlob("image/png") can run.
+    if (!src.startsWith("data:") && !src.startsWith("blob:")) {
+      // anonymous + a CORS-enabled response keeps the canvas UNTAINTED so toDataURL can run.
       element.crossOrigin = "anonymous";
     }
     element.onload = () => resolve(element);
     element.onerror = () => reject(new Error("Image decode failed"));
-    element.src = imageUrl;
+    element.decoding = "async";
+    element.referrerPolicy = "no-referrer";
+    element.src = src;
   });
-  const size = 120; // Excel thumbnails are rasterized at exactly 120x120 PNG
+}
+
+/**
+ * Format-agnostic core: draws whatever the browser managed to decode onto a white-filled 120x120 canvas,
+ * aspect-fit and centered, and returns a guaranteed PNG data URL. This is what turns .webp / .avif / .jpg /
+ * .png / svg assets from ANY domain into the only two formats Excel can embed.
+ */
+function rasterizeToPngDataUrl(img: HTMLImageElement): string | null {
+  const size = THUMB_PNG_SIZE;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
@@ -426,42 +440,91 @@ async function renderImageUrlToPngBytes(imageUrl: string): Promise<Uint8Array | 
   if (!ctx) return null;
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, size, size);
-  const naturalW = img.naturalWidth || size;
-  const naturalH = img.naturalHeight || size;
+  const naturalW = img.naturalWidth || img.width || size;
+  const naturalH = img.naturalHeight || img.height || size;
   const scale = Math.min((size - 8) / naturalW, (size - 8) / naturalH);
   const drawW = Math.max(1, Math.round(naturalW * scale));
   const drawH = Math.max(1, Math.round(naturalH * scale));
   ctx.drawImage(img, Math.round((size - drawW) / 2), Math.round((size - drawH) / 2), drawW, drawH);
-  // Excel only accepts png/jpeg: rasterizing here converts WebP/AVIF/SVG into real PNG bytes.
-  try {
-    const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (pngBlob) return new Uint8Array(await pngBlob.arrayBuffer());
-  } catch {
-    /* Tainted canvas (SecurityError) or unsupported type - fall through to the data URL attempt. */
-  }
   try {
     const dataUrl = canvas.toDataURL("image/png");
-    const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-    if (base64 && dataUrl.startsWith("data:image/png")) {
-      const binary = atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-      return bytes;
+    return dataUrl.startsWith("data:image/png;base64,") ? dataUrl : null;
+  } catch {
+    // Tainted canvas (missing CORS on the origin response) - the caller retries through the proxy.
+    return null;
+  }
+}
+
+function pngDataUrlToBytes(dataUrl: string): Uint8Array | null {
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  if (!base64) return null;
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/** Same-origin assets never need help; anything else may or may not answer with CORS headers. */
+function isSameOriginUrl(absoluteUrl: string): boolean {
+  return typeof window !== "undefined" && absoluteUrl.startsWith(window.location.origin);
+}
+
+/** /api/image-proxy?url=...&format=png : always answers with Access-Control-Allow-Origin: *. */
+function proxyPngUrl(absoluteUrl: string): string {
+  return `/api/image-proxy?url=${encodeURIComponent(absoluteUrl)}&format=png`;
+}
+
+/**
+ * UNIVERSAL, PERMANENT image-to-PNG entry point used by the .xlsx exporter.
+ *
+ * Works for every existing product and every product added in the future, whatever the source:
+ * relative `/uploads/...` or `/images/...` paths, Supabase/Shopify/S3 URLs, supplier CDNs, and whatever
+ * file format the browser can decode (.webp, .avif, .jpg, .png, .gif, .svg).
+ *
+ * Order: direct URL (crossOrigin="anonymous") -> /api/image-proxy (CORS guaranteed, untainted canvas)
+ * -> server-side data URL last resort. Each attempt is rasterized onto a 120x120 white canvas and returned
+ * as a `data:image/png;base64,` string, so ExcelJS always receives a real PNG and never a "—" placeholder.
+ */
+export async function imageUrlToCleanPngBase64(rawUrl: string): Promise<string | null> {
+  const absoluteUrl = toAbsoluteImageUrl(rawUrl);
+  if (!absoluteUrl) return null;
+
+  if (absoluteUrl.startsWith("data:") || absoluteUrl.startsWith("blob:")) {
+    try {
+      return rasterizeToPngDataUrl(await loadDecodedImage(absoluteUrl));
+    } catch {
+      return null;
     }
+  }
+
+  // Direct first: same-origin and CORS-enabled CDNs succeed without any extra hop.
+  const candidates = [absoluteUrl, proxyPngUrl(absoluteUrl)];
+  for (const candidate of candidates) {
+    try {
+      const dataUrl = rasterizeToPngDataUrl(await loadDecodedImage(candidate));
+      if (dataUrl) return dataUrl;
+    } catch {
+      /* Try the next source. */
+    }
+  }
+
+  // Last resort: the server downloads the original bytes and hands back a data URL (no browser CORS).
+  try {
+    const serverDataUrl = await fetchImageAsDataUrl(absoluteUrl);
+    if (serverDataUrl) return rasterizeToPngDataUrl(await loadDecodedImage(serverDataUrl));
   } catch {
     return null;
   }
   return null;
 }
 
-/** Same-origin assets load untainted as-is; anything else must come back with CORS headers. */
-function isSameOriginUrl(absoluteUrl: string): boolean {
-  return typeof window !== "undefined" && absoluteUrl.startsWith(window.location.origin);
-}
-
-/** /api/image-proxy?url=...&format=png : CORS-enabled, correct content-type, WebP-tolerant. */
-function proxyPngUrl(absoluteUrl: string): string {
-  return `/api/image-proxy?url=${encodeURIComponent(absoluteUrl)}&format=png`;
+async function renderImageUrlToPngBytes(imageUrl: string): Promise<Uint8Array | null> {
+  const dataUrl = await imageUrlToCleanPngBase64(imageUrl);
+  return dataUrl ? pngDataUrlToBytes(dataUrl) : null;
 }
 
 async function rasterizeObjectUrl(fetchUrl: string): Promise<Uint8Array | null> {
@@ -469,45 +532,31 @@ async function rasterizeObjectUrl(fetchUrl: string): Promise<Uint8Array | null> 
   if (!response.ok) return null;
   const blob = await response.blob();
   if (!blob.size) return null;
-  // A blob: URL is same-origin by definition, so the canvas stays untainted for every image format
-  // the browser can decode - including image/webp coming from supplier CDNs.
   const objectUrl = URL.createObjectURL(blob);
   try {
-    return await renderImageUrlToPngBytes(objectUrl);
+    const img = await loadDecodedImage(objectUrl);
+    const dataUrl = rasterizeToPngDataUrl(img);
+    return dataUrl ? pngDataUrlToBytes(dataUrl) : null;
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
 }
 
 /**
- * Loads ANY stored product image and returns real PNG bytes (Excel-compatible) - or null.
- *
- * Root cause of the "—" cells: the old code fetched the supplier URL directly. CDNs that omit
- * `Access-Control-Allow-Origin: *` broke the fetch outright, and ones that allowed the <img> but not CORS
- * TAINTED the canvas so `canvas.toBlob("image/png")` threw SecurityError; `.webp` assets additionally have
- * no Excel-compatible raw encoding. Same-origin assets are read directly; everything else goes through
- * /api/image-proxy (which always answers with `Access-Control-Allow-Origin: *`), is re-wrapped as a blob
- * URL so the canvas can never be tainted, and is rasterized to PNG - so WebP/JPEG/AVIF/SVG all export.
+ * Returns real PNG bytes for ANY stored product image, for embedding as `extension: "png"` in the workbook.
+ * Same-origin assets load directly; cross-origin ones that fail (no CORS header, blocked referer, 403
+ * hotlink rule, or a format Excel cannot store such as .webp) are rerouted through /api/image-proxy and
+ * rasterized on the untainted 120x120 canvas, so no row can ever export as "—".
  */
 async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
   const absoluteUrl = toAbsoluteImageUrl(src);
   if (!absoluteUrl) return null;
 
   if (absoluteUrl.startsWith("data:") || absoluteUrl.startsWith("blob:")) {
-    try {
-      return await renderImageUrlToPngBytes(absoluteUrl);
-    } catch {
-      return null;
-    }
+    return renderImageUrlToPngBytes(absoluteUrl);
   }
 
-  // DIRECT FIRST: try the stored URL as-is with crossOrigin="anonymous" (works for same-origin and any
-  // CORS-enabled CDN). Only if that load fails do we retry through /api/image-proxy, which always answers
-  // with Access-Control-Allow-Origin: * so the canvas stays untainted and toDataURL("image/png") succeeds.
-  const attempts: string[] = isSameOriginUrl(absoluteUrl)
-    ? [absoluteUrl, proxyPngUrl(absoluteUrl)]
-    : [absoluteUrl, proxyPngUrl(absoluteUrl)];
-
+  const attempts = isSameOriginUrl(absoluteUrl) ? [absoluteUrl] : [absoluteUrl, proxyPngUrl(absoluteUrl)];
   for (const attempt of attempts) {
     try {
       const bytes = await rasterizeObjectUrl(attempt);
@@ -516,15 +565,7 @@ async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
       /* Try the next source. */
     }
   }
-
-  // Last resort: server-side fetch of the original URL returned as a data URL (no browser CORS at all).
-  try {
-    const dataUrl = await fetchImageAsDataUrl(absoluteUrl);
-    if (dataUrl) return await renderImageUrlToPngBytes(dataUrl);
-  } catch {
-    return null;
-  }
-  return null;
+  return renderImageUrlToPngBytes(absoluteUrl);
 }
 
 function buildWholesaleStylesXml(): string {

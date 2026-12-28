@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { AdminRole } from "@/lib/team";
 import { getActiveLowStockCount, logout } from "./actions";
@@ -38,6 +38,13 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
   const [desktopHoverOpen, setDesktopHoverOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [term, setTerm] = useState("");
+  /**
+   * SPEED: only the active tab panel is mounted. `panelKey` forces React to throw the previous panel's
+   * whole subtree (and every heavy table row / form inside it) away on tab switch instead of keeping it
+   * mounted-but-hidden, so switching tabs, typing and inline editing stay fast as the catalog and order
+   * history grow.
+   */
+  const [mountedTab, setMountedTab] = useState(tab);
   const [activeStockBadge, setActiveStockBadge] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
@@ -139,14 +146,24 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
     return () => cancelAnimationFrame(frame);
   }, [open]);
 
-  const allowedTabs = NAV.filter((item) => actor.role === "super" || (actor.role === "warehouse" ? ["orders", "products", "warehouse"].includes(item.id) : ["crm", "subscribers", "products", "wholesale"].includes(item.id)));
-  const allowedTypes = actor.role === "super" ? ["Order", "Product", "Customer", "Lead"] : actor.role === "warehouse" ? ["Order", "Product"] : ["Customer", "Lead", "Product"];
-  const filteredIndex = index.filter((item) => allowedTypes.includes(item.type));
+  if (mountedTab !== tab) setMountedTab(tab);
+
+  const allowedTabs = useMemo(
+    () => NAV.filter((item) => actor.role === "super" || (actor.role === "warehouse" ? ["orders", "products", "warehouse"].includes(item.id) : ["crm", "subscribers", "products", "wholesale"].includes(item.id))),
+    [actor.role],
+  );
+  const allowedTypes = useMemo(
+    () => (actor.role === "super" ? ["Order", "Product", "Customer", "Lead"] : actor.role === "warehouse" ? ["Order", "Product"] : ["Customer", "Lead", "Product"]),
+    [actor.role],
+  );
+  const filteredIndex = useMemo(() => index.filter((item) => allowedTypes.includes(item.type)), [index, allowedTypes]);
+  // Deferred term: keystrokes paint instantly while the (potentially huge) index filter runs at lower priority.
+  const deferredTerm = useDeferredValue(term);
   const results = useMemo(() => {
-    const wanted = term.trim().toLowerCase();
+    const wanted = deferredTerm.trim().toLowerCase();
     const list = wanted ? filteredIndex.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(wanted)) : filteredIndex.slice(0, 8);
     return list.slice(0, 12);
-  }, [filteredIndex, term]);
+  }, [filteredIndex, deferredTerm]);
 
   const effectiveStockBadge = activeStockBadge ?? badges.stock;
   const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: effectiveStockBadge };
@@ -270,7 +287,8 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
               Low-stock alert: {effectiveStockBadge} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.
             </div>
           )}
-          {children}
+          {/* Only the active tab is mounted; the key guarantees the old panel is fully unmounted. */}
+          {mountedTab === tab ? <div key={tab}>{children}</div> : null}
         </main>
       </div>
 

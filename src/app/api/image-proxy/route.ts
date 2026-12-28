@@ -87,6 +87,8 @@ export async function GET(request: Request) {
     const upstream = await fetch(target.toString(), {
       method: "GET",
       redirect: "follow",
+      // Never let a slow or black-holing supplier CDN stall an export batch.
+      signal: AbortSignal.timeout(12_000),
       cache: "no-store",
       headers: {
         // Present as a normal browser navigation to the supplier CDN.

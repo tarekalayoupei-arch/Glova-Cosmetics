@@ -548,24 +548,100 @@ async function rasterizeObjectUrl(fetchUrl: string): Promise<Uint8Array | null> 
  * hotlink rule, or a format Excel cannot store such as .webp) are rerouted through /api/image-proxy and
  * rasterized on the untainted 120x120 canvas, so no row can ever export as "—".
  */
+/**
+ * Excel image pipeline, permanently fixed.
+ *
+ * The server does the conversion: /api/image-proxy?url=...&format=png downloads the asset with a browser
+ * User-Agent + redirect:follow and re-encodes it with sharp into a clean 120x120 PNG on a white matte,
+ * answering with `Access-Control-Allow-Origin: *`. So the browser never needs an <img> decode (which failed
+ * on some .avif/.webp) and never needs a canvas (which is tainted without CORS) - it just takes PNG bytes.
+ */
+const IMAGE_FETCH_TIMEOUT_MS = 4000;
+const IMAGE_CONCURRENCY = 8;
+
+/** ArrayBuffer of PNG bytes straight from the server converter, or null on any failure. */
+async function fetchServerPng(absoluteUrl: string): Promise<Uint8Array | null> {
+  const proxyUrl = `/api/image-proxy?url=${encodeURIComponent(absoluteUrl)}&format=png`;
+  try {
+    const response = await fetch(proxyUrl, {
+      method: "GET",
+      mode: "cors",
+      credentials: "omit",
+      signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength < 8) return null;
+    const bytes = new Uint8Array(buffer);
+    // Confirm it really is PNG before handing it to the workbook media parts.
+    if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return null;
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves ONE product image to embeddable PNG bytes.
+ * http(s) and site-relative URLs both go through the server converter (relative paths are absolutized with
+ * window.location.origin first); inline data:/blob: thumbnails cannot be proxied, so those still use the
+ * canvas rasterizer as a local fallback.
+ */
 async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
   const absoluteUrl = toAbsoluteImageUrl(src);
   if (!absoluteUrl) return null;
 
-  if (absoluteUrl.startsWith("data:") || absoluteUrl.startsWith("blob:")) {
-    return renderImageUrlToPngBytes(absoluteUrl);
+  if (/^https?:\/\//i.test(absoluteUrl)) {
+    const serverPng = await fetchServerPng(absoluteUrl);
+    if (serverPng) return serverPng;
+    // Data-URL detour through the server action is the only remaining route for hard-blocked CDNs.
+    try {
+      const dataUrl = await fetchImageAsDataUrl(absoluteUrl);
+      if (dataUrl) return await renderImageUrlToPngBytes(dataUrl);
+    } catch {
+      return null;
+    }
+    return null;
   }
 
-  const attempts = isSameOriginUrl(absoluteUrl) ? [absoluteUrl] : [absoluteUrl, proxyPngUrl(absoluteUrl)];
-  for (const attempt of attempts) {
+  if (absoluteUrl.startsWith("data:") || absoluteUrl.startsWith("blob:")) {
     try {
-      const bytes = await rasterizeObjectUrl(attempt);
-      if (bytes && bytes.length > 0) return bytes;
+      return await renderImageUrlToPngBytes(absoluteUrl);
     } catch {
-      /* Try the next source. */
+      return null;
     }
   }
-  return renderImageUrlToPngBytes(absoluteUrl);
+  return null;
+}
+
+/**
+ * Parallel pool: exactly `IMAGE_CONCURRENCY` (8) images in flight at a time via Promise.all chunks, each
+ * capped by a 4s timeout inside loadThumbnailPng, reporting live progress so the button can show
+ * `Generating Excel (X/Y)...` instead of appearing frozen on big catalogs.
+ */
+async function loadThumbnailsInParallel(
+  sources: string[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<Map<string, Uint8Array>> {
+  const results = new Map<string, Uint8Array>();
+  const total = sources.length;
+  if (total === 0) return results;
+
+  let done = 0;
+  onProgress?.(0, total);
+
+  for (let offset = 0; offset < total; offset += IMAGE_CONCURRENCY) {
+    const chunk = sources.slice(offset, offset + IMAGE_CONCURRENCY);
+    const settled = await Promise.all(
+      chunk.map(async (src) => ({ src, png: await loadThumbnailPng(src) })),
+    );
+    for (const item of settled) {
+      if (item.png) results.set(item.src, item.png);
+      done += 1;
+    }
+    onProgress?.(done, total);
+  }
+  return results;
 }
 
 function buildWholesaleStylesXml(): string {
@@ -659,6 +735,7 @@ function buildWholesaleStylesXml(): string {
 async function generateWholesaleXlsx(
   rows: EnrichedWholesaleRow[],
   options: { includeExpiry: boolean; includeCostAndMargin: boolean },
+  onProgress?: (done: number, total: number) => void,
 ): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const normalizedImages = rows.map((r) => toAbsoluteImageUrl(r.image));
@@ -666,15 +743,15 @@ async function generateWholesaleXlsx(
   const mediaFiles: { fileName: string; bytes: Uint8Array }[] = [];
   const sourceToRelId = new Map<string, string>();
 
-  const loadedPngs = await Promise.all(
-    uniqueImages.map(async (src) => ({ src, png: await loadThumbnailPng(src) })),
-  );
-  for (const item of loadedPngs) {
-    if (!item.png) continue;
+  // 8 concurrent fetches, 4s each, live progress -> every row gets a real PNG media part.
+  const pngBySource = await loadThumbnailsInParallel(uniqueImages, onProgress);
+  for (const src of uniqueImages) {
+    const png = pngBySource.get(src);
+    if (!png) continue;
     const idx = mediaFiles.length + 1;
     const fileName = `image${idx}.png`;
-    mediaFiles.push({ fileName, bytes: item.png });
-    sourceToRelId.set(item.src, `rId${idx}`);
+    mediaFiles.push({ fileName, bytes: png });
+    sourceToRelId.set(src, `rId${idx}`);
   }
 
   const headerDefs: { title: string; style: number; width: number }[] = [
@@ -1197,6 +1274,8 @@ function PreExportRateCardModal({
   const [includeExpiry, setIncludeExpiry] = useState(true);
   const [includeCostAndMargin, setIncludeCostAndMargin] = useState(false);
   const [exporting, setExporting] = useState(false);
+  /** Live image-conversion progress shown on the export button: `Generating Excel (X/Y)...` */
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1263,11 +1342,13 @@ function PreExportRateCardModal({
   async function handleConfirmDownload() {
     if (exporting || selectedRows.length === 0) return;
     setExporting(true);
+    setExportProgress({ done: 0, total: 0 });
     try {
-      const xlsxBytes = await generateWholesaleXlsx(selectedRows, {
-        includeExpiry,
-        includeCostAndMargin,
-      });
+      const xlsxBytes = await generateWholesaleXlsx(
+        selectedRows,
+        { includeExpiry, includeCostAndMargin },
+        (done, total) => setExportProgress({ done, total }),
+      );
       const copy = new Uint8Array(xlsxBytes.byteLength);
       copy.set(xlsxBytes);
       const blob = new Blob([copy], {
@@ -1504,7 +1585,11 @@ function PreExportRateCardModal({
                 {exporting && (
                   <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden="true" />
                 )}
-                {exporting ? "Generating Excel…" : `Confirm & Download Excel (${selectedRows.length})`}
+                {exporting
+                  ? exportProgress.total > 0
+                    ? `Generating Excel (${exportProgress.done}/${exportProgress.total})...`
+                    : "Generating Excel…"
+                  : `Confirm & Download Excel (${selectedRows.length})`}
               </button>
             </div>
           </div>

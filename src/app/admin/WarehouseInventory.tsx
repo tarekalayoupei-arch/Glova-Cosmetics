@@ -979,6 +979,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   const inFlightRef = useRef<Record<string, number>>({});
   const pullTimerRef = useRef<number | undefined>(undefined);
   const highlightTimerRef = useRef<number | undefined>(undefined);
+  const [addedToast, setAddedToast] = useState("");
+  const addedToastTimerRef = useRef<number | undefined>(undefined);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const pickerSearchRef = useRef<HTMLInputElement | null>(null);
   const exportSearchRef = useRef<HTMLInputElement | null>(null);
   const quickTitleRef = useRef<HTMLInputElement | null>(null);
@@ -1756,6 +1759,59 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setQuickExpiry("");
     setQuickCost("");
     setLookupStatus(null);
+    setBrokenImages({});
+  }
+
+  /** Green confirmation toast; auto-dismisses after 3 seconds. */
+  function showAddedToast(message = "✓ Product added to warehouse successfully") {
+    setAddedToast(message);
+    window.clearTimeout(addedToastTimerRef.current);
+    addedToastTimerRef.current = window.setTimeout(() => setAddedToast(""), 3000);
+  }
+
+  /** Graceful package glyph when a remote CDN thumbnail is unreachable or blocked. */
+  function handleImageError(key: string) {
+    setBrokenImages((current) => (current[key] ? current : { ...current, [key]: true }));
+  }
+
+  /** Package glyph used whenever a remote thumbnail is missing or failed to load. */
+  function renderThumb(key: string, src: string, alt: string, className: string) {
+    if (!src || brokenImages[key]) {
+      return (
+        <span
+          role="img"
+          aria-label="No product image"
+          className={`${className} flex items-center justify-center bg-white text-[#9a5d52]`}
+        >
+          <svg width="55%" height="55%" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z" />
+            <path d="M3 8.5 12 14l9-5.5" />
+            <path d="M12 14v7" />
+          </svg>
+        </span>
+      );
+    }
+    return (
+      <img
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onError={() => handleImageError(key)}
+        className={`${className} object-contain`}
+      />
+    );
+  }
+
+  /** Clears every scan artefact so the next scan starts from a blank slate. */
+  function clearScanResultState() {
+    setScannerOpen(false);
+    setLiveVideoEnabled(false);
+    setDuplicateConfirm(null);
+    setScanSheet(null);
+    setLookupStatus(null);
+    setLookupBusy(false);
+    setScannerManualCode("");
+    resetQuickAddFields();
   }
 
   function triggerFollowUpScan() {
@@ -1768,9 +1824,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
   function handleSkipAndScanNext() {
     if (scanSheetSaving) return;
-    setDuplicateConfirm(null);
-    setScanSheet(null);
-    resetQuickAddFields();
+    // Clear the barcode input, lookup state, duplicate prompt and the green auto-fill card first, so
+    // nothing from this scan can bleed into the next one.
+    clearScanResultState();
     triggerFollowUpScan();
   }
 
@@ -1790,8 +1846,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       (incoming.hasExplicitTitle && incoming.title !== latestExisting.title);
 
     if (scanNext) {
-      setDuplicateConfirm(null);
-      setScanSheet(null);
+      clearScanResultState();
       triggerFollowUpScan();
     } else {
       setDuplicateConfirm(null);
@@ -1865,15 +1920,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const { existingBatch, incoming, source, scanNext } = duplicateConfirm;
 
     if (scanNext) {
-      setDuplicateConfirm(null);
-      setScanSheet(null);
+      clearScanResultState();
       triggerFollowUpScan();
     } else {
       setDuplicateConfirm(null);
       if (source === "scanSheet") setScanSheet(null);
+      if (source === "quickAdd") resetQuickAddFields();
     }
-
-    if (source === "quickAdd") resetQuickAddFields();
 
     setDuplicateBusy(true);
     window.clearTimeout(pullTimerRef.current);
@@ -2128,6 +2181,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       }
       flashHighlightBatch(newId);
       resetQuickAddFields();
+      showAddedToast();
       router.refresh();
     } finally {
       setQuickSubmitting(false);
@@ -2139,6 +2193,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     timersRef.current = {};
     window.clearTimeout(pullTimerRef.current);
     window.clearTimeout(highlightTimerRef.current);
+    window.clearTimeout(addedToastTimerRef.current);
     stopCameraStream();
   }, [stopCameraStream]);
 
@@ -2257,7 +2312,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     if (!scanSheet || duplicateConfirm) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !scanSheetSaving) {
-        setScanSheet(null);
+        clearScanResultState();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2538,6 +2593,28 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         </div>
       </div>
 
+      {/* Auto-dismissing success toast shown after every successful Add / Sync */}
+      {addedToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="sticky top-2 z-40 flex items-center justify-between gap-3 rounded-xl border border-[#a9d5b7] bg-[#e9f6ee] px-4 py-2.5 text-xs font-semibold text-[#1d5634] shadow-sm"
+        >
+          <span>{addedToast}</span>
+          <button
+            type="button"
+            onClick={() => {
+              window.clearTimeout(addedToastTimerRef.current);
+              setAddedToast("");
+            }}
+            aria-label="Dismiss confirmation"
+            className="text-[11px] font-bold text-[#1d5634]/70 transition hover:text-[#1d5634]"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {lowStockAlert && lowCount > 0 && (
         <div role="alert" className="rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-4 py-2 text-xs font-medium text-[#5b4310]">
           Low-stock alert: {lowCount} batch(es) have 10 or fewer units. Review replenishment.
@@ -2709,12 +2786,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
             <div className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-2 lg:w-32 xl:w-36">
               <span className={quickLabel}>PRODUCT IMAGE</span>
               <div className="flex items-center gap-1.5">
-                {quickImage ? (
-                  <img
-                    src={quickImage}
-                    alt={quickTitle || "Product thumbnail"}
-                    className="h-[34px] w-[34px] min-w-[34px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-0.5 lg:h-[30px] lg:w-[30px] lg:min-w-[30px]"
-                  />
+                {quickImage && !brokenImages[`quick-${quickImage}`] ? (
+                  renderThumb(`quick-${quickImage}`, quickImage, quickTitle || "Product thumbnail", "h-[34px] w-[34px] min-w-[34px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white p-0.5 lg:h-[30px] lg:w-[30px] lg:min-w-[30px]")
                 ) : (
                   <span className="flex h-[34px] w-[34px] min-w-[34px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-[#fdfaf8] text-[9px] font-semibold text-[#9a5d52] lg:h-[30px] lg:w-[30px] lg:min-w-[30px]">
                     IMG
@@ -2857,13 +2930,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     : "border-[#ead7cf] bg-[#fdfaf8] text-[#4a2535]"
               }`}
             >
-              {quickImage && (
-                <img
-                  src={quickImage}
-                  alt={quickTitle || "Looked up product"}
-                  className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-0.5"
-                />
-              )}
+              {quickImage && !brokenImages[`lookup-${quickImage}`] && renderThumb(`lookup-${quickImage}`, quickImage, quickTitle || "Looked up product", "h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white p-0.5")}
               {quickBrand && (
                 <span className="rounded-full border border-[#dfc1b5] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#9a5d52]">
                   Brand: {quickBrand}
@@ -2979,11 +3046,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 {/* Header: 56x56 Thumbnail + Title + Barcode */}
                 <div className="flex items-start gap-3">
                   {imgSrc ? (
-                    <img
-                      src={imgSrc}
-                      alt={batch.title}
-                      className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
-                    />
+                    renderThumb(`tbl-${imgSrc}`, imgSrc, batch.title, "h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white p-1")
                   ) : (
                     <span className="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white p-1 text-[10px] font-medium text-[#9a5d52]">
                       IMG
@@ -3227,11 +3290,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                           onMouseLeave={() => setHoverPreview(null)}
                           className="group relative inline-flex cursor-zoom-in"
                         >
-                          <img
-                            src={imgSrc}
-                            alt={batch.title}
-                            className="w-16 h-16 min-w-[64px] shrink-0 rounded-lg object-contain bg-white border border-[#dfc1b5] p-1 transition group-hover:border-[#9a5d52] group-hover:shadow-xs"
-                          />
+                          {renderThumb(`mob-${imgSrc}`, imgSrc, batch.title, "w-16 h-16 min-w-[64px] shrink-0 rounded-lg bg-white border border-[#dfc1b5] p-1 transition group-hover:border-[#9a5d52] group-hover:shadow-xs")}
                         </div>
                       ) : (
                         <span className="flex w-16 h-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white p-1 text-[10px] font-medium text-[#9a5d52]">
@@ -3445,7 +3504,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
           style={{ top: hoverPreview.top, left: hoverPreview.left }}
           className="pointer-events-none fixed z-[60] flex h-[180px] w-[180px] items-center justify-center rounded-2xl border border-[#dfc1b5] bg-white p-2 shadow-2xl ring-1 ring-[#2e1520]/10"
         >
-          <img src={hoverPreview.src} alt={hoverPreview.title} className="h-full w-full rounded-xl bg-white object-contain" />
+          {brokenImages[`hover-${hoverPreview.src}`] ? (
+            <span role="img" aria-label="No product image" className="flex h-full w-full items-center justify-center rounded-xl bg-white text-[#9a5d52]">
+              <svg width="40%" height="40%" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z" /><path d="M3 8.5 12 14l9-5.5" /><path d="M12 14v7" /></svg>
+            </span>
+          ) : (
+            <img src={hoverPreview.src} alt={hoverPreview.title} referrerPolicy="no-referrer" onError={() => handleImageError(`hover-${hoverPreview.src}`)} className="h-full w-full rounded-xl bg-white object-contain" />
+          )}
         </div>
       )}
 
@@ -3565,11 +3630,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 {/* Existing Product Card Summary */}
                 <div className="flex items-center gap-3 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3">
                   {scanSheet.imageUrl ? (
-                    <img
-                      src={scanSheet.imageUrl}
-                      alt={scanSheet.title}
-                      className="h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
-                    />
+                    renderThumb(`sheet1-${scanSheet.imageUrl}`, scanSheet.imageUrl, scanSheet.title, "h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white p-1")
                   ) : (
                     <span className="flex h-16 w-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
                       IMG
@@ -3721,12 +3782,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 {/* Auto-Populated Barcode + Title + Product Image (Live Thumbnail Preview) + Paste Title / Search Google */}
                 <div className="space-y-2.5 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3">
                   <div className="flex items-start gap-3">
-                    {scanSheet.imageUrl ? (
-                      <img
-                        src={scanSheet.imageUrl}
-                        alt={scanSheet.title || "Scanned product"}
-                        className="h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
-                      />
+                    {scanSheet.imageUrl && !brokenImages[`sheet2-${scanSheet.imageUrl}`] ? (
+                      renderThumb(`sheet2-${scanSheet.imageUrl}`, scanSheet.imageUrl, scanSheet.title || "Scanned product", "h-16 w-16 min-w-[64px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white p-1")
                     ) : (
                       <span className="flex h-16 w-16 min-w-[64px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
                         IMG
@@ -4135,11 +4192,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                         className="h-4 w-4 shrink-0 accent-[#9a5d52]"
                       />
                       {item.product.image ? (
-                        <img
-                          src={item.product.image}
-                          alt={item.product.name}
-                          className="h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
-                        />
+                        renderThumb(`opt-${item.product.image}`, item.product.image, item.product.name, "h-11 w-11 min-w-[44px] shrink-0 rounded-lg border border-[#ead7cf] bg-white p-0.5")
                       ) : (
                         <span className="flex h-11 w-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">
                           IMG
@@ -4318,11 +4371,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                         className="h-4 w-4 shrink-0 accent-[#9a5d52]"
                       />
                       {imgSrc ? (
-                        <img
-                          src={imgSrc}
-                          alt={batch.title}
-                          className="h-10 w-10 min-w-[40px] shrink-0 rounded-lg border border-[#ead7cf] bg-white object-contain p-0.5"
-                        />
+                        renderThumb(`row-${imgSrc}`, imgSrc, batch.title, "h-10 w-10 min-w-[40px] shrink-0 rounded-lg border border-[#ead7cf] bg-white p-0.5")
                       ) : (
                         <span className="flex h-10 w-10 min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-[#ead7cf] bg-white text-[9px] font-medium text-[#9a5d52]">
                           IMG
@@ -4443,11 +4492,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               <div className="mt-4 rounded-xl border border-[#ead7cf] bg-[#fdfaf8] p-3.5">
                 <div className="flex items-center gap-3">
                   {existingImg ? (
-                    <img
-                      src={existingImg}
-                      alt={existing.title}
-                      className="h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white object-contain p-1"
-                    />
+                    renderThumb(`dup-${existingImg}`, existingImg, existing.title, "h-14 w-14 min-w-[56px] shrink-0 rounded-lg border border-[#dfc1b5] bg-white p-1")
                   ) : (
                     <span className="flex h-14 w-14 min-w-[56px] shrink-0 items-center justify-center rounded-lg border border-[#dfc1b5] bg-white text-[10px] font-semibold text-[#9a5d52]">
                       IMG

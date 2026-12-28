@@ -48,6 +48,20 @@ function deriveInnerEanFromItf14(code: string): string | null {
   return `${inner12}${check}`;
 }
 
+/**
+ * Routes any external product image through the server-side image proxy.
+ * Supplier CDNs such as cdn.mafrservices.com send `Cross-Origin-Resource-Policy: same-site`, which makes
+ * the browser refuse the <img> no matter the referrer policy — fetching it via /api/image-proxy fixes it
+ * at the root. Same-origin, relative, data: and already-proxied URLs pass straight through.
+ */
+function proxiedImageSrc(raw: string | null | undefined): string {
+  const src = (raw || "").trim();
+  if (!src) return "";
+  if (src.startsWith("/api/image-proxy")) return src;
+  if (!/^https?:\/\//i.test(src)) return src;
+  return `/api/image-proxy?url=${encodeURIComponent(src)}`;
+}
+
 function barcodesMatch(a: string, b: string): boolean {
   const normA = normalizeBarcode(a);
   const normB = normalizeBarcode(b);
@@ -1759,11 +1773,12 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     setQuickExpiry("");
     setQuickCost("");
     setLookupStatus(null);
+    setQuery("");
     setBrokenImages({});
   }
 
   /** Green confirmation toast; auto-dismisses after 3 seconds. */
-  function showAddedToast(message = "✓ Product added to warehouse successfully") {
+  function showAddedToast(message = "✓ Product added to warehouse") {
     setAddedToast(message);
     window.clearTimeout(addedToastTimerRef.current);
     addedToastTimerRef.current = window.setTimeout(() => setAddedToast(""), 3000);
@@ -1775,7 +1790,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
   }
 
   /** Package glyph used whenever a remote thumbnail is missing or failed to load. */
-  function renderThumb(key: string, src: string, alt: string, className: string) {
+  function renderThumb(key: string, rawSrc: string, alt: string, className: string) {
+    const src = proxiedImageSrc(rawSrc);
     if (!src || brokenImages[key]) {
       return (
         <span
@@ -1814,6 +1830,30 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     resetQuickAddFields();
   }
 
+  /**
+   * ROOT-CAUSE RESET: wipes EVERY search / scan / lookup artefact — the sticky mobile search bar
+   * (`query`), the whole Quick Add row, the green "Auto-filled via Google Search" card and its data, the
+   * scan result sheet, the duplicate dialog and the scanner modal — so nothing can stay stuck on screen
+   * after Add / Sync, Scan Next (No Save), skip, or closing the scan result.
+   */
+  function resetAllScanAndSearchState() {
+    setQuery("");
+    setBrandFilter("all");
+    setScannerOpen(false);
+    setLiveVideoEnabled(false);
+    setScannerStatus("");
+    setScannerError("");
+    setScannerManualCode("");
+    setPhotoDecoding(false);
+    setScanSheet(null);
+    setScanSheetSaving(false);
+    setDuplicateConfirm(null);
+    setDuplicateBusy(false);
+    setLookupBusy(false);
+    setLookupStatus(null);
+    resetQuickAddFields();
+  }
+
   function triggerFollowUpScan() {
     if (lastScanOriginRef.current === "video") {
       openCameraScanner(true);
@@ -1824,9 +1864,9 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
   function handleSkipAndScanNext() {
     if (scanSheetSaving) return;
-    // Clear the barcode input, lookup state, duplicate prompt and the green auto-fill card first, so
-    // nothing from this scan can bleed into the next one.
-    clearScanResultState();
+    // Clear the search bar, barcode input, lookup state, duplicate prompt and the green auto-fill card
+    // first, so nothing from this scan can bleed into the next one.
+    resetAllScanAndSearchState();
     triggerFollowUpScan();
   }
 
@@ -1846,7 +1886,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       (incoming.hasExplicitTitle && incoming.title !== latestExisting.title);
 
     if (scanNext) {
-      clearScanResultState();
+      resetAllScanAndSearchState();
       triggerFollowUpScan();
     } else {
       setDuplicateConfirm(null);
@@ -1920,7 +1960,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     const { existingBatch, incoming, source, scanNext } = duplicateConfirm;
 
     if (scanNext) {
-      clearScanResultState();
+      resetAllScanAndSearchState();
       triggerFollowUpScan();
     } else {
       setDuplicateConfirm(null);
@@ -1991,7 +2031,8 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
   function handleCancelDuplicateConfirm() {
     if (duplicateBusy) return;
-    setDuplicateConfirm(null);
+    // Dismissing the duplicate dialog must blank the search bar, quick-add row and lookup card as well.
+    resetAllScanAndSearchState();
   }
 
   function handleSaveScanSheet(scanNext: boolean) {
@@ -2049,10 +2090,10 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
 
     // Trigger next scan synchronously inside the user gesture so mobile browsers open native camera immediately
     if (scanNext) {
-      setScanSheet(null);
+      resetAllScanAndSearchState();
       triggerFollowUpScan();
     } else {
-      setScanSheet(null);
+      resetAllScanAndSearchState();
     }
 
     setScanSheetSaving(true);
@@ -2180,7 +2221,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         }, 0);
       }
       flashHighlightBatch(newId);
-      resetQuickAddFields();
+      resetAllScanAndSearchState();
       showAddedToast();
       router.refresh();
     } finally {
@@ -2312,7 +2353,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
     if (!scanSheet || duplicateConfirm) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !scanSheetSaving) {
-        clearScanResultState();
+        resetAllScanAndSearchState();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -3509,7 +3550,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               <svg width="40%" height="40%" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z" /><path d="M3 8.5 12 14l9-5.5" /><path d="M12 14v7" /></svg>
             </span>
           ) : (
-            <img src={hoverPreview.src} alt={hoverPreview.title} referrerPolicy="no-referrer" onError={() => handleImageError(`hover-${hoverPreview.src}`)} className="h-full w-full rounded-xl bg-white object-contain" />
+            <img
+              src={proxiedImageSrc(hoverPreview.src)}
+              alt={hoverPreview.title}
+              referrerPolicy="no-referrer"
+              onError={() => handleImageError(`hover-${hoverPreview.src}`)}
+              className="h-full w-full rounded-xl bg-white object-contain"
+            />
           )}
         </div>
       )}
@@ -3572,7 +3619,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
       {scanSheet && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-[#2e1520]/65 p-0 backdrop-blur-xs sm:items-center sm:p-4"
-          onClick={() => { if (!scanSheetSaving) setScanSheet(null); }}
+          onClick={() => { if (!scanSheetSaving) resetAllScanAndSearchState(); }}
         >
           <section
             role="dialog"
@@ -3610,7 +3657,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
               <button
                 type="button"
                 disabled={scanSheetSaving}
-                onClick={() => setScanSheet(null)}
+                onClick={() => resetAllScanAndSearchState()}
                 aria-label="Close scan result sheet"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#dfc1b5] text-lg leading-none text-[#2e1520] hover:border-[#9a5d52]"
               >

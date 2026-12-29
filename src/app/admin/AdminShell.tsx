@@ -30,6 +30,8 @@ const MOBILE_BOTTOM_NAV: { id: Tab; label: string; icon: string }[] = [
 
 const BADGE: Record<SearchItem["type"], string> = { Order: "bg-[#9a5d52]", Product: "bg-[#5b6b7a]", Customer: "bg-[#2f6b4a]", Lead: "bg-[#8a6d1f]" };
 
+const ROLE_LABEL: Record<string, string> = { super: "Super Admin", warehouse: "Warehouse", b2b: "B2B Sales", guest: "Guest" };
+
 const isDesktopViewport = () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
 
 export default function AdminShell({ brandName: _brandName, tab, badges, index, children, actor, lowStockAlert = true }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole }; lowStockAlert?: boolean }) {
@@ -149,11 +151,19 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
   if (mountedTab !== tab) setMountedTab(tab);
 
   const allowedTabs = useMemo(
-    () => NAV.filter((item) => actor.role === "super" || (actor.role === "warehouse" ? ["orders", "products", "warehouse"].includes(item.id) : ["crm", "subscribers", "products", "wholesale"].includes(item.id))),
+    () => NAV.filter((item) =>
+      actor.role === "super"
+        ? true
+        : actor.role === "guest"
+          ? item.id !== "team"
+          : actor.role === "warehouse"
+            ? ["orders", "products", "warehouse"].includes(item.id)
+            : ["crm", "subscribers", "products", "wholesale"].includes(item.id),
+    ),
     [actor.role],
   );
   const allowedTypes = useMemo(
-    () => (actor.role === "super" ? ["Order", "Product", "Customer", "Lead"] : actor.role === "warehouse" ? ["Order", "Product"] : ["Customer", "Lead", "Product"]),
+    () => (actor.role === "super" || actor.role === "guest" ? ["Order", "Product", "Customer", "Lead"] : actor.role === "warehouse" ? ["Order", "Product"] : ["Customer", "Lead", "Product"]),
     [actor.role],
   );
   const filteredIndex = useMemo(() => index.filter((item) => allowedTypes.includes(item.type)), [index, allowedTypes]);
@@ -198,7 +208,7 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
           <div>
             <p className="font-serif text-xl italic text-[#2e1520]">Glova Control</p>
             <p className="text-[11px] text-[#6b5a56] lg:hidden">
-              {actor.name} · {actor.role === "super" ? "Super Admin" : actor.role === "warehouse" ? "Warehouse" : "B2B Sales"}
+              {actor.name} · {ROLE_LABEL[actor.role]}
             </p>
           </div>
           <button
@@ -273,7 +283,7 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
           </button>
           <div className="flex shrink-0 items-center gap-2.5 text-xs sm:gap-3 sm:text-sm">
             <span className="hidden text-xs text-[#6b5a56] md:inline">
-              {actor.name} · {actor.role === "super" ? "Super Admin" : actor.role === "warehouse" ? "Warehouse" : "B2B Sales"}
+              {actor.name} · {ROLE_LABEL[actor.role]}
             </span>
             <a href="/" target="_blank" rel="noreferrer" className="hidden text-[#9a5d52] underline underline-offset-4 lg:inline">View site ↗</a>
             {actor.role === "super" && <a href="/admin?tab=settings" className="hidden text-[#9a5d52] underline underline-offset-4 sm:inline lg:hidden">Settings</a>}
@@ -285,6 +295,15 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
           {lowStockAlert && effectiveStockBadge > 0 && (
             <div role="alert" className="mb-4 rounded-xl border border-[#e8c987] bg-[#fbf3dd] px-3.5 py-2.5 text-xs font-medium text-[#5b4310]">
               Low-stock alert: {effectiveStockBadge} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.
+            </div>
+          )}
+          {actor.role === "guest" && (
+            <div className="mb-4 flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#dfc1b5]/70 bg-white px-4 py-2.5 shadow-xs">
+              <span className="inline-flex items-center gap-2 rounded-full bg-[#fdf0eb] px-3 py-1 text-[11.5px] font-semibold text-[#9a5d52]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#9a5d52]" aria-hidden="true" />
+                Guest Preview · Glova Operations Portal
+              </span>
+              <span className="text-[11.5px] text-[#6b5a56]">Feel free to explore every screen — product editor, warehouse, orders and settings are all interactive.</span>
             </div>
           )}
           {/* Only the active tab is mounted; the key guarantees the old panel is fully unmounted. */}

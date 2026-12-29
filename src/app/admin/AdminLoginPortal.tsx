@@ -19,6 +19,7 @@ const ROLE_LABEL: Record<AdminRole, string> = {
   super: "Super Admin",
   warehouse: "Warehouse",
   b2b: "B2B Sales",
+  guest: "Guest",
 };
 
 function SubmitButton({ label }: { label: string }) {

@@ -23,11 +23,36 @@ import { whatsappNumber } from "@/lib/phone";
 
 async function guard(roles: AdminRole[] = ["super", "warehouse", "b2b"]) {
   const actor = await getAdminActor();
-  if (!actor || !roles.includes(actor.role)) redirect(actor ? "/admin" : "/admin?login=invalid");
+  if (!actor) redirect("/admin?login=invalid");
+  // Guest preview: the visitor may open and interact with every screen. Nothing is ever written, because
+  // each mutating action below short-circuits with a simulated success before it reaches the database.
+  if (actor.role === "guest") return actor;
+  if (!roles.includes(actor.role)) redirect("/admin");
   return actor;
 }
 
+/**
+ * Silent write sandbox for the Guest preview role.
+ *
+ * Every mutating server action checks this FIRST - before any database or operations-store access - and
+ * returns `{ ok: true, simulated: true }`, so a guest can click, edit, toggle and delete across all screens
+ * with zero impact on live data, activity logs or e-mail side effects.
+ */
+async function isGuestPreviewSession(): Promise<boolean> {
+  try {
+    const actor = await getAdminActor();
+    return actor?.role === "guest";
+  } catch {
+    return false;
+  }
+}
+
+/** What a sandboxed mutating action returns instead of touching the store. */
+const SIMULATED_WRITE = { ok: true, simulated: true } as const;
+
 async function deliverCustomerNotification(id: number, status: CustomerOrderStatus, courier: string, awb: string, force = false, waybillHint = "", otpHint = ""): Promise<CustomerNotifyResult> {
+  // Guest preview: no customer e-mail is ever dispatched and no notification state is written.
+  if (await isGuestPreviewSession()) return { ok: true, simulated: true, sentAt: new Date().toISOString(), status } as CustomerNotifyResult;
   const meta = await getOrderMeta();
   const current = meta[id];
   if (!force && current?.customerNotifiedStatus === status && current.customerNotifiedAt && !current.customerNotifyError) {
@@ -76,6 +101,8 @@ export async function getCustomerNotificationMeta(id: number) {
 }
 
 export async function resendCustomerNotification(id: number) {
+  // Guest preview: never send a real customer e-mail.
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<CustomerNotifyResult>;
   await guard(["super", "warehouse"]);
   const meta = await getOrderMeta();
   const status: CustomerOrderStatus = (meta[id]?.customerNotifiedStatus || meta[id]?.status) === "out" ? "out" : "packing";
@@ -102,6 +129,7 @@ const POLICY_KEYS = [
 ] as const satisfies readonly (keyof SiteSettings)[];
 
 export async function updateSettings(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   // Start from what is stored and only overwrite fields this form actually sent.
   const s = await getSettings();
@@ -124,6 +152,7 @@ export async function updateSettings(fd: FormData) {
 
 /** Saves only the four footer policies, leaving every other setting untouched. */
 export async function updatePolicies(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const s = await getSettings();
   for (const k of POLICY_KEYS) s[k] = String(fd.get(k) ?? "").trim();
@@ -153,6 +182,7 @@ function productFromForm(fd: FormData) {
   };
 }
 export async function saveProduct(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const id = Number(fd.get("id"));
   const data = productFromForm(fd);
@@ -168,6 +198,7 @@ export async function saveProduct(fd: FormData) {
   redirect("/admin?tab=products&saved=1");
 }
 export async function duplicateProduct(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const id = Number(fd.get("id"));
   const [source] = await db.select(productColumns).from(products).where(eq(products.id, id)).limit(1);
@@ -178,6 +209,7 @@ export async function duplicateProduct(fd: FormData) {
   redirect("/admin?tab=products&saved=1");
 }
 export async function deleteProduct(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const id = Number(fd.get("id"));
   await db.delete(products).where(eq(products.id, id));
@@ -234,6 +266,7 @@ async function saveProductCatalogMeta(map: Record<string, ProductCatalogMeta>) {
 }
 
 export async function quickEditProduct(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const field = String(fd.get("field") ?? "");
   const actor = await guard(field === "stock" ? ["super", "warehouse"] : ["super"]);
   const id = Number(fd.get("id"));
@@ -288,6 +321,7 @@ const listIds = (fd: FormData) => String(fd.get("ids") ?? "").split(",").map(Num
 
 /** Bulk actions on the catalog: show, hide, or give every selected product the same badge. */
 export async function bulkProducts(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const ids = listIds(fd);
   const action = String(fd.get("action") ?? "");
@@ -310,6 +344,7 @@ export async function bulkProducts(fd: FormData) {
 
 /** Sets the status of one order ("id") or of many ("ids", comma separated) in one go. */
 export async function setOrderStatus(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const actor = await guard(["super", "warehouse"]);
   const status = String(fd.get("status") ?? "");
   const targets = listIds(fd);
@@ -356,6 +391,8 @@ export async function setOrderStatus(fd: FormData) {
 }
 
 export async function advanceOrderAndNotify(id: number, status: "packing" | "out") {
+  // Guest preview: no status write and no customer e-mail.
+  if (await isGuestPreviewSession()) return { status: "", at: "", error: "" } as unknown as Awaited<ReturnType<typeof getCustomerNotificationMeta>>;
   const fd = new FormData(); fd.set("id", String(id)); fd.set("status", status);
   await setOrderStatus(fd);
   const meta = await getOrderMeta();
@@ -367,6 +404,7 @@ export async function advanceOrderAndNotify(id: number, status: "packing" | "out
 }
 
 export async function addOrderNote(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "warehouse"]);
   const id = Number(fd.get("id"));
   const text = String(fd.get("text") ?? "").trim().slice(0, 500);
@@ -379,6 +417,7 @@ export async function addOrderNote(fd: FormData) {
 }
 
 export async function setLeadStage(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const stage = String(fd.get("stage") ?? "");
@@ -391,6 +430,7 @@ export async function setLeadStage(fd: FormData) {
 }
 
 export async function addLeadNote(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const text = String(fd.get("text") ?? "").trim().slice(0, 500);
@@ -403,6 +443,7 @@ export async function addLeadNote(fd: FormData) {
 }
 
 export async function updateEnquiryStatus(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const status = String(fd.get("status") ?? "");
@@ -410,6 +451,7 @@ export async function updateEnquiryStatus(fd: FormData) {
   revalidatePath("/admin", "page");
 }
 export async function deleteEnquiry(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   await db.delete(enquiries).where(eq(enquiries.id, id));
@@ -421,6 +463,7 @@ export async function deleteEnquiry(fd: FormData) {
 
 /** Creates a promo code, or updates the one whose original code is sent in "original". */
 export async function savePromo(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const code = String(fd.get("code") ?? "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24);
   const type = fd.get("type") === "fixed" ? "fixed" : "percent";
@@ -438,6 +481,7 @@ export async function savePromo(fd: FormData) {
   redirect("/admin?tab=promotions&saved=1");
 }
 export async function togglePromo(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const actor = await guard(["super"]);
   const list = await getPromos();
   const promo = list.find((item) => item.code === String(fd.get("code") ?? ""));
@@ -449,6 +493,7 @@ export async function togglePromo(fd: FormData) {
   revalidatePath("/admin", "page");
 }
 export async function deletePromo(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const code = String(fd.get("code") ?? "");
   await savePromos((await getPromos()).filter((item) => item.code !== code));
@@ -458,6 +503,7 @@ export async function deletePromo(fd: FormData) {
 
 /** Status, tags and note of a newsletter subscriber. */
 export async function setSubscriberMeta(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   const status = String(fd.get("status") ?? "");
@@ -470,6 +516,7 @@ export async function setSubscriberMeta(fd: FormData) {
 }
 
 export async function deleteSubscriber(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "b2b"]);
   const id = Number(fd.get("id"));
   await db.delete(subscribers).where(eq(subscribers.id, id));
@@ -485,6 +532,7 @@ export async function deleteSubscriber(fd: FormData) {
 
 /** Saves the ordered photo list of a product. The first photo becomes the main photo on the cards. */
 export async function saveGallery(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super"]);
   const id = Number(fd.get("id"));
   let images: string[] = [];
@@ -507,6 +555,7 @@ export async function saveGallery(fd: FormData) {
 
 /** Pauses or re-activates one promo code. The wanted state is sent by the button, so a double click cannot undo itself. */
 export async function togglePromoAction(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const actor = await guard(["super"]);
   const code = String(fd.get("code") ?? "");
   const active = fd.get("active") === "true";
@@ -523,6 +572,8 @@ export async function togglePromoAction(fd: FormData) {
 
 /** Sends a sample alert to the saved notification recipient. */
 export async function sendTestEmail(): Promise<{ ok: boolean; message: string }> {
+  // Guest preview: the sample e-mail is not sent.
+  if (await isGuestPreviewSession()) return { ok: true, message: "Preview mode: test alert simulated.", simulated: true } as { ok: boolean; message: string };
   await guard(["super"]);
   return sendTestAlert();
 }
@@ -534,6 +585,7 @@ export async function staffLogin(fd: FormData) {
 }
 
 export async function setShipment(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const actor = await guard(["super", "warehouse"]);
   const id = Number(fd.get("id"));
   if (!id) return;
@@ -567,9 +619,10 @@ export async function setShipment(fd: FormData) {
 }
 
 export async function createStaff(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const actor = await guard(["super"]);
   const role = String(fd.get("role")) as AdminRole;
-  if (!["super", "warehouse", "b2b"].includes(role)) return;
+  if (!["super", "warehouse", "b2b", "guest"].includes(role)) return;
   const name = String(fd.get("name") || "").trim().slice(0, 100);
   const email = String(fd.get("email") || "").trim().toLowerCase().slice(0, 180);
   const password = String(fd.get("password") || "");
@@ -581,6 +634,7 @@ export async function createStaff(fd: FormData) {
   redirect("/admin?tab=settings&saved=1");
 }
 export async function toggleStaff(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const actor = await guard(["super"]);
   const id = String(fd.get("id") || "");
   await setStaffActive(id, fd.get("active") === "true");
@@ -588,6 +642,7 @@ export async function toggleStaff(fd: FormData) {
   revalidatePath("/admin", "page");
 }
 export async function deleteStaff(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   const actor = await guard(["super"]);
   const id = String(fd.get("id") || "");
   await removeStaffAccount(id);
@@ -895,6 +950,7 @@ export async function toggleProductLock(
   productId: number,
   explicitLocked?: boolean,
 ): Promise<{ locked: boolean; visible: boolean; activeLowStockCount: number }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ locked: boolean; visible: boolean; activeLowStockCount: number }>;
   const actor = await guard(["super", "warehouse"]);
   if (!productId) return { locked: false, visible: false, activeLowStockCount: 0 };
 
@@ -943,6 +999,7 @@ function splitBrandAndTitle(rawTitle: string): { brand: string; title: string } 
 export async function publishWarehouseBatchesToCatalog(
   batchIds: string[],
 ): Promise<{ createdCount: number; activeLowStockCount: number }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ createdCount: number; activeLowStockCount: number }>;
   const actor = await guard(["super", "warehouse"]);
   const wantedIds = new Set(batchIds.map((id) => String(id).trim()).filter(Boolean));
   if (wantedIds.size === 0) {
@@ -1058,6 +1115,7 @@ export async function publishWarehouseBatchesToCatalog(
 }
 
 export async function saveWarehouseBatch(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "warehouse"]);
   const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
   const id = String(fd.get("batchId") || newBatchId());
@@ -1114,6 +1172,7 @@ export async function saveWarehouseBatch(fd: FormData) {
 }
 
 export async function duplicateWarehouseBatch(sourceId: string, preferredId?: string): Promise<{ batch: WarehouseBatch | null; batches: WarehouseBatch[] }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ batch: WarehouseBatch | null; batches: WarehouseBatch[] }>;
   await guard(["super", "warehouse"]);
   const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
   const sourceIndex = batches.findIndex((item) => item.id === sourceId);
@@ -1142,6 +1201,7 @@ export async function duplicateWarehouseBatch(sourceId: string, preferredId?: st
 }
 
 export async function deleteWarehouseBatch(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "warehouse"]);
   const id = String(fd.get("batchId") || "");
   const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
@@ -1154,6 +1214,7 @@ export async function deleteWarehouseBatch(fd: FormData) {
 }
 
 export async function pullWarehouseProducts(): Promise<{ added: number; synced: number; total: number; batches: WarehouseBatch[] }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ added: number; synced: number; total: number; batches: WarehouseBatch[] }>;
   await guard(["super", "warehouse"]);
   const [storeProducts, rawBatches, economics, meta] = await Promise.all([
     getAllProducts(),
@@ -1211,6 +1272,7 @@ export async function pullWarehouseProducts(): Promise<{ added: number; synced: 
 }
 
 export async function quickWarehouseAdd(fd: FormData) {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<void>;
   await guard(["super", "warehouse"]);
   const batches = (await getWarehouseBatches()) as StoredWarehouseBatch[];
   const barcode = cleanStoredBarcode(String(fd.get("barcode") || ""));
@@ -1271,6 +1333,7 @@ function parseSupplierText(text: string): InvoiceRow[] {
 }
 
 export async function importSupplierInvoice(fd: FormData): Promise<{ created: number; updated: number; total: number; batches: WarehouseBatch[] }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ created: number; updated: number; total: number; batches: WarehouseBatch[] }>;
   await guard(["super", "warehouse"]);
   const text = String(fd.get("invoiceText") || "").slice(0, 250000);
   const rows = parseSupplierText(text);
@@ -1518,6 +1581,8 @@ export async function syncWholesaleFromWarehouse(): Promise<{
   addedCount: number;
   syncedCount: number;
 }> {
+  // Guest preview: nothing is created, linked or written - the rate card simply stays as rendered.
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as never;
   const actor = await guard(["super", "b2b", "warehouse"]);
   const [rawBatches, initialProducts, economics, catalogMeta, wholesaleMeta] = await Promise.all([
     getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
@@ -1745,6 +1810,7 @@ export async function saveWholesaleRateCardPatch(input: {
   availabilityMode?: WholesaleAvailabilityMode;
   limitedQty?: number | null;
 }): Promise<{ ok: boolean }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ ok: boolean }>;
   const actor = await guard(["super", "b2b"]);
   const productId = Math.max(0, Math.round(Number(input.productId) || 0));
   if (!productId) return { ok: false };
@@ -1904,6 +1970,7 @@ export async function getDriversRoster(): Promise<{ drivers: Driver[] }> {
 }
 
 export async function saveDriverAction(input: DriverInput): Promise<DriverActionResult> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<DriverActionResult>;
   const actor = await guard(["super", "warehouse"]);
   const name = (input.name || "").trim().slice(0, 80);
   if (!name) return { ok: false, error: "Driver full name is required.", drivers: await getDrivers() };
@@ -1940,6 +2007,7 @@ export async function saveDriverAction(input: DriverInput): Promise<DriverAction
 }
 
 export async function setDriverStatusAction(driverId: string, status: DriverStatus): Promise<DriverActionResult> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<DriverActionResult>;
   const actor = await guard(["super", "warehouse"]);
   const roster = await getDrivers();
   const target = findDriverInRoster(roster, driverId);
@@ -1956,6 +2024,7 @@ export async function setDriverStatusAction(driverId: string, status: DriverStat
 }
 
 export async function deleteDriverAction(driverId: string): Promise<DriverActionResult> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<DriverActionResult>;
   const actor = await guard(["super", "warehouse"]);
   const roster = await getDrivers();
   const target = findDriverInRoster(roster, driverId);
@@ -1984,6 +2053,7 @@ export async function settleDriverCodCashAction(driverId: string): Promise<{
   driverName: string;
   error?: string;
 }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as never;
   const actor = await guard(["super", "warehouse"]);
   const meta = await getOrderMeta();
   const orderRows = await db.select({ id: orders.id, total: orders.total }).from(orders);
@@ -2087,6 +2157,7 @@ export async function settleCodOrderCash(orderId: number): Promise<{
   settledAt: string;
   settledBy: string;
 }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as never;
   const actor = await guard(["super", "warehouse"]);
   const id = Math.max(0, Math.round(Number(orderId) || 0));
   if (!id) return { ok: false, settledAt: "", settledBy: "" };
@@ -2117,6 +2188,7 @@ export async function dispatchOrderOutForDelivery(
   orderId: number,
   courierName = "In-House Dubai Driver",
 ): Promise<{ ok: boolean; waybill: string }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ ok: boolean; waybill: string }>;
   const actor = await guard(["super", "warehouse"]);
   const id = Math.max(0, Math.round(Number(orderId) || 0));
   if (!id) return { ok: false, waybill: "" };
@@ -2151,6 +2223,7 @@ export async function dispatchOrderOutForDelivery(
 }
 
 export async function updateCourierPortalPinAction(newPin: string): Promise<{ ok: boolean; pin: string; error?: string }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ ok: boolean; pin: string; error?: string }>;
   const actor = await guard(["super", "warehouse"]);
   const info = await getCourierPortalPinInfo();
   if (info.fromEnv) {
@@ -2377,6 +2450,8 @@ export async function recordDriverPickupScan(input: { waybill: string }): Promis
   scannedCount: number;
   orders: CourierOrderCard[];
 }> {
+  // Guest preview: no pickup scan is recorded against live parcels.
+  if (await isGuestPreviewSession()) return { ...SIMULATED_WRITE, manifestTotal: 0, scannedCount: 0, orders: [] as CourierOrderCard[] } as never;
   const empty = { manifestTotal: 0, scannedCount: 0, orders: [] as CourierOrderCard[] };
   const session = await readCourierSession();
   if (!session) return { ok: false, error: "Courier session expired. Please unlock with your Driver PIN.", ...empty };
@@ -2496,6 +2571,7 @@ export async function completeCourierDelivery(input: {
   waybill?: string;
   whatsappUrl?: string;
 }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ ok: boolean; error?: string; waybill?: string; whatsappUrl?: string }>;
   const courierSession = await readCourierSession();
   if (!courierSession) {
     return { ok: false, error: "Courier session expired. Please unlock with your Courier PIN." };
@@ -2687,6 +2763,7 @@ export async function reportCourierDeliveryAttempt(input: {
   scannedWaybill?: string;
   reason: string;
 }): Promise<{ ok: boolean; error?: string }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ ok: boolean; error?: string }>;
   if (!(await isCourierAuthenticated())) {
     return { ok: false, error: "Courier session expired. Please unlock with your Courier PIN." };
   }

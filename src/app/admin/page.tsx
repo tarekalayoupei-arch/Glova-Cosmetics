@@ -65,9 +65,15 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   // Confirmed delete links from the WMS actions column; only Super Admin may permanently delete an order.
   if (params.delete) {
     const id = Number(params.delete);
-    if (actor.role === "super" && Number.isSafeInteger(id) && id > 0) await db.delete(orders).where(eq(orders.id, id));
+    if (actor.role === "super" && Number.isSafeInteger(id) && id > 0) await db.delete(orders).where(eq(orders.id, id)); // super only: guests never reach this
     redirect("/admin?tab=orders");
   }
+
+  // Guest preview: the visitor sees every screen populated normally, while internal cost/margin data and
+  // real customer contact details are replaced with neutral sample values. All writes are sandboxed in
+  // actions.ts, so nothing can change.
+  const preview = actor.role === "guest";
+  const fullView = actor.role === "super" || preview;
 
   // Old links keep working: policies now live in System Settings and enquiries in CRM & Leads.
   const requested = params.tab ?? (actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview");
@@ -113,17 +119,22 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const customers = buildCustomers(orderRows, enquiryRows, orderMeta);
   const aed = (fils: number) => `${s.currency}${(fils / 100).toFixed(2)}`;
   const orderViews: OrderView[] = orderRows.map((row) => ({
-    id: row.id, name: row.name, email: row.email, address: row.address, phone: phoneOf(row.address), total: row.total, createdAt: row.createdAt.toISOString(),
+    id: row.id,
+    name: preview ? "Sample Client" : row.name,
+    email: preview ? "sample.client@example.com" : row.email,
+    address: preview ? `Sample delivery address, Building ${(row.id % 90) + 10}, Dubai, UAE` : row.address,
+    phone: preview ? "" : phoneOf(row.address),
+    total: row.total, createdAt: row.createdAt.toISOString(),
     payment: orderPayment(row, orderMeta), status: orderStatus(row, orderMeta), promo: orderMeta[row.id]?.promo ?? "", notes: orderMeta[row.id]?.notes ?? [], items: orderLines(row).map((line) => ({ ...line, image: productList.find((product) => product.id === line.id)?.image || "" })), courier: orderMeta[row.id]?.courier ?? "", awb: orderMeta[row.id]?.awb ?? "",
   }));
   const leadViews: LeadView[] = enquiryRows.map((row) => ({
-    id: row.id, name: row.name, email: row.email, phone: row.phone, type: row.type, subject: row.subject, message: row.message, company: companyOf(row),
+    id: row.id, name: preview ? "Sample Client" : row.name, email: preview ? "sample.client@example.com" : row.email, phone: preview ? "" : row.phone, type: row.type, subject: row.subject, message: preview ? "Sample enquiry message for the interactive preview." : row.message, company: preview ? "Sample Client Trading" : companyOf(row),
     createdAt: row.createdAt.toISOString(), stage: leadStage(row, leadMeta), notes: leadMeta[row.id]?.notes ?? [],
   }));
-  const rows: ProductRow[] = productList.map((product) => ({ id: product.id, name: product.name, nameAr: product.nameAr, brand: product.brand, category: product.category, size: product.size, description: product.description, price: product.price, stock: product.stock, visible: product.visible, featured: product.featured, badge: product.badge, image: product.image, ...(actor.role === "super" ? { costPrice: economics[product.id]?.costPrice ?? null, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null } : {}) }));
+  const rows: ProductRow[] = productList.map((product) => ({ id: product.id, name: product.name, nameAr: product.nameAr, brand: product.brand, category: product.category, size: product.size, description: product.description, price: product.price, stock: product.stock, visible: product.visible, featured: product.featured, badge: product.badge, image: product.image, ...(!preview && actor.role === "super" ? { costPrice: economics[product.id]?.costPrice ?? null, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null } : {}) }));
   const editing = productList.find((product) => product.id === editId);
-  const wholesaleItems = productList.map((product) => ({ id: product.id, name: product.name, brand: product.brand, size: product.size, image: product.image, price: product.price, stock: product.stock, costPrice: economics[product.id]?.costPrice ?? null, wholesalePrice: economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: economics[product.id]?.wholesaleMoq ?? null }));
-  const costs = actor.role === "super" ? Object.fromEntries(Object.entries(economics).filter(([, value]) => value.costPrice != null).map(([id, value]) => [id, value.costPrice as number])) : {};
+  const wholesaleItems = productList.map((product) => ({ id: product.id, name: product.name, brand: product.brand, size: product.size, image: product.image, price: product.price, stock: product.stock, costPrice: preview ? null : economics[product.id]?.costPrice ?? null, wholesalePrice: preview ? null : economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: preview ? null : economics[product.id]?.wholesaleMoq ?? null }));
+  const costs = actor.role === "super" && !preview ? Object.fromEntries(Object.entries(economics).filter(([, value]) => value.costPrice != null).map(([id, value]) => [id, value.costPrice as number])) : {};
 
   const index: SearchItem[] = [
     ...orderViews.map((order) => ({ type: "Order" as const, label: `Order #${order.id} · ${order.name}`, hint: `${aed(order.total)} · ${order.status}`, href: `/admin?tab=orders&q=${encodeURIComponent(`#${order.id}`)}` })),
@@ -139,7 +150,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         <Overview
           stats={stats}
           currency={s.currency}
-          canViewProfit={actor.role === "super" && s.adminProfitDisplay !== "false"}
+          canViewProfit={actor.role === "super" && !preview && s.adminProfitDisplay !== "false"}
           orders={orderViews}
           products={rows}
           batches={warehouseBatches}
@@ -148,7 +159,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
           productMeta={productMeta}
         />
       )}
-      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} canViewProfit={actor.role === "super" && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
+      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} canViewProfit={actor.role === "super" && !preview && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
       {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} wholesaleItems={wholesaleItems} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
@@ -158,7 +169,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
           statuses={SUBSCRIBER_STATUSES}
         />
       )}
-      {tab === "products" && actor.role === "super" && (
+      {tab === "products" && fullView && (
         <div className="space-y-5">
           <details open={!!editing} className="rounded-2xl border border-[#dfc1b5]/60 bg-white p-5 shadow-xs">
             <summary className="cursor-pointer font-serif text-2xl italic text-[#9a5d52]">{editing ? `Edit product #${editing.id}` : "Add a product"}</summary>
@@ -202,12 +213,12 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
           <ProductsManager list={rows} currency={s.currency} lowStockAlert={s.adminLowStockBanner !== "false"} showProfit={s.adminProfitDisplay !== "false"} />
         </div>
       )}
-      {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
+      {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={preview ? {} : economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
       {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={warehouseBatches} />}
-      {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
+      {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={preview ? {} : economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
       {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={warehouseBatches} />}
       {tab === "team" && actor.role === "super" && <TeamManager staff={staff} audit={audit} />}
-      {tab === "settings" && actor.role === "super" && <SettingsModule s={s} staff={staff} audit={audit} />}
+      {tab === "settings" && fullView && <SettingsModule s={s} staff={staff} audit={audit} />}
     </AdminShell>
   );
 }

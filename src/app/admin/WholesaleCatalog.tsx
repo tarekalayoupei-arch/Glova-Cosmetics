@@ -559,9 +559,16 @@ async function rasterizeObjectUrl(fetchUrl: string): Promise<Uint8Array | null> 
 const IMAGE_FETCH_TIMEOUT_MS = 4000;
 const IMAGE_CONCURRENCY = 8;
 
-/** ArrayBuffer of PNG bytes straight from the server converter, or null on any failure. */
-async function fetchServerPng(absoluteUrl: string): Promise<Uint8Array | null> {
-  const proxyUrl = `/api/image-proxy?url=${encodeURIComponent(absoluteUrl)}&format=png`;
+/**
+ * ArrayBuffer of PNG bytes from the server converter, or null.
+ * The barcode travels with the request: when the stored URL is empty, dead or CDN-blocked the proxy answers
+ * with a photo it found for that EAN (Serper Google Images, then the Bing barcode thumbnail), so a row is
+ * never exported as "-".
+ */
+async function fetchServerPng(absoluteUrl: string, barcode = ""): Promise<Uint8Array | null> {
+  const query = absoluteUrl ? `url=${encodeURIComponent(absoluteUrl)}` : "";
+  const extras = [query, barcode ? `barcode=${encodeURIComponent(barcode)}` : "", "format=png"].filter(Boolean);
+  const proxyUrl = `/api/image-proxy?${extras.join("&")}`;
   try {
     const response = await fetch(proxyUrl, {
       method: "GET",
@@ -587,13 +594,22 @@ async function fetchServerPng(absoluteUrl: string): Promise<Uint8Array | null> {
  * window.location.origin first); inline data:/blob: thumbnails cannot be proxied, so those still use the
  * canvas rasterizer as a local fallback.
  */
-async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
+async function loadThumbnailPng(src: string, barcode = ""): Promise<Uint8Array | null> {
   const absoluteUrl = toAbsoluteImageUrl(src);
-  if (!absoluteUrl) return null;
+
+  // No usable stored image (or a CDN that refuses us): fall back to the EAN-driven server lookup.
+  if (!absoluteUrl || !/^(https?:|data:|blob:)/i.test(absoluteUrl)) {
+    return barcode ? fetchServerPng("", barcode) : null;
+  }
 
   if (/^https?:\/\//i.test(absoluteUrl)) {
-    const serverPng = await fetchServerPng(absoluteUrl);
+    const serverPng = await fetchServerPng(absoluteUrl, barcode);
     if (serverPng) return serverPng;
+    if (barcode) {
+      // Second chance: ask the proxy for a photo found by barcode alone.
+      const rescued = await fetchServerPng("", barcode);
+      if (rescued) return rescued;
+    }
     // Data-URL detour through the server action is the only remaining route for hard-blocked CDNs.
     try {
       const dataUrl = await fetchImageAsDataUrl(absoluteUrl);
@@ -620,23 +636,23 @@ async function loadThumbnailPng(src: string): Promise<Uint8Array | null> {
  * `Generating Excel (X/Y)...` instead of appearing frozen on big catalogs.
  */
 async function loadThumbnailsInParallel(
-  sources: string[],
+  jobs: { key: string; src: string; barcode: string }[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<Map<string, Uint8Array>> {
   const results = new Map<string, Uint8Array>();
-  const total = sources.length;
+  const total = jobs.length;
   if (total === 0) return results;
 
   let done = 0;
   onProgress?.(0, total);
 
   for (let offset = 0; offset < total; offset += IMAGE_CONCURRENCY) {
-    const chunk = sources.slice(offset, offset + IMAGE_CONCURRENCY);
+    const chunk = jobs.slice(offset, offset + IMAGE_CONCURRENCY);
     const settled = await Promise.all(
-      chunk.map(async (src) => ({ src, png: await loadThumbnailPng(src) })),
+      chunk.map(async (job) => ({ key: job.key, png: await loadThumbnailPng(job.src, job.barcode) })),
     );
     for (const item of settled) {
-      if (item.png) results.set(item.src, item.png);
+      if (item.png) results.set(item.key, item.png);
       done += 1;
     }
     onProgress?.(done, total);
@@ -739,19 +755,31 @@ async function generateWholesaleXlsx(
 ): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const normalizedImages = rows.map((r) => toAbsoluteImageUrl(r.image));
-  const uniqueImages = Array.from(new Set(normalizedImages.filter(Boolean)));
+  // One job per DISTINCT (image, barcode) pair - rows whose image is empty still qualify through their EAN,
+  // which is precisely why rows like 8809652580036 / 8809695678431 used to print "-".
+  const imageJobs: { key: string; src: string; barcode: string }[] = [];
+  const seenJobKeys = new Set<string>();
+  rows.forEach((row) => {
+    const src = toAbsoluteImageUrl(row.image || "");
+    const barcode = (row.barcode || "").trim();
+    if (!src && !barcode) return;
+    const key = `${src}|${barcode}`;
+    if (seenJobKeys.has(key)) return;
+    seenJobKeys.add(key);
+    imageJobs.push({ key, src, barcode });
+  });
   const mediaFiles: { fileName: string; bytes: Uint8Array }[] = [];
   const sourceToRelId = new Map<string, string>();
 
   // 8 concurrent fetches, 4s each, live progress -> every row gets a real PNG media part.
-  const pngBySource = await loadThumbnailsInParallel(uniqueImages, onProgress);
-  for (const src of uniqueImages) {
-    const png = pngBySource.get(src);
+  const pngBySource = await loadThumbnailsInParallel(imageJobs, onProgress);
+  for (const job of imageJobs) {
+    const png = pngBySource.get(job.key);
     if (!png) continue;
     const idx = mediaFiles.length + 1;
     const fileName = `image${idx}.png`;
     mediaFiles.push({ fileName, bytes: png });
-    sourceToRelId.set(src, `rId${idx}`);
+    sourceToRelId.set(job.key, `rId${idx}`);
   }
 
   const headerDefs: { title: string; style: number; width: number }[] = [
@@ -819,8 +847,8 @@ async function generateWholesaleXlsx(
 
   rows.forEach((row, idx) => {
     const rowNum = dataStartRow + idx;
-    const absImg = normalizedImages[idx];
-    const relId = absImg ? sourceToRelId.get(absImg) : undefined;
+    const jobKey = `${normalizedImages[idx] || ""}|${(row.barcode || "").trim()}`;
+    const relId = sourceToRelId.get(jobKey);
 
     if (relId) {
       drawingAnchors.push(`<xdr:oneCellAnchor>

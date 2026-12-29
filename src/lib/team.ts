@@ -3,7 +3,21 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { settings } from "@/db/schema";
 
-export type AdminRole = "super" | "warehouse" | "b2b";
+/**
+ * Staff roles. `guest` is a clean interactive preview: every screen opens and behaves normally, while all
+ * database writes are sandboxed server-side (see actions.ts) and internal cost/margin/customer figures are
+ * presented with neutral sample values.
+ */
+export type AdminRole = "super" | "warehouse" | "b2b" | "guest";
+
+export const ROLE_LABELS: Record<AdminRole, string> = {
+  super: "Super Admin",
+  warehouse: "Warehouse / Fulfillment",
+  b2b: "B2B Sales",
+  guest: "Guest",
+};
+
+export const isGuestRole = (role: AdminRole | null | undefined): boolean => role === "guest";
 export type StaffAccount = { id: string; name: string; email: string; role: AdminRole; active: boolean; createdAt: string; salt: string; passwordHash: string };
 export type StaffView = Omit<StaffAccount, "salt" | "passwordHash">;
 const TEAM_ROW = 32;
@@ -34,7 +48,7 @@ export async function verifyStaff(email: string, password: string) {
   return candidate.length === expected.length && timingSafeEqual(candidate, expected) ? account : null;
 }
 export function canAccess(role: AdminRole, tab: string) {
-  if (role === "super") return true;
+  if (role === "super" || role === "guest") return true;
   if (role === "warehouse") return tab === "orders" || tab === "products";
   return tab === "crm" || tab === "subscribers" || tab === "products";
 }

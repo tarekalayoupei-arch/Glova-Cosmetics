@@ -1465,6 +1465,9 @@ function findBatchesForWholesaleProduct(
 
 export async function getWholesaleRateCardState(): Promise<Record<number, WholesaleSyncedItemState>> {
   await guard(["super", "b2b", "warehouse"]);
+  // Guest preview: the internal cost price is stripped before it ever leaves the server, so no
+  // consumer of this state (Wholesale Catalog, CRM, Products Manager) can render it.
+  if (await isGuestPreviewSession()) return {};
   const [storeProducts, rawBatches, economics, catalogMeta, wholesaleMeta, galleries] = await Promise.all([
     getAllProducts(),
     getWarehouseBatches() as Promise<StoredWarehouseBatch[]>,
@@ -2038,6 +2041,8 @@ export async function deleteDriverAction(driverId: string): Promise<DriverAction
 }
 
 export async function generateDriverPinAction(): Promise<{ pin: string }> {
+  // Guest preview: never mint (or persist) a real courier PIN.
+  if (await isGuestPreviewSession()) return { pin: "0000" };
   await guard(["super", "warehouse"]);
   return { pin: generateDriverPin() };
 }

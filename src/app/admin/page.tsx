@@ -122,8 +122,8 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
     id: row.id,
     name: preview ? "Sample Client" : row.name,
     email: preview ? "sample.client@example.com" : row.email,
-    address: preview ? `Sample delivery address, Building ${(row.id % 90) + 10}, Dubai, UAE` : row.address,
-    phone: preview ? "" : phoneOf(row.address),
+    address: preview ? "Sample Client · Building ••••, Business Bay, Dubai, UAE" : row.address,
+    phone: preview ? "•••• •••" : phoneOf(row.address),
     total: row.total, createdAt: row.createdAt.toISOString(),
     payment: orderPayment(row, orderMeta), status: orderStatus(row, orderMeta), promo: orderMeta[row.id]?.promo ?? "", notes: orderMeta[row.id]?.notes ?? [], items: orderLines(row).map((line) => ({ ...line, image: productList.find((product) => product.id === line.id)?.image || "" })), courier: orderMeta[row.id]?.courier ?? "", awb: orderMeta[row.id]?.awb ?? "",
   }));
@@ -135,6 +135,9 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const editing = productList.find((product) => product.id === editId);
   const wholesaleItems = productList.map((product) => ({ id: product.id, name: product.name, brand: product.brand, size: product.size, image: product.image, price: product.price, stock: product.stock, costPrice: preview ? null : economics[product.id]?.costPrice ?? null, wholesalePrice: preview ? null : economics[product.id]?.wholesalePrice ?? null, wholesaleMoq: preview ? null : economics[product.id]?.wholesaleMoq ?? null }));
   const costs = actor.role === "super" && !preview ? Object.fromEntries(Object.entries(economics).filter(([, value]) => value.costPrice != null).map(([id, value]) => [id, value.costPrice as number])) : {};
+  // Guest preview: warehouse batch cost prices are stripped server-side, so no warehouse / rate-card
+  // screen (or Excel export built from them) can ever surface a unit cost or stock valuation.
+  const visibleBatches = preview ? warehouseBatches.map((batch) => ({ ...batch, costPrice: null })) : warehouseBatches;
 
   const index: SearchItem[] = [
     ...orderViews.map((order) => ({ type: "Order" as const, label: `Order #${order.id} · ${order.name}`, hint: `${aed(order.total)} · ${order.status}`, href: `/admin?tab=orders&q=${encodeURIComponent(`#${order.id}`)}` })),
@@ -150,16 +153,17 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         <Overview
           stats={stats}
           currency={s.currency}
+          isGuest={preview}
           canViewProfit={actor.role === "super" && !preview && s.adminProfitDisplay !== "false"}
           orders={orderViews}
           products={rows}
-          batches={warehouseBatches}
+          batches={visibleBatches}
           leads={leadViews}
           costs={costs}
           productMeta={productMeta}
         />
       )}
-      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} canViewProfit={actor.role === "super" && !preview && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
+      {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} isGuest={preview} canViewProfit={actor.role === "super" && !preview && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
       {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} wholesaleItems={wholesaleItems} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
@@ -210,13 +214,13 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
               </div>
             </form>
           </details>
-          <ProductsManager list={rows} currency={s.currency} lowStockAlert={s.adminLowStockBanner !== "false"} showProfit={s.adminProfitDisplay !== "false"} />
+          <ProductsManager list={rows} currency={s.currency} lowStockAlert={s.adminLowStockBanner !== "false"} showProfit={s.adminProfitDisplay !== "false"} isGuest={preview} />
         </div>
       )}
-      {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={preview ? {} : economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
-      {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={warehouseBatches} />}
-      {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} initialBatches={warehouseBatches} economics={preview ? {} : economics} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
-      {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={warehouseBatches} />}
+      {tab === "products" && actor.role === "warehouse" && <WarehouseInventory list={rows} initialBatches={visibleBatches} economics={preview ? {} : economics} isGuest={preview} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
+      {tab === "products" && actor.role === "b2b" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={visibleBatches} isGuest={preview} />}
+      {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} initialBatches={visibleBatches} economics={preview ? {} : economics} isGuest={preview} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
+      {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={visibleBatches} isGuest={preview} />}
       {tab === "team" && actor.role === "super" && <TeamManager staff={staff} audit={audit} />}
       {tab === "settings" && fullView && <SettingsModule s={s} staff={staff} audit={audit} />}
     </AdminShell>

@@ -316,6 +316,7 @@ export default function OrdersModule({
   currency,
   statuses,
   costs = {},
+  isGuest = false,
   canViewProfit = false,
   canDelete = false,
   trn = "",
@@ -325,6 +326,8 @@ export default function OrdersModule({
   currency: string;
   statuses: { id: OrderStatus; label: string }[];
   costs?: Record<number, number>;
+  /** Guest preview: per-order net profit and margin figures are never rendered. */
+  isGuest?: boolean;
   canViewProfit?: boolean;
   canDelete?: boolean;
   trn?: string;
@@ -1271,7 +1274,7 @@ export default function OrdersModule({
                 <div className="text-end">
                   <strong className="block tabular-nums text-sm font-bold text-[#2e1520]">{money(order.total)}</strong>
                   {order.promo && <span className="block text-[11px] font-medium text-[#9a5d52]">{order.promo}</span>}
-                  {canViewProfit && <span className="block tabular-nums text-[11px] font-medium text-[#1d5634]">Net {money(netProfit)}</span>}
+                  {!isGuest && canViewProfit && <span className="block tabular-nums text-[11px] font-medium text-[#1d5634]">Net {money(netProfit)}</span>}
                 </div>
               </div>
 
@@ -1597,7 +1600,7 @@ export default function OrdersModule({
                       <p className="font-semibold tabular-nums">{money(order.total)}</p>
                       <p className="mt-0.5 text-[#6b5a56]">{order.payment === "card" ? "Card / Paid" : "COD"}</p>
                       {order.promo && <p className="mt-0.5 text-[#9a5d52]">{order.promo}</p>}
-                      {canViewProfit && <p className="mt-0.5 tabular-nums text-[#1d5634]">Net {money(order.items.reduce((sum, item) => sum + (item.price - (costs[item.id] ?? 0)) * item.qty, 0))}</p>}
+                      {!isGuest && canViewProfit && <p className="mt-0.5 tabular-nums text-[#1d5634]">Net {money(order.items.reduce((sum, item) => sum + (item.price - (costs[item.id] ?? 0)) * item.qty, 0))}</p>}
                       {renderCodSettlementControl(order)}
                     </td>
                   )}

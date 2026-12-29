@@ -938,7 +938,7 @@ function scrollVisibleBatchIntoView(batchId: string) {
   }
 }
 
-export default function WarehouseInventory({ list, initialBatches, economics, fefoAlerts = true, barcodeQuickScan = true, lowStockAlert = true }: { list: ProductRow[]; initialBatches: WarehouseBatch[]; economics: Record<string, ProductEconomics>; fefoAlerts?: boolean; barcodeQuickScan?: boolean; lowStockAlert?: boolean }) {
+export default function WarehouseInventory({ list, initialBatches, economics, isGuest = false, fefoAlerts = true, barcodeQuickScan = true, lowStockAlert = true }: { list: ProductRow[]; initialBatches: WarehouseBatch[]; economics: Record<string, ProductEconomics>; /** Guest preview: unit costs, stock valuation & cost exports are redacted. */ isGuest?: boolean; fefoAlerts?: boolean; barcodeQuickScan?: boolean; lowStockAlert?: boolean }) {
   const router = useRouter();
   const [batches, setBatches] = useState<WarehouseBatchRow[]>(() => initialBatches.map((batch) => normalizeBatch(batch)));
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -2655,14 +2655,14 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
         </div>
         <div className="rounded-xl border border-[#dfc1b5]/60 bg-white px-4 py-1.5 text-end shadow-xs">
           <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">Total Warehouse Value</span>
-          <strong className="tabular-nums text-sm text-[#2e1520]">{money(totalStockValue)}</strong>
+          <strong className="tabular-nums text-sm text-[#2e1520]">{isGuest ? "—" : money(totalStockValue)}</strong>
           {hiddenCount > 0 && (
             <span className="block text-[9px] text-[#6b5a56]">{hiddenCount} hidden/locked excluded</span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={includeCost} onChange={(event) => setIncludeCost(event.target.checked)} />
+            <input type="checkbox" checked={includeCost} disabled={isGuest} onChange={(event) => setIncludeCost(event.target.checked)} />
             Include Purchase/Cost Prices in Export
           </label>
           <button type="button" disabled={exporting} onClick={openExportModal} className={btn}>
@@ -2964,12 +2964,13 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 id="quick-cost"
                 name="costPrice"
                 type="number"
-                value={quickCost}
+                value={isGuest ? "" : quickCost}
+                disabled={isGuest}
                 onChange={(event) => setQuickCost(event.currentTarget.value)}
                 onWheel={(event) => event.currentTarget.blur()}
                 min="0"
                 step="0.01"
-                placeholder="Cost AED"
+                placeholder={isGuest ? "—" : "Cost AED"}
                 aria-label="Cost AED"
                 className={`${input} w-full py-2 lg:w-20 lg:py-1.5`}
               />
@@ -3190,7 +3191,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       Total: {units.toLocaleString("en-US")}
                     </span>
                     <span className={`tabular-nums font-semibold ${isHidden ? "line-through text-stone-400" : "text-[#9a5d52]"}`}>
-                      {money(stockValue(batch))}
+                      {isGuest ? "—" : money(stockValue(batch))}
                     </span>
                   </div>
                 </div>
@@ -3241,11 +3242,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                     <input
                       name="costPrice"
                       type="number"
-                      disabled={isHidden}
+                      disabled={isHidden || isGuest}
                       onWheel={(event) => event.currentTarget.blur()}
                       min="0"
                       step="0.01"
-                      value={costDisplay}
+                      value={isGuest ? "" : costDisplay}
                       onFocus={() => handleRowFocus(batch.id)}
                       onChange={(event) => {
                         const raw = event.target.value;
@@ -3486,11 +3487,11 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       <input
                         name="costPrice"
                         type="number"
-                        disabled={isHidden}
+                        disabled={isHidden || isGuest}
                         onWheel={(event) => event.currentTarget.blur()}
                         min="0"
                         step="0.01"
-                        value={costDisplay}
+                        value={isGuest ? "" : costDisplay}
                         onFocus={() => handleRowFocus(batch.id)}
                         onChange={(event) => {
                           const raw = event.target.value;
@@ -3510,7 +3511,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       />
                     </td>
                     <td className={`w-28 whitespace-nowrap px-2 py-1.5 font-semibold tabular-nums ${isHidden ? "line-through text-stone-400" : "text-[#2e1520]"}`}>
-                      {money(stockValue(batch))}
+                      {isGuest ? "—" : money(stockValue(batch))}
                     </td>
                     <td className="w-24 whitespace-nowrap px-2 py-1.5 text-center">
                       <div className="inline-flex items-center justify-center gap-1">
@@ -3827,7 +3828,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       type="number"
                       min="0"
                       step="0.01"
-                      placeholder="Cost AED"
+                      placeholder={isGuest ? "—" : "Cost AED"}
                       value={scanSheet.costAed}
                       onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, costAed: event.target.value } : prev))}
                       className={`${input} h-10 text-sm font-semibold tabular-nums`}
@@ -4006,7 +4007,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                       type="number"
                       min="0"
                       step="0.01"
-                      placeholder="Cost AED"
+                      placeholder={isGuest ? "—" : "Cost AED"}
                       value={scanSheet.costAed}
                       onChange={(event) => setScanSheet((prev) => (prev ? { ...prev, costAed: event.target.value } : prev))}
                       className={`${input} h-10 text-sm font-semibold tabular-nums`}
@@ -4302,7 +4303,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                           Barcode: {item.rawBarcode}
                         </span>
                         <span className="mt-0.5 block tabular-nums text-[11px] font-medium text-[#6b5a56]">
-                          {item.costPrice !== null ? `Cost: ${money(item.costPrice)}` : "Cost: —"}
+                          {isGuest ? "Cost: —" : item.costPrice !== null ? `Cost: ${money(item.costPrice)}` : "Cost: —"}
                         </span>
                       </div>
                     </label>
@@ -4416,6 +4417,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                   <input
                     type="checkbox"
                     checked={includeCost}
+                    disabled={isGuest}
                     onChange={(event) => setIncludeCost(event.target.checked)}
                     className="h-4 w-4 accent-[#9a5d52]"
                   />
@@ -4423,7 +4425,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                 </label>
                 {includeCost && (
                   <span className="tabular-nums text-xs font-semibold text-[#9a5d52]">
-                    Selected Valuation: {money(selectedExportValue)}
+                    Selected Valuation: {isGuest ? "—" : money(selectedExportValue)}
                   </span>
                 )}
               </div>
@@ -4489,7 +4491,7 @@ export default function WarehouseInventory({ list, initialBatches, economics, fe
                         </span>
                         {includeCost && (
                           <span className="mt-0.5 block tabular-nums text-[11px] text-[#6b5a56]">
-                            {money(stockValue(batch))}
+                            {isGuest ? "—" : money(stockValue(batch))}
                           </span>
                         )}
                       </div>

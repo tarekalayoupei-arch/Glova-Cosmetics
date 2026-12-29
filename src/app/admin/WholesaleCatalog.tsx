@@ -1293,10 +1293,13 @@ function PreExportRateCardModal({
   open,
   onClose,
   rows,
+  isGuest = false,
 }: {
   open: boolean;
   onClose: () => void;
   rows: EnrichedWholesaleRow[];
+  /** Guest preview: the confidential "Internal Cost & Margin" columns stay locked OFF. */
+  isGuest?: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [includeExpiry, setIncludeExpiry] = useState(true);
@@ -1393,7 +1396,7 @@ function PreExportRateCardModal({
     try {
       const xlsxBytes = await generateWholesaleXlsx(
         selectedRows,
-        { includeExpiry, includeCostAndMargin },
+        { includeExpiry, includeCostAndMargin: includeCostAndMargin && !isGuest },
         (done, total) => setExportProgress({ done, total }),
       );
       const copy = new Uint8Array(xlsxBytes.byteLength);
@@ -1506,7 +1509,8 @@ function PreExportRateCardModal({
               <input
                 type="checkbox"
                 checked={includeCostAndMargin}
-                onChange={(e) => setIncludeCostAndMargin(e.target.checked)}
+                disabled={isGuest}
+                onChange={(e) => !isGuest && setIncludeCostAndMargin(e.target.checked)}
                 className="h-4 w-4 accent-red-700"
               />
               <span>Include Internal Cost &amp; Margin (⚠️ Confidential)</span>
@@ -1608,7 +1612,7 @@ function PreExportRateCardModal({
               <button
                 type="button"
                 disabled={exporting || selectedRows.length === 0}
-                onClick={() => printWholesaleSheet(selectedRows, { includeExpiry, includeCostAndMargin })}
+                onClick={() => printWholesaleSheet(selectedRows, { includeExpiry, includeCostAndMargin: includeCostAndMargin && !isGuest })}
                 className="rounded-full border border-[#9a5d52] bg-white px-4 py-2 text-xs font-semibold text-[#9a5d52] transition hover:bg-[#fdf0eb] disabled:opacity-40"
               >
                 Print / PDF ({selectedRows.length})
@@ -1647,7 +1651,7 @@ function PreExportRateCardModal({
 }
 
 /* ------------------------------------------------ Shared Trigger Button (Used in CRM & ProductsManager) */
-export function WholesalePrintButton({ items, currency: _currency }: { items: WholesaleItem[]; currency: string }) {
+export function WholesalePrintButton({ items, currency: _currency, isGuest = false }: { items: WholesaleItem[]; currency: string; /** Guest preview: internal cost & margin are redacted. */ isGuest?: boolean }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [syncMap, setSyncMap] = useState<Record<number, WholesaleSyncedItemState>>({});
 
@@ -1673,6 +1677,7 @@ export function WholesalePrintButton({ items, currency: _currency }: { items: Wh
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         rows={enrichedRows}
+        isGuest={isGuest}
       />
     </>
   );
@@ -1683,10 +1688,13 @@ export default function WholesaleCatalog({
   items,
   currency: _currency,
   initialBatches = [],
+  isGuest = false,
 }: {
   items: WholesaleItem[];
   currency: string;
   initialBatches?: WarehouseBatch[];
+  /** Guest preview: internal cost (AED) & margin % are redacted to "—". */
+  isGuest?: boolean;
 }) {
   const router = useRouter();
   const [syncedItems, setSyncedItems] = useState<WholesaleItem[] | null>(null);
@@ -1891,6 +1899,7 @@ export default function WholesaleCatalog({
     "rounded-lg border border-[#dfc1b5] bg-white px-2 py-1.5 text-xs text-[#2e1520] outline-none transition focus:border-[#9a5d52]";
 
   function renderMarginBadge(marginPct: number | null) {
+    if (isGuest) marginPct = null; // Guest preview: margin % is never rendered.
     if (marginPct === null || !Number.isFinite(marginPct)) {
       return (
         <span className="inline-flex rounded-full border border-stone-200 bg-stone-100 px-2 py-0.5 text-[10px] font-medium text-stone-500">
@@ -2076,11 +2085,13 @@ export default function WholesaleCatalog({
           const limDraftKey = `${row.id}:lim`;
 
           const costValue =
-            costDraftKey in drafts
-              ? drafts[costDraftKey]
-              : row.costPrice != null
-                ? (row.costPrice / 100).toFixed(2)
-                : "";
+              isGuest
+                ? ""
+                : costDraftKey in drafts
+                  ? drafts[costDraftKey]
+                  : row.costPrice != null
+                    ? (row.costPrice / 100).toFixed(2)
+                    : "";
           const b2bValue =
             b2bDraftKey in drafts
               ? drafts[b2bDraftKey]
@@ -2120,8 +2131,9 @@ export default function WholesaleCatalog({
                     type="number"
                     min="0"
                     step="0.01"
-                    placeholder="Cost AED"
+                    placeholder={isGuest ? "—" : "Cost AED"}
                     value={costValue}
+                    disabled={isGuest}
                     onChange={(e) => {
                       const raw = e.target.value;
                       setDrafts((prev) => ({ ...prev, [costDraftKey]: raw }));
@@ -2274,11 +2286,13 @@ export default function WholesaleCatalog({
               const limDraftKey = `${row.id}:lim`;
 
               const costValue =
-                costDraftKey in drafts
-                  ? drafts[costDraftKey]
-                  : row.costPrice != null
-                    ? (row.costPrice / 100).toFixed(2)
-                    : "";
+                  isGuest
+                    ? ""
+                    : costDraftKey in drafts
+                      ? drafts[costDraftKey]
+                      : row.costPrice != null
+                        ? (row.costPrice / 100).toFixed(2)
+                        : "";
               const b2bValue =
                 b2bDraftKey in drafts
                   ? drafts[b2bDraftKey]
@@ -2336,8 +2350,9 @@ export default function WholesaleCatalog({
                         min="0"
                         step="0.01"
                         onWheel={(e) => e.currentTarget.blur()}
-                        placeholder="Cost AED"
+                        placeholder={isGuest ? "—" : "Cost AED"}
                         value={costValue}
+                        disabled={isGuest}
                         aria-label={`Cost AED for ${row.name}`}
                         onChange={(e) => {
                           const raw = e.target.value;
@@ -2502,6 +2517,7 @@ export default function WholesaleCatalog({
         open={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
         rows={enrichedRows}
+        isGuest={isGuest}
       />
     </section>
   );

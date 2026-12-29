@@ -363,6 +363,7 @@ function OperationalLineChart({
 export default function Overview({
   stats,
   currency: _currency,
+  isGuest = false,
   canViewProfit = true,
   orders = [],
   products = [],
@@ -373,6 +374,8 @@ export default function Overview({
 }: {
   stats: Dashboard;
   currency: string;
+  /** Guest preview role: every cost, valuation, profit and VAT-liability figure is redacted to "—". */
+  isGuest?: boolean;
   canViewProfit?: boolean;
   orders?: OrderView[];
   products?: ProductRow[];
@@ -705,7 +708,7 @@ export default function Overview({
             Warehouse Value
           </p>
           <p className="mt-1.5 tabular-nums text-lg font-bold text-slate-900 sm:text-xl">
-            {formatAed(kpis.warehouseValuationFils, true)}
+            {isGuest ? "—" : formatAed(kpis.warehouseValuationFils, true)}
           </p>
           <p className="mt-1 truncate text-[11px] text-slate-500">
             {kpis.warehouseTotalUnits.toLocaleString("en-US")} active units ({kpis.activeBatchesCount} lots)
@@ -744,10 +747,10 @@ export default function Overview({
             Net Profit &amp; 5% VAT
           </p>
           <p className="mt-1.5 tabular-nums text-lg font-bold text-emerald-700 sm:text-xl">
-            {canViewProfit ? formatAed(kpis.estimatedNetProfitFils, true) : formatAed(kpis.totalVatFils, true)}
+            {isGuest ? "—" : canViewProfit ? formatAed(kpis.estimatedNetProfitFils, true) : formatAed(kpis.totalVatFils, true)}
           </p>
           <p className="mt-1 truncate tabular-nums text-[11px] font-medium text-slate-500">
-            UAE 5% VAT: {formatAed(kpis.totalVatFils)}
+            UAE 5% VAT: {isGuest ? "—" : formatAed(kpis.totalVatFils)}
           </p>
         </div>
       </section>
@@ -884,7 +887,7 @@ export default function Overview({
               Estimated Gross Profit (AED)
             </span>
             <strong className="mt-1 block tabular-nums text-base font-bold text-emerald-700 sm:text-lg">
-              {canViewProfit ? formatAed(analytics.grossProfitFils) : "Restricted"}
+              {isGuest ? "—" : canViewProfit ? formatAed(analytics.grossProfitFils) : "Restricted"}
             </strong>
           </div>
 
@@ -893,7 +896,7 @@ export default function Overview({
               UAE 5% VAT Liability (AED)
             </span>
             <strong className="mt-1 block tabular-nums text-base font-bold text-slate-900 sm:text-lg">
-              {formatAed(analytics.vatLiabilityFils)}
+              {isGuest ? "—" : formatAed(analytics.vatLiabilityFils)}
             </strong>
           </div>
         </div>

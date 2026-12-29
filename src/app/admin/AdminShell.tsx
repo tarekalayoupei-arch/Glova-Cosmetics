@@ -50,6 +50,11 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
   const [activeStockBadge, setActiveStockBadge] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
+  /**
+   * Guest preview role — drives the "Guest Preview · Glova Operations Portal" pill and guarantees that
+   * no cost price, stock valuation, profit/margin or UAE 5% VAT liability figure is ever rendered.
+   */
+  const isGuest = (actor?.role ?? "").toLowerCase() === "guest";
 
   useEffect(() => {
     let mounted = true;
@@ -297,13 +302,13 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
               Low-stock alert: {effectiveStockBadge} product(s) have 10 or fewer units. Open Warehouse Inventory to replenish.
             </div>
           )}
-          {actor.role === "guest" && (
+          {isGuest && (
             <div className="mb-4 flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#dfc1b5]/70 bg-white px-4 py-2.5 shadow-xs">
               <span className="inline-flex items-center gap-2 rounded-full bg-[#fdf0eb] px-3 py-1 text-[11.5px] font-semibold text-[#9a5d52]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#9a5d52]" aria-hidden="true" />
                 Guest Preview · Glova Operations Portal
               </span>
-              <span className="text-[11.5px] text-[#6b5a56]">Feel free to explore every screen — product editor, warehouse, orders and settings are all interactive.</span>
+              <span className="text-[11.5px] text-[#6b5a56]">Feel free to explore every screen — product editor, warehouse, orders and settings are all interactive. Unit costs, stock valuation, profit margins and UAE VAT liability are redacted.</span>
             </div>
           )}
           {/* Only the active tab is mounted; the key guarantees the old panel is fully unmounted. */}

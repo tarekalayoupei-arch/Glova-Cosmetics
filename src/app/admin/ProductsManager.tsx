@@ -120,7 +120,7 @@ function formatAed(fils: number | null | undefined): string {
   return `AED ${(fils / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export default function ProductsManager({ list, currency, lowStockAlert = true, showProfit = true }: { list: ProductRow[]; currency: string; lowStockAlert?: boolean; showProfit?: boolean }) {
+export default function ProductsManager({ list, currency, lowStockAlert = true, showProfit = true, isGuest = false }: { list: ProductRow[]; currency: string; lowStockAlert?: boolean; showProfit?: boolean; /** Guest preview: unit costs, profit & margin are redacted. */ isGuest?: boolean }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [brand, setBrand] = useState("all");
@@ -778,9 +778,13 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                 </div>
                 <div className="space-y-0.5">
                   <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">COST</span>
-                  <Quick id={product.id} field="costPrice">
-                    <input key={`m-cost-${product.id}-${product.costPrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
-                  </Quick>
+                  {isGuest ? (
+                    <p className="w-full rounded-lg border border-dashed border-[#dfc1b5] bg-[#fdfaf8] px-2 py-2 text-xs tabular-nums text-[#6b5a56]" title="Unit costs are hidden in Guest Preview">—</p>
+                  ) : (
+                    <Quick id={product.id} field="costPrice">
+                      <input key={`m-cost-${product.id}-${product.costPrice ?? "null"}`} name="value" type="number" step="0.01" min="0" disabled={isLocked} defaultValue={product.costPrice != null ? (product.costPrice / 100).toFixed(2) : ""} placeholder="—" onBlur={(event) => save(event.currentTarget)} onKeyDown={onEnter} aria-label={`Cost price of ${product.name}`} className={`${input} w-full py-2 text-xs`} />
+                    </Quick>
+                  )}
                 </div>
                 <div className="space-y-0.5">
                   <span className="block text-[9px] font-semibold uppercase tracking-wider text-[#9a5d52]">STOCK</span>
@@ -827,7 +831,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                 </div>
               </div>
 
-              {showProfit && product.costPrice != null && (
+              {showProfit && !isGuest && product.costPrice != null && (
                 <div className="flex items-center justify-between rounded-lg bg-[#fdfaf8] px-2.5 py-1.5 text-[11px]">
                   <span className="font-semibold text-[#1d5634]">Profit: {currency}{((product.price - product.costPrice) / 100).toFixed(2)}</span>
                   <span className="text-[#6b5a56]">Margin: {product.price > 0 ? `${Math.round(((product.price - product.costPrice) / product.price) * 100)}%` : "—"}</span>
@@ -1015,7 +1019,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                         className={`${input} w-20 py-1 text-[11px] tabular-nums`}
                       />
                     </Quick>
-                    {showProfit && (
+                    {showProfit && !isGuest && (
                       <p className={`mt-1.5 text-[10.5px] font-semibold tabular-nums ${net !== null && net < 0 ? "text-[#8a2f25]" : "text-[#1d5634]"}`} title={product.costPrice != null ? `Unit cost ${currency} ${(product.costPrice / 100).toFixed(2)}` : "Set a unit cost to calculate margin"}>
                         Net Profit / Unit: {net !== null ? `${currency} ${(net / 100).toFixed(2)}` : "—"}{margin !== null ? ` · ${margin}%` : ""}
                       </p>
@@ -1172,7 +1176,7 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
                           {batch.totalUnits.toLocaleString("en-US")} {batch.totalUnits === 1 ? "unit" : "units"}
                         </span>
                         <span className="mt-0.5 block tabular-nums text-[11px] font-medium text-[#6b5a56]">
-                          Cost: {formatAed(batch.costPrice)}
+                          Cost: {isGuest ? "—" : formatAed(batch.costPrice)}
                         </span>
                       </div>
                     </label>

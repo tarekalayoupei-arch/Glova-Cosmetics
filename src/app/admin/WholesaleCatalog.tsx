@@ -1304,19 +1304,35 @@ function PreExportRateCardModal({
   const [exporting, setExporting] = useState(false);
   /** Live image-conversion progress shown on the export button: `Generating Excel (X/Y)...` */
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
+  /** Latest rows without re-triggering the selection-seeding effect. */
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+  /** True once the modal has seeded its default checkboxes for the current open. */
+  const seededSelectionRef = useRef(false);
+  useEffect(() => {
+    if (!open) seededSelectionRef.current = false;
+  }, [open]);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    // Seed the checkboxes ONCE per modal open. This effect used to depend on `rows`, so every live
+    // warehouse/pool refresh re-ran it and silently re-seeded the selection to Available/Limited only —
+    // wiping the user's "Select All" and dropping every "On Request" item from the export.
+    if (seededSelectionRef.current) return;
+    seededSelectionRef.current = true;
     const frame = window.requestAnimationFrame(() => {
       setSearch("");
       setIncludeExpiry(true);
       setIncludeCostAndMargin(false);
-      const defaults = rows
+      const list = rowsRef.current;
+      const defaults = list
         .filter((r) => !r.locked && (r.resolvedAvailability === "available" || r.resolvedAvailability === "limited"))
         .map((r) => r.id);
-      setSelectedIds(new Set(defaults.length > 0 ? defaults : rows.filter((r) => !r.locked).map((r) => r.id)));
+      setSelectedIds(new Set(defaults.length > 0 ? defaults : list.filter((r) => !r.locked).map((r) => r.id)));
       searchInputRef.current?.focus();
     });
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1327,7 +1343,8 @@ function PreExportRateCardModal({
       window.cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, rows, exporting, onClose]);
+    // Deliberately NOT keyed on `rows`: the user's checkbox selection must survive live data refreshes.
+  }, [open, exporting, onClose]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1337,6 +1354,8 @@ function PreExportRateCardModal({
     );
   }, [rows, search]);
 
+  // EXACT user selection: every checked row is exported, "Available" and "On Request" alike, each keeping
+  // its own Availability column in the sheet. No secondary availability filter is applied here.
   const selectedRows = useMemo(
     () => rows.filter((r) => selectedIds.has(r.id)),
     [rows, selectedIds],

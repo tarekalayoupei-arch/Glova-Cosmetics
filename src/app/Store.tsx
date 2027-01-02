@@ -111,7 +111,22 @@ function SectionHeading({
   );
 }
 
-export default function Store({ products, s, canOrder, promos }: { products: Product[]; s: SiteSettings; canOrder: boolean; promos: Promo[] }) {
+/**
+ * The buyer's order reference is kept in `localStorage` for 10 orders so the product page can recognise
+ * a returning customer and unlock the one-tap review form without asking for anything.
+ */
+export function rememberOrder(order: { id: number; name: string; email: string; phone: string; at: string }) {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem("glova_orders") || "[]");
+    const list = Array.isArray(raw) ? raw.filter((item): item is typeof order => !!item && typeof item === "object" && Number.isSafeInteger((item as typeof order).id)) : [];
+    localStorage.setItem("glova_orders", JSON.stringify([order, ...list.filter((item) => item.id !== order.id)].slice(0, 10)));
+    if (order.name) localStorage.setItem("glova_buyer_name", order.name);
+  } catch {
+    /* Storage may be unavailable — the single-field lookup still works. */
+  }
+}
+
+export default function Store({ products, s, canOrder, promos, reviewSummaries = {} }: { products: Product[]; s: SiteSettings; canOrder: boolean; promos: Promo[]; /** Verified-buyer ratings keyed by product id (★ 4.9 (12)). */ reviewSummaries?: Record<number, { count: number; average: number; distribution: number[] }> }) {
   const { t, lang } = useLang();
   /** Picks the Arabic setting when Arabic is active and the field is filled in. */
   const pick = (en: string, ar: string) => (lang === "ar" && ar.trim() ? ar : en);
@@ -412,6 +427,8 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
       if (payByCard) {
         // The bag is cleared once the customer returns from Stripe with ?paid=1.
         if (typeof data.url === "string" && /^https:\/\//.test(data.url)) {
+          // The card checkout already created the order, so it is remembered before we leave for Stripe.
+          if (typeof data.orderId === "number") rememberOrder({ id: data.orderId, name: String(payload.name || ""), email: String(payload.email || ""), phone: String(payload.phone || ""), at: new Date().toISOString() });
           window.location.href = data.url;
           return;
         }
@@ -421,6 +438,8 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
       setCart({});
       setCheckout(false);
       setOpen(false);
+      // Remember the order in the browser so the product page can pre-verify this buyer in one tap.
+      rememberOrder({ id: data.id, name: String(payload.name || ""), email: String(payload.email || ""), phone: String(payload.phone || ""), at: new Date().toISOString() });
       setNotice({ kind: "success", text: `${tr("bag.thanks", { id: data.id, total: fmt(data.total) })} ${t("bag.paymentCod")}` });
     } catch {
       setOrderError(t("error.connection"));
@@ -537,7 +556,10 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
             </div>
           ) : (<>
             <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
-              {visibleProducts.map((p) => (
+              {visibleProducts.map((p) => {
+                const live = reviewSummaries[p.id];
+                const shownRating = live && live.count > 0 ? live.average : p.rating;
+                return (
                 <article key={p.id} className="group relative flex h-full min-w-0 flex-col rounded-2xl border border-[#dfc1b5]/60 bg-white p-3.5 shadow-xs transition hover:shadow-md">
                   <button type="button" onClick={() => toggleWishlist(p)} aria-pressed={wishlist.includes(p.id)} aria-label={tr(wishlist.includes(p.id) ? "catalog.removeSavedProduct" : "catalog.saveProduct", { name: productName(p, lang) })} className={`absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-base shadow-sm transition ${wishlist.includes(p.id) ? "border-[var(--primary)] bg-[var(--primary)] text-white" : "border-[var(--line)] bg-white/90 text-[var(--primary)] hover:border-[var(--primary)]"}`}>♥</button>
                   <a href={`/products/${p.id}`} className="relative mb-3 flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-[#fbf6f4] p-3 sm:p-4" aria-label={tr("catalog.viewProduct", { name: `${p.brand} ${productName(p, lang)}` })}>
@@ -550,10 +572,16 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
                   <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-[var(--primary)]">{p.brand || p.category}</p>
                   <h3 className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm font-medium leading-5"><a href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{productName(p, lang)}</a></h3>
                   <p className="mt-1.5 line-clamp-2 min-h-[2rem] text-xs font-light leading-4 text-[#2e1520]/70">{productDescription(p, lang)}</p>
-                  <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", shownRating.toFixed(1))}>
                     {p.size && <span dir="auto">{productSize(p, lang)}</span>}
                     {p.size && s.featureRatings !== "false" && <span aria-hidden="true">·</span>}
-                    {s.featureRatings !== "false" && <><span aria-hidden="true">★</span><span className="text-[var(--dark)]">{p.rating.toFixed(1)}</span></>}
+                    {s.featureRatings !== "false" && (
+                      <>
+                        <span aria-hidden="true">★</span>
+                        <span className="text-[var(--dark)]">{shownRating.toFixed(1)}</span>
+                        {live && live.count > 0 && <span className="text-[var(--dark)]/60">({live.count})</span>}
+                      </>
+                    )}
                   </p>
                   <p className="mt-1 text-[11px] text-[var(--dark)]/70">{stockLabel(p.stock)}</p>
                   <div className="mt-auto pt-3">
@@ -568,7 +596,8 @@ export default function Store({ products, s, canOrder, promos }: { products: Pro
                     </span>}
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
             {visibleCount < shown.length && (
               <div className="mt-10 text-center">

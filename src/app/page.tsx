@@ -1,5 +1,5 @@
 import { orderRequestsEnabled } from "@/lib/order-requests";
-import { getPromos } from "@/lib/operations";
+import { getPromos, getReviews, reviewSummaries } from "@/lib/operations";
 import { getProducts } from "@/lib/products";
 import { getSettings } from "@/lib/settings";
 import Store from "./Store";
@@ -30,6 +30,8 @@ function MaintenanceScreen({ message }: { message: string }) {
 export default async function Home() {
   const settings = await getSettings();
   if (settings.maintenanceMode === true) return <MaintenanceScreen message={settings.maintenanceMessage ?? ""} />;
-  const [products, promos] = await Promise.all([getProducts(), getPromos()]);
-  return <Store products={products} s={settings} canOrder={orderRequestsEnabled()} promos={promos.filter((promo) => promo.active)} />;
+  const [products, promos, reviews] = await Promise.all([getProducts(), getPromos(), getReviews()]);
+  // Verified-buyer stars (★ 4.9 (12)) for every product card on the storefront.
+  const reviewSummariesByProduct = reviewSummaries(reviews);
+  return <Store products={products} s={settings} canOrder={orderRequestsEnabled()} promos={promos.filter((promo) => promo.active)} reviewSummaries={reviewSummariesByProduct} />;
 }

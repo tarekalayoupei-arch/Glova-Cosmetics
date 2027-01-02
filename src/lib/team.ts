@@ -50,5 +50,5 @@ export async function verifyStaff(email: string, password: string) {
 export function canAccess(role: AdminRole, tab: string) {
   if (role === "super" || role === "guest") return true;
   if (role === "warehouse") return tab === "orders" || tab === "products";
-  return tab === "crm" || tab === "subscribers" || tab === "products";
+  return tab === "crm" || tab === "subscribers" || tab === "products" || tab === "reviews";
 }

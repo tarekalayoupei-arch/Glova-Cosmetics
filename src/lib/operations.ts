@@ -1,5 +1,5 @@
 import { randomInt, timingSafeEqual } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, sql } from "drizzle-orm";
 import { warehouseUnits } from "@/lib/warehouse-utils";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
 
@@ -8,6 +8,7 @@ export type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { db } from "@/db";
 import { enquiries, orders, products, settings } from "@/db/schema";
 import type { ProductReview, ReviewSummary } from "@/lib/review-types";
+import { EMPTY_SALES_PROOF, MAX_BEST_SELLER_RANK, MIN_UNITS_FOR_BEST_SELLER, salesTier, type SalesProof } from "@/lib/merchandising";
 export type { ProductReview, ReviewSummary } from "@/lib/review-types";
 import { EMPTY_REVIEW_SUMMARY } from "@/lib/review-types";
 export { EMPTY_REVIEW_SUMMARY } from "@/lib/review-types";
@@ -520,6 +521,26 @@ export function phoneOf(text: string): string {
 
 export const digitsOf = (value: string) => value.replace(/\D/g, "");
 
+/**
+ * Normalises a phone number for comparison: digits only, international prefix "00" dropped, and the
+ * UAE local trunk "0" rewritten to the 971 country code. So "+971 50 123 4567", "00971-50-1234567",
+ * "0501234567" and "501234567" all resolve to the same subscriber.
+ */
+export function normalizePhoneDigits(value: string): string {
+  let digits = digitsOf(value);
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("0")) digits = `971${digits.slice(1)}`;
+  return digits;
+}
+
+/** True when two phone numbers (in any local/international format) belong to the same line. */
+export function phonesMatch(left: string, right: string): boolean {
+  const a = normalizePhoneDigits(left);
+  const b = normalizePhoneDigits(right);
+  if (a.length < 7 || b.length < 7) return false;
+  return a === b || a.endsWith(b) || b.endsWith(a);
+}
+
 /** Company of a wholesale enquiry, taken from the message ("Company: …") or the subject. */
 export function companyOf(row: EnquiryRow): string {
   const fromMessage = /^Company:\s*(.+)$/m.exec(row.message)?.[1];
@@ -760,43 +781,249 @@ export function isReviewableStatus(status: OrderStatus | string | null | undefin
 /**
  * Server-side verification: the order must exist, must be Delivered, must contain the product and must
  * not already carry a review for it. `orderId` comes from the magic `?review=` link or browser storage;
- * `lookup` is the single-field fallback (a phone number, an e-mail or an order id — any one of them).
+ * `lookup` is the manual fallback and is a PHONE NUMBER ONLY — the number the customer ordered with.
  */
 export async function resolveReviewOrder(input: { productId: number; orderId?: number; lookup?: string }): Promise<ReviewEligibility> {
   const productId = Number(input.productId);
   if (!Number.isSafeInteger(productId) || productId <= 0) return { eligible: false, reason: "no_order" };
 
-  let row: OrderRow | undefined;
+  const existing = await getReviews();
+  const alreadyReviewed = (orderId: number) => existing.some((review) => review.productId === productId && review.orderId === orderId);
+
+  /** Magic link / browser storage path: the order id is already known. */
   const explicitId = Number(input.orderId);
   if (Number.isSafeInteger(explicitId) && explicitId > 0) {
-    row = (await db.select().from(orders).where(eq(orders.id, explicitId)))[0];
-  } else {
-    const key = String(input.lookup ?? "").trim();
-    if (!key) return { eligible: false, reason: "no_order" };
-    const isEmail = /^\S+@\S+\.\S+$/.test(key);
-    const digits = digitsOf(key);
-    if (isEmail) {
-      row = (await db.select().from(orders).where(eq(orders.email, key.toLowerCase())))[0];
-    } else if (/^\d{1,9}$/.test(key)) {
-      // A short number is read as an order id first…
-      row = (await db.select().from(orders).where(eq(orders.id, Number(key))))[0];
-      // …and, when no such order exists, it is re-read as part of a phone number (e.g. "050123456").
-    }
-    if (!row && digits.length >= 6) {
-      // The phone number lives inside the address column ("… · Phone: +971 …").
-      const candidates = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(500);
-      row = candidates.find((candidate) => digitsOf(phoneOf(candidate.address)).includes(digits));
-    }
+    const row = (await db.select().from(orders).where(eq(orders.id, explicitId)))[0];
+    if (!row) return { eligible: false, reason: "no_order" };
+    const meta = await getOrderMeta();
+    if (!isReviewableStatus(orderStatus(row, meta))) return { eligible: false, reason: "not_delivered", orderId: row.id, name: row.name, email: row.email };
+    if (!orderLines(row).some((line) => line.id === productId)) return { eligible: false, reason: "not_in_order", orderId: row.id, name: row.name, email: row.email };
+    if (alreadyReviewed(row.id)) return { eligible: false, reason: "already_reviewed", orderId: row.id, name: row.name, email: row.email };
+    return { eligible: true, reason: "ok", orderId: row.id, name: row.name, email: row.email };
   }
-  if (!row) return { eligible: false, reason: "no_order" };
+
+  /**
+   * Manual path — PHONE NUMBER ONLY.
+   *
+   * The customer types the phone number they ordered with (any format: "+971 50 123 4567",
+   * "0501234567", "971-50-1234567"). The number lives inside the address column, so the candidate
+   * Delivered orders are scanned newest-first for one that contains this product and has not been
+   * reviewed yet. A phone number with several past orders therefore still resolves to the right one.
+   */
+  const typed = normalizePhoneDigits(String(input.lookup ?? ""));
+  if (typed.length < 7) return { eligible: false, reason: "no_order" };
+
+  const candidates = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(500);
+  // Normalised comparison, so "+971 50 123 4567", "00971501234567", "0501234567" and "501234567"
+  // all find the same delivered order.
+  const matching = candidates.filter((candidate) => phonesMatch(phoneOf(candidate.address), typed));
+  if (matching.length === 0) return { eligible: false, reason: "no_order" };
 
   const meta = await getOrderMeta();
-  if (!isReviewableStatus(orderStatus(row, meta))) return { eligible: false, reason: "not_delivered", orderId: row.id, name: row.name, email: row.email };
-  if (!orderLines(row).some((line) => line.id === productId)) return { eligible: false, reason: "not_in_order", orderId: row.id, name: row.name, email: row.email };
-
-  const existing = await getReviews();
-  if (existing.some((review) => review.productId === productId && review.orderId === row!.id)) {
-    return { eligible: false, reason: "already_reviewed", orderId: row.id, name: row.name, email: row.email };
+  let fallback: ReviewEligibility = { eligible: false, reason: "no_order" };
+  for (const row of matching) {
+    const base = { orderId: row.id, name: row.name, email: row.email };
+    if (!isReviewableStatus(orderStatus(row, meta))) {
+      if (fallback.reason === "no_order") fallback = { eligible: false, reason: "not_delivered", ...base };
+      continue;
+    }
+    if (!orderLines(row).some((line) => line.id === productId)) {
+      if (fallback.reason === "no_order" || fallback.reason === "not_delivered") fallback = { eligible: false, reason: "not_in_order", ...base };
+      continue;
+    }
+    if (alreadyReviewed(row.id)) {
+      fallback = { eligible: false, reason: "already_reviewed", ...base };
+      continue;
+    }
+    return { eligible: true, reason: "ok", ...base };
   }
-  return { eligible: true, reason: "ok", orderId: row.id, name: row.name, email: row.email };
+  return fallback;
+}
+
+
+/* ------------------------------------------------------------------ *
+ * First-to-pay stock protection
+ *
+ * Adding to the bag never reserves anything — the bag lives in the browser. Stock is claimed only
+ * when an order is actually submitted, with a single conditional UPDATE per product, so PostgreSQL
+ * decides the winner: two shoppers racing for the last unit cannot both succeed.
+ * ------------------------------------------------------------------ */
+
+export type StockClaimItem = { id: number; qty: number; name?: string };
+export type StockShortage = { id: number; name: string; requested: number; available: number };
+export type StockClaimResult = { ok: true } | { ok: false; soldOut: StockShortage[] };
+
+/**
+ * Atomically deducts every tracked product in the order.
+ *
+ *   UPDATE products SET stock = stock - qty WHERE id = ? AND stock IS NOT NULL AND stock >= qty
+ *
+ * A row count of 0 means the units are gone (or the product is untracked). On any shortage the
+ * already-claimed units are put straight back, so an order is never half-reserved.
+ */
+export async function claimOrderStock(items: StockClaimItem[]): Promise<StockClaimResult> {
+  const claimed: { id: number; qty: number }[] = [];
+  const soldOut: StockShortage[] = [];
+
+  for (const item of items) {
+    const id = Math.round(Number(item.id) || 0);
+    const qty = Math.max(0, Math.round(Number(item.qty) || 0));
+    if (!id || !qty) continue;
+
+    const updated = await db
+      .update(products)
+      .set({ stock: sql`${products.stock} - ${qty}` })
+      .where(and(eq(products.id, id), isNotNull(products.stock), gte(products.stock, qty)))
+      .returning({ id: products.id });
+
+    if (updated.length > 0) {
+      claimed.push({ id, qty });
+      continue;
+    }
+
+    // No row updated: either the product is untracked (stock IS NULL → always sellable) or the
+    // units genuinely ran out.
+    const [current] = await db
+      .select({ id: products.id, name: products.name, stock: products.stock })
+      .from(products)
+      .where(eq(products.id, id));
+    if (current && current.stock !== null) {
+      soldOut.push({
+        id,
+        name: item.name || current.name || `Product #${id}`,
+        requested: qty,
+        available: Math.max(0, current.stock),
+      });
+    }
+  }
+
+  if (soldOut.length > 0) {
+    await releaseOrderStock(claimed);
+    return { ok: false, soldOut };
+  }
+  return { ok: true };
+}
+
+/** Gives stock back — used when an order insert fails or a card session cannot be opened. */
+export async function releaseOrderStock(items: { id: number; qty: number }[]): Promise<void> {
+  for (const item of items) {
+    const id = Math.round(Number(item.id) || 0);
+    const qty = Math.max(0, Math.round(Number(item.qty) || 0));
+    if (!id || !qty) continue;
+    try {
+      await db
+        .update(products)
+        .set({ stock: sql`${products.stock} + ${qty}` })
+        .where(and(eq(products.id, id), isNotNull(products.stock)));
+    } catch {
+      /* Best-effort repair: the admin can always re-sync stock from the warehouse. */
+    }
+  }
+}
+
+/** Customer-facing sold-out notice for the checkout endpoints. */
+export function soldOutMessage(shortages: StockShortage[]): string {
+  const first = shortages[0];
+  if (!first) return "A product in your bag is no longer available. Refresh the collection and try again.";
+  if (shortages.length > 1) {
+    return `Sorry — ${shortages.length} products in your bag just sold out. Another shopper completed checkout first. Please update your bag and try again.`;
+  }
+  if (first.available <= 0) {
+    return `Sorry — "${first.name}" has just sold out. Another shopper completed checkout first.`;
+  }
+  return `Only ${first.available} left of "${first.name}" — another shopper completed checkout first. Please reduce the quantity and try again.`;
+}
+
+/* ------------------------------------------------------------------ *
+ * 30-day sales social proof & category best-seller ranking
+ * ------------------------------------------------------------------ */
+
+/**
+ * Real units sold per product over the trailing window across non-cancelled orders. Cancelled
+ * orders never count, exactly like the rest of the dashboard.
+ */
+export function monthlyUnitsByProduct(orderRows: OrderRow[], meta: Record<string, OrderMeta>, windowDays = 30): Record<number, number> {
+  const units: Record<number, number> = {};
+  const cutoff = Date.now() - Math.max(1, windowDays) * 86400000;
+  for (const row of orderRows) {
+    if (orderStatus(row, meta) === "cancelled") continue;
+    const created = new Date(row.createdAt).getTime();
+    if (Number.isNaN(created) || created < cutoff) continue;
+    for (const line of orderLines(row)) {
+      const id = Number(line.id);
+      if (!id) continue;
+      units[id] = (units[id] ?? 0) + Math.max(0, Math.round(Number(line.qty) || 0));
+    }
+  }
+  return units;
+}
+
+/**
+ * Builds the per-product social-proof view model:
+ *   · tier       → "50+ bought in past month" (only from 5 units sold, never the exact number)
+ *   · categoryRank → 1..3 inside its own category (only products with 3+ units are ranked)
+ *   · overallRank  → 1 only for the single overall best seller
+ * Anything worse than #3 is dropped, so a rank badge can never be discouraging.
+ */
+export function salesProofByProduct(
+  orderRows: OrderRow[],
+  meta: Record<string, OrderMeta>,
+  catalog: { id: number; category: string }[],
+  windowDays = 30,
+): Record<number, SalesProof> {
+  const units = monthlyUnitsByProduct(orderRows, meta, windowDays);
+  const categoryOf = new Map<number, string>();
+  for (const product of catalog) categoryOf.set(Number(product.id), String(product.category || "").trim());
+
+  // Ranked candidates: every catalog product (plus anything sold) that moved 3+ units.
+  const candidates = [...new Set([...catalog.map((product) => Number(product.id)), ...Object.keys(units).map(Number)])]
+    .filter((id) => id > 0 && (units[id] ?? 0) >= MIN_UNITS_FOR_BEST_SELLER)
+    .sort((a, b) => (units[b] ?? 0) - (units[a] ?? 0) || a - b);
+
+  const byCategory = new Map<string, number[]>();
+  for (const id of candidates) {
+    const category = categoryOf.get(id) ?? "";
+    if (!category) continue;
+    const bucket = byCategory.get(category);
+    if (bucket) bucket.push(id);
+    else byCategory.set(category, [id]);
+  }
+  const categoryRank = new Map<number, number>();
+  for (const list of byCategory.values()) {
+    list.forEach((id, index) => {
+      const rank = index + 1;
+      if (rank <= MAX_BEST_SELLER_RANK) categoryRank.set(id, rank);
+    });
+  }
+  const overallBest = candidates[0] ?? 0;
+
+  const proof: Record<number, SalesProof> = {};
+  for (const [key, count] of Object.entries(units)) {
+    const id = Number(key);
+    proof[id] = {
+      units30: count,
+      tier: salesTier(count),
+      categoryRank: categoryRank.get(id) ?? null,
+      overallRank: id === overallBest ? 1 : null,
+    };
+  }
+  return proof;
+}
+
+/** The single product's social proof, loaded straight from PostgreSQL for the product page. */
+export async function getProductSalesProof(productId: number, category: string): Promise<SalesProof> {
+  const id = Number(productId);
+  if (!Number.isSafeInteger(id) || id <= 0) return EMPTY_SALES_PROOF;
+  try {
+    const [orderRows, meta, catalogRows] = await Promise.all([
+      db.select().from(orders).orderBy(desc(orders.createdAt)).limit(500),
+      getOrderMeta(),
+      db.select({ id: products.id, category: products.category }).from(products),
+    ]);
+    // Make sure the product being viewed is part of the ranking universe.
+    const catalog = catalogRows.some((row) => row.id === id) ? catalogRows : [...catalogRows, { id, category }];
+    return salesProofByProduct(orderRows, meta, catalog)[id] ?? EMPTY_SALES_PROOF;
+  } catch {
+    return EMPTY_SALES_PROOF;
+  }
 }

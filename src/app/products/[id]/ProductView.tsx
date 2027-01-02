@@ -15,6 +15,7 @@ import { BAG_EVENT } from "./ProductHeader";
 import RelatedProducts from "./RelatedProducts";
 import ReviewsSection from "./ReviewsSection";
 import type { ProductReview, ReviewSummary } from "@/lib/operations";
+import { bestSellerText, salesProofText, stockScarcity, type SalesProof } from "@/lib/merchandising";
 import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
 
 type BiText = Record<Lang, string>;
@@ -366,6 +367,7 @@ export default function ProductView({
   reviews = [],
   reviewSummary = { count: 0, average: 0, distribution: [0, 0, 0, 0, 0] },
   reviewSummaries = {},
+  salesProof = { units30: 0, tier: null, categoryRank: null, overallRank: null },
 }: {
   product: Product;
   related: Product[];
@@ -376,13 +378,38 @@ export default function ProductView({
   reviewSummary?: ReviewSummary;
   /** Per-product summaries so the "you may also like" cards show live stars too. */
   reviewSummaries?: Record<number, ReviewSummary>;
+  /** 30-day unit sales social proof and the Top-3 category best-seller rank. */
+  salesProof?: SalesProof;
 }) {
   const { t, lang } = useLang();
   /** Same rule as the homepage: the env flag or the dashboard switch turns ordering on. */
   const orderingActive = settings.featureCheckout !== "false" && (canOrder || settings.enableOrdering === "true");
-  const availabilityLabel = product.stock === 0 ? t("avail.out") : product.stock === null ? t("avail.request") : product.stock <= 10 && settings.featureLowStockCounter !== "false" ? (lang === "ar" ? `متبقي ${product.stock} قطع فقط` : `Only ${product.stock} left in stock`) : (lang === "ar" ? "متوفر" : "In Stock");
+  /**
+   * Ultra-short two-tier scarcity badge (never a long sentence, never a fake number):
+   *   · 3–5 left → "Only 4 left"
+   *   · 1–2 left → "Only 2 left — order now before it's gone"
+   * The bag never reserves stock — the counter reflects live units and the checkout endpoint is the
+   * final arbiter (first to complete checkout wins).
+   */
+  const scarcity = settings.featureLowStockCounter !== "false" ? stockScarcity(product.stock) : null;
+  const availabilityLabel =
+    product.stock === 0
+      ? t("avail.out")
+      : product.stock === null
+        ? t("avail.request")
+        : scarcity
+          ? lang === "ar"
+            ? scarcity.ar
+            : scarcity.en
+          : lang === "ar"
+            ? "متوفر"
+            : "In Stock";
   const ingredients = keyIngredients(product);
   const inStock = product.stock !== 0;
+  /** Best-seller badge: only #1–#3 in its category, or the single overall #1. */
+  const bestSellerRank = salesProof.categoryRank ?? salesProof.overallRank ?? null;
+  const bestSellerLabel = bestSellerRank ? bestSellerText(bestSellerRank, categoryLabel(product.category)[lang], lang) : "";
+  const monthlySalesLabel = salesProof.tier ? salesProofText(salesProof.tier, lang) : "";
 
   const [saved, setSaved] = useState(false);
   const [modal, setModal] = useState<"product" | "wholesale" | null>(null);
@@ -473,6 +500,22 @@ export default function ProductView({
             )}
             <span className="text-xs text-[var(--dark)]/60">{t("product.ref")}: <span dir="ltr">{productRef(product.id)}</span></span>
           </div>
+          {/* Amazon-style social proof: 30-day sales tier + Top-3 category best-seller rank. */}
+          {(monthlySalesLabel || bestSellerLabel) && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {bestSellerLabel && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#9a5d52] px-2.5 py-1 text-[10.5px] font-semibold text-white">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.9l2.85 5.8 6.4.93-4.63 4.52 1.09 6.37L12 17.52l-5.71 3 1.09-6.37L2.75 9.63l6.4-.93z" /></svg>
+                  {bestSellerLabel}
+                </span>
+              )}
+              {monthlySalesLabel && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#dfc1b5] bg-[#fdfaf8] px-2.5 py-1 text-[10.5px] font-medium text-[var(--primary)]">
+                  {monthlySalesLabel}
+                </span>
+              )}
+            </div>
+          )}
           <ul className="mt-4 flex flex-wrap gap-2 text-[11px] text-[var(--dark)]/80">
             {product.size && <li className="rounded-full border border-[var(--line)] bg-white px-3 py-1"><span dir="auto">{productSize(product, lang)}</span></li>}
             <li className="rounded-full border border-[var(--line)] bg-white px-3 py-1">{categoryLabel(product.category)[lang]}</li>
@@ -494,7 +537,19 @@ export default function ProductView({
 
         <aside className="rounded-2xl border border-[#e8d8d2] bg-[#fdfaf8] p-5 shadow-sm md:col-span-2 lg:col-span-3 lg:sticky lg:top-24">
           {orderingActive && <div className="flex items-end justify-between gap-3"><p className="text-3xl font-semibold tabular-nums text-[#2e1520]" dir="ltr">{settings.currency}{(product.price / 100).toFixed(2)}</p><span className="pb-1 text-[10px] text-[var(--dark)]/60">{lang === "ar" ? "شامل الضريبة" : "Incl. VAT"}</span></div>}
-          <span className={`mt-3 inline-flex rounded-full px-3 py-1 text-[11px] font-medium ${inStock ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700"}`}>{availabilityLabel}</span>
+          <span
+            className={`mt-3 inline-flex rounded-full px-3 py-1 text-[11px] font-semibold ${
+              !inStock
+                ? "bg-rose-50 text-rose-700"
+                : scarcity?.tier === "critical"
+                  ? "bg-rose-50 text-rose-700"
+                  : scarcity
+                    ? "bg-amber-50 text-amber-800"
+                    : "bg-emerald-50 font-medium text-emerald-800"
+            }`}
+          >
+            {availabilityLabel}
+          </span>
           <div className="mt-4 rounded-xl border border-[#dfc1b5]/60 bg-white/70 p-3 text-xs leading-5 text-[var(--dark)]/75"><b className="mb-1 block text-[var(--primary)]">{lang === "ar" ? "توصيل إماراتي سريع" : "UAE Express Delivery"}</b>{lang === "ar" ? `اطلب خلال ${deliveryHours} ساعة لتوصيل سريع في دبي والإمارات` : `Order within ${deliveryHours} hrs for fast Dubai & UAE delivery`}</div>
           <div className="mt-5"><BuyBox product={product} canOrder={orderingActive} qty={qty} maxQty={maxQty} onQtyChange={setQty} whatsappHref={whatsappHref} onWholesale={() => setModal("wholesale")} /></div>
           <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[var(--line)] pt-4">{([

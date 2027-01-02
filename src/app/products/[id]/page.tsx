@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import type { CSSProperties } from "react";
 import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getProductById, getRelatedProducts } from "@/lib/products";
-import { getReviews, reviewSummaries as reviewSummariesOf, summarizeReviews } from "@/lib/operations";
+import { getProductSalesProof, getReviews, reviewSummaries as reviewSummariesOf, summarizeReviews } from "@/lib/operations";
 import { productRef } from "@/lib/product-details";
 import { getSettings } from "@/lib/settings";
 import ProductHeader from "./ProductHeader";
@@ -66,6 +66,8 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   const reviews = allReviews.filter((review) => review.productId === product.id);
   reviews.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
   const reviewSummary = summarizeReviews(reviews);
+  // 30-day unit sales across all products → "50+ bought in past month" and the Top-3 category rank.
+  const salesProof = await getProductSalesProof(product.id, product.category);
   const vars = {
     "--primary": settings.primaryColor,
     "--dark": settings.darkColor,
@@ -133,7 +135,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     <div className="min-h-screen bg-[var(--bg)] text-[var(--dark)]" style={vars}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
       <ProductHeader brandName={settings.brandName} logoUrl={settings.logoUrl} announcement={settings.announcement} orderingActive={orderingActive} arabicEnabled={settings.featureArabic !== "false"} />
-      <ProductView product={product} related={related} settings={settings} canOrder={orderingActive} reviews={reviews} reviewSummary={reviewSummary} reviewSummaries={reviewSummaries} />
+      <ProductView product={product} related={related} settings={settings} canOrder={orderingActive} reviews={reviews} reviewSummary={reviewSummary} reviewSummaries={reviewSummaries} salesProof={salesProof} />
       <SiteFooter s={settings} />
     </div>
   );

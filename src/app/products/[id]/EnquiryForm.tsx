@@ -96,3 +96,4 @@ export default function EnquiryForm({ product, type = "product" }: { product: Pr
     </form>
   );
 }
+

@@ -12,30 +12,40 @@ const RATING_FILTERS = [5, 4, 3, 2, 1] as const;
  * Admin review moderation workspace: read the published reviews, filter them down, spot spam and
  * remove it.
  *
- * Used in two places — inline (collapsed) at the top of Products, and as the dedicated `Reviews`
- * sidebar tab. On that tab the panel opens itself: it reads the active tab from the admin URL
- * (`/admin?tab=reviews`) on mount and on every history change, so it is always expanded and loaded
- * without the parent having to pass anything. `defaultOpen` is still honoured when supplied.
- *
- * Deleting is a server action that short-circuits for the Guest preview role, so the button is
- * disabled here as well: the guard never depends on the UI.
+ * Used in two places — as the dedicated `Reviews` sidebar tab (opens expanded) and inline at the top
+ * of Products (starts collapsed). Deleting is a server action that short-circuits for the Guest preview
+ * role, so the button is disabled here as well: the guard never depends on the UI.
  */
-export default function ReviewsPanel({
-  products,
-  isGuest = false,
-  defaultOpen = false,
-}: {
+export type ReviewsPanelProps = {
   products: ProductLite[];
   /** Guest preview role: viewing is allowed, deletion is blocked. */
   isGuest?: boolean;
-  /** Open (and load) immediately — used by the standalone Reviews sidebar tab. */
+  /**
+   * Explicit initial expanded state. Leave it undefined and the panel decides for itself: expanded
+   * when it is hosted by the dedicated `Reviews` sidebar tab (`/admin?tab=reviews`), collapsed when it
+   * is the secondary panel at the top of Products.
+   */
   defaultOpen?: boolean;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
+};
+
+export default function ReviewsPanel({ products, isGuest = false, defaultOpen }: ReviewsPanelProps) {
+  const [open, setOpen] = useState(defaultOpen ?? false);
+
+  /**
+   * Context-aware default: the dedicated `Reviews` tab is this panel's primary home, so it opens
+   * expanded (and loads immediately) without the host page having to pass a prop. The inline copy at
+   * the top of Products stays collapsed until clicked. An explicit `defaultOpen` always wins.
+   */
+  useEffect(() => {
+    if (defaultOpen !== undefined) return;
+    try {
+      if (new URLSearchParams(window.location.search).get("tab") === "reviews") setOpen(true);
+    } catch {
+      /* URL parsing unavailable — stay collapsed. */
+    }
+  }, [defaultOpen]);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [loading, setLoading] = useState(false);
-  /** One fetch per open: without this an empty catalogue would re-trigger the load effect forever. */
-  const [loaded, setLoaded] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
@@ -51,32 +61,13 @@ export default function ReviewsPanel({
       setMessage("Could not load reviews. Try again.");
     } finally {
       setLoading(false);
-      setLoaded(true);
     }
   }, []);
 
-  /**
-   * The dedicated Reviews tab renders this panel expanded: pick the active tab up from the admin URL
-   * instead of relying on a prop, so the panel works the same way whichever tab mounts it.
-   */
+  // Load on first open: the dedicated Reviews tab expands on mount, so its list is populated straight away.
   useEffect(() => {
-    if (defaultOpen) return;
-    const syncFromUrl = () => {
-      try {
-        if (new URLSearchParams(window.location.search).get("tab") === "reviews") setOpen(true);
-      } catch {
-        /* URL unavailable — the collapsed default stands. */
-      }
-    };
-    syncFromUrl();
-    window.addEventListener("popstate", syncFromUrl);
-    return () => window.removeEventListener("popstate", syncFromUrl);
-  }, [defaultOpen]);
-
-  // Load exactly once the first time the panel is open (prop-driven or URL-driven).
-  useEffect(() => {
-    if (open && !loaded && !loading) void load();
-  }, [open, loaded, loading, load]);
+    if (open && reviews.length === 0 && !loading) void load();
+  }, [open, reviews.length, loading, load]);
 
   async function remove(review: ProductReview) {
     if (isGuest || deletingId) return;

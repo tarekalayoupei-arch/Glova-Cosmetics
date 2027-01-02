@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { orders, products } from "@/db/schema";
 import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getSettings } from "@/lib/settings";
-import { ensureOrdersWaybillAndOtp, getPromos, getOrderMeta, orderLines, phoneOf, recordOrder, usePromo } from "@/lib/operations";
+import { claimOrderStock, ensureOrdersWaybillAndOtp, getPromos, getOrderMeta, orderLines, phoneOf, recordOrder, releaseOrderStock, soldOutMessage, usePromo } from "@/lib/operations";
 import { quoteOrder, shippingSettings } from "@/lib/pricing";
 import { notifyAdmin, notifyCustomerOrderConfirmation } from "@/lib/notify";
 
@@ -44,7 +44,7 @@ export async function POST(req: Request) {
   try {
     // Prices and availability come from the database, never from the browser.
     const rows = await db.select().from(products).where(inArray(products.id, [...quantities.keys()]));
-    if (rows.length !== quantities.size || rows.some((p) => !p.visible || p.price < 0 || (p.stock !== null && quantities.get(p.id)! > p.stock))) {
+    if (rows.length !== quantities.size || rows.some((p) => !p.visible || p.price < 0)) {
       return NextResponse.json({ error: "A product in your bag is no longer available. Refresh the collection and try again." }, { status: 409 });
     }
     const items = rows.map((p) => ({ id: p.id, qty: quantities.get(p.id)!, name: p.name, brand: p.brand, size: p.size, price: p.price }));
@@ -54,7 +54,23 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Please contact Glova directly for an order of this size." }, { status: 400 });
     }
     const currency = (await getSettings()).currency;
-    const [order] = await db.insert(orders).values({ name, email, address: `${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total }).returning();
+
+    // FIRST TO COMPLETE CHECKOUT WINS. The bag never reserved anything, so the live units are
+    // claimed here with one conditional UPDATE per product. A shopper who loses the race gets a
+    // clear sold-out notice instead of an order that cannot be fulfilled.
+    const claim = await claimOrderStock(items);
+    if (!claim.ok) {
+      return NextResponse.json({ error: soldOutMessage(claim.soldOut), soldOut: claim.soldOut }, { status: 409 });
+    }
+
+    let order: typeof orders.$inferSelect;
+    try {
+      [order] = await db.insert(orders).values({ name, email, address: `${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total }).returning();
+    } catch (insertError) {
+      // The order was not written, so the claimed units go straight back on the shelf.
+      await releaseOrderStock(items);
+      throw insertError;
+    }
     await recordOrder(order.id, "cod", quote.promo?.code ?? "");
     await usePromo(quote.promo);
     // The sequential Glova waybill and the secret 4-digit Customer Delivery OTP are generated and

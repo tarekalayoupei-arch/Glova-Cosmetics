@@ -21,6 +21,8 @@ export const defaultSettings = {
   featureLowStockCounter: "true",
   featureBrands: "true",
   featurePartnerPage: "true",
+  /** Show the Wholesale page link in the storefront navigation (the page itself always stays reachable). */
+  featureWholesaleNav: "true",
   featureNewsletter: "true",
   featureWhatsApp: "true",
   featureRatings: "true",

@@ -5,6 +5,7 @@ const en = {
   "nav.shop": "Shop",
   "nav.brands": "Brands",
   "nav.about": "About Us",
+  "nav.wholesale": "Wholesale",
   "nav.partner": "Partner With Us",
   "nav.contact": "Contact",
   "action.search": "Search",
@@ -213,6 +214,9 @@ const en = {
   "bag.promoInvalid": "This code is not valid for this order.",
   "bag.promoApplied": "Code {code} applied.",
   "bag.freeShippingLeft": "Add {amount} more for free delivery.",
+  "partner.contact.eyebrow": "Customer support — UAE",
+  "partner.contact.title": "Send us a message",
+  "partner.contact.text": "Questions about an order, a product or delivery? Write to us and our Dubai team replies by e-mail.",
   "partner.buyers.eyebrow": "Wholesale buyers — UAE & GCC",
   "partner.buyers.title": "Buy wholesale from ready stock in Dubai",
   "partner.buyers.text": "For pharmacies, salons, clinics, retailers and online stores. Authentic Korean skincare, shipped from our own Dubai warehouse.",
@@ -233,6 +237,7 @@ const ar: Record<TKey, string> = {
   "nav.shop": "المتجر",
   "nav.brands": "العلامات",
   "nav.about": "من نحن",
+  "nav.wholesale": "الجملة",
   "nav.partner": "كن شريكاً",
   "nav.contact": "تواصل معنا",
   "action.search": "بحث",
@@ -433,6 +438,9 @@ const ar: Record<TKey, string> = {
   "bag.promoInvalid": "هذا الرمز غير صالح لهذا الطلب.",
   "bag.promoApplied": "تم تطبيق الرمز {code}.",
   "bag.freeShippingLeft": "أضف {amount} أخرى للحصول على توصيل مجاني.",
+  "partner.contact.eyebrow": "خدمة العملاء — الإمارات",
+  "partner.contact.title": "أرسل لنا رسالة",
+  "partner.contact.text": "لديك سؤال عن طلب أو منتج أو التوصيل؟ اكتب لنا وسيرد عليك فريقنا في دبي عبر البريد الإلكتروني.",
   "partner.buyers.eyebrow": "المشترون بالجملة — الإمارات والخليج",
   "partner.buyers.title": "اشترِ بالجملة من المخزون الجاهز في دبي",
   "partner.buyers.text": "للصيدليات والصالونات والعيادات وتجار التجزئة والمتاجر الإلكترونية. عناية كورية أصلية تُشحن من مستودعنا في دبي.",
@@ -449,14 +457,27 @@ const ar: Record<TKey, string> = {
 export const translations: Record<Lang, Record<TKey, string>> = { en, ar };
 
 /** Main navigation, in display order. */
-export const NAV_KEYS = ["nav.shop", "nav.brands", "nav.about", "nav.partner", "nav.contact"] as const;
+/** The permanent navigation items, in order. */
+export const NAV_KEYS = ["nav.shop", "nav.brands", "nav.about", "nav.wholesale", "nav.partner", "nav.contact"] as const;
 export type NavKey = (typeof NAV_KEYS)[number];
+
+/** Navigation without the Wholesale link — used when the admin turns it off in Enable & Disable. */
+export const NAV_KEYS_NO_WHOLESALE: readonly NavKey[] = NAV_KEYS.filter((key) => key !== "nav.wholesale");
+
+/**
+ * The navigation actually rendered: `nav.wholesale` is dropped when the storefront switch is off.
+ * The /wholesale page itself always stays reachable by direct URL for SEO.
+ */
+export function navKeysFor(showWholesale: boolean): readonly NavKey[] {
+  return showWholesale ? NAV_KEYS : NAV_KEYS_NO_WHOLESALE;
+}
 
 /** Section anchors on the storefront. */
 export const NAV_TARGETS = {
   "nav.shop": "/#catalog",
   "nav.brands": "/#brands",
   "nav.about": "/about",
+  "nav.wholesale": "/wholesale",
   "nav.partner": "/partner?type=wholesale",
   "nav.contact": "/partner?type=general",
   "action.search": "/?view=search#catalog",

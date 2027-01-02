@@ -5,7 +5,7 @@ import { orders, products } from "@/db/schema";
 import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getSettings } from "@/lib/settings";
 import { siteUrl } from "@/lib/site-url";
-import { getPromos, recordOrder, usePromo } from "@/lib/operations";
+import { claimOrderStock, getPromos, recordOrder, releaseOrderStock, soldOutMessage, usePromo } from "@/lib/operations";
 import { quoteOrder, shippingSettings } from "@/lib/pricing";
 import { notifyAdmin } from "@/lib/notify";
 
@@ -69,7 +69,7 @@ export async function POST(req: Request) {
   try {
     // Prices and availability come from the database, never from the browser.
     const rows = await db.select().from(products).where(inArray(products.id, [...quantities.keys()]));
-    if (rows.length !== quantities.size || rows.some((p) => !p.visible || p.price < 0 || (p.stock !== null && quantities.get(p.id)! > p.stock))) {
+    if (rows.length !== quantities.size || rows.some((p) => !p.visible || p.price < 0)) {
       return NextResponse.json({ error: "A product in your bag is no longer available. Refresh the collection and try again." }, { status: 409 });
     }
     const items = rows.map((p) => ({ id: p.id, qty: quantities.get(p.id)!, name: p.name, brand: p.brand, size: p.size, price: p.price }));
@@ -79,11 +79,25 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Please contact Glova directly for an order of this size." }, { status: 400 });
     }
 
+    // FIRST TO COMPLETE CHECKOUT WINS. Claim the live units atomically before the pending order is
+    // written, so two shoppers can never both buy the last unit.
+    const claim = await claimOrderStock(items);
+    if (!claim.ok) {
+      return NextResponse.json({ error: soldOutMessage(claim.soldOut), soldOut: claim.soldOut }, { status: 409 });
+    }
+
     // Save the order first, marked as pending, so its number travels with the Stripe session.
-    const [order] = await db
-      .insert(orders)
-      .values({ name, email, address: `${PENDING_MARKER} ${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total })
-      .returning({ id: orders.id });
+    // If the write fails the claimed units are released again, so stock is never held by nothing.
+    let order: { id: number };
+    try {
+      [order] = await db
+        .insert(orders)
+        .values({ name, email, address: `${PENDING_MARKER} ${address} · Phone: ${phone}`, items: JSON.stringify(items), total: quote.total })
+        .returning({ id: orders.id });
+    } catch (insertError) {
+      await releaseOrderStock(items);
+      throw insertError;
+    }
     await recordOrder(order.id, "card", quote.promo?.code ?? "");
 
     // Create the Checkout Session. Database prices are integer fils, which is Stripe's unit for AED.
@@ -133,12 +147,14 @@ export async function POST(req: Request) {
       /* Handled below: the pending order is removed. */
     }
     if (status < 200 || status > 299 || !/^https:\/\//.test(url)) {
-      // Undo the pending order so the dashboard is not left with an order that can never be paid.
+      // Undo the pending order so the dashboard is not left with an order that can never be paid,
+      // and put the claimed units back so another shopper can buy them.
       try {
         await db.delete(orders).where(eq(orders.id, order.id));
       } catch {
         /* The order simply stays marked as pending. */
       }
+      await releaseOrderStock(items);
       console.error("Stripe Checkout session was not created (HTTP " + status + ")");
       return NextResponse.json({ error: "Your card payment could not be started. Please choose Cash on Delivery or try again shortly." }, { status: 502 });
     }

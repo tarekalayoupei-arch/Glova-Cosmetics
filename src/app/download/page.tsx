@@ -91,3 +91,4 @@ const newHeroPhotos = [
   { file: "hero-hair.jpg", src: "/images/hero-hair.jpg", note: "Slider photo 7 — long shiny hair (hair care)" },
   { file: "hero-gift-boxes.jpg", src: "/images/hero-gift-boxes.jpg", note: "Slider photo 8 — pink gift boxes with ribbons" },
 ];
+

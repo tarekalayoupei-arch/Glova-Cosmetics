@@ -121,7 +121,7 @@ export async function logout() {
 }
 
 /** Settings that are on/off switches in System Settings. */
-const SWITCH_KEYS = ["enableOrdering", "enableCardPayment", "emailAlertsEnabled", "alertOnNewOrder", "alertOnWholesale", "alertOnBrandSupply", "alertOnContact", "featureCheckout", "featureStripe", "featureCod", "featurePromoCodes", "featureLowStockCounter", "featureBrands", "featurePartnerPage", "featureNewsletter", "featureWhatsApp", "featureRatings", "featureArabic", "adminStrictPrintLock", "adminCustomerEmails", "adminFefoAlerts", "adminLowStockBanner", "adminProfitDisplay", "adminBarcodeScan"] as const;
+const SWITCH_KEYS = ["enableOrdering", "enableCardPayment", "emailAlertsEnabled", "alertOnNewOrder", "alertOnWholesale", "alertOnBrandSupply", "alertOnContact", "featureCheckout", "featureStripe", "featureCod", "featurePromoCodes", "featureLowStockCounter", "featureBrands", "featurePartnerPage", "featureWholesaleNav", "featureNewsletter", "featureWhatsApp", "featureRatings", "featureArabic", "adminStrictPrintLock", "adminCustomerEmails", "adminFefoAlerts", "adminLowStockBanner", "adminProfitDisplay", "adminBarcodeScan"] as const;
 
 /** The eight footer policy fields, editable in the dedicated Policies tab. */
 const POLICY_KEYS = [

@@ -100,7 +100,7 @@ function Spinner() {
   return <span aria-hidden="true" className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />;
 }
 
-export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteSettings; staff?: StaffView[]; audit?: AuditEntry[] }) {
+export default function SettingsModule({ s, staff = [], audit = [], isGuest = false }: { s: SiteSettings; staff?: StaffView[]; audit?: AuditEntry[]; /** Guest preview: switches render read-only. */ isGuest?: boolean }) {
   const [preset, setPreset] = useState("");
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [errorText, setErrorText] = useState("");
@@ -151,7 +151,7 @@ export default function SettingsModule({ s, staff = [], audit = [] }: { s: SiteS
       </div>
       <form onSubmit={handleSave} className="space-y-4">
         <div id="master-feature-breaker" className="rounded-2xl border border-[#9a5d52]/30 bg-[#fdf8f6] p-1 shadow-sm">
-          <FeatureBreaker s={s} />
+          <FeatureBreaker s={s} isGuest={isGuest} />
         </div>
         <input type="hidden" name="enableOrderingPresent" value="1" />
         <input type="hidden" name="enableCardPaymentPresent" value="1" />

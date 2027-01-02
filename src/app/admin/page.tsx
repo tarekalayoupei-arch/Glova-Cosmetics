@@ -229,7 +229,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
       {tab === "warehouse" && actor.role !== "b2b" && <WarehouseInventory list={rows} initialBatches={visibleBatches} economics={preview ? {} : economics} isGuest={preview} fefoAlerts={s.adminFefoAlerts !== "false"} barcodeQuickScan={s.adminBarcodeScan !== "false"} lowStockAlert={s.adminLowStockBanner !== "false"} />}
       {tab === "wholesale" && actor.role !== "warehouse" && <WholesaleCatalog items={wholesaleItems} currency={s.currency} initialBatches={visibleBatches} isGuest={preview} />}
       {tab === "team" && actor.role === "super" && <TeamManager staff={staff} audit={audit} />}
-      {tab === "settings" && fullView && <SettingsModule s={s} staff={staff} audit={audit} />}
+      {tab === "settings" && fullView && <SettingsModule s={s} staff={staff} audit={audit} isGuest={preview} />}
     </AdminShell>
   );
 }

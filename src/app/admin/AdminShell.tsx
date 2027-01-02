@@ -6,13 +6,14 @@ import type { AdminRole } from "@/lib/team";
 import { getActiveLowStockCount, logout } from "./actions";
 
 export type SearchItem = { type: "Order" | "Product" | "Customer" | "Lead"; label: string; hint: string; href: string };
-export type Tab = "overview" | "orders" | "crm" | "products" | "warehouse" | "wholesale" | "promotions" | "subscribers" | "team" | "settings";
+export type Tab = "overview" | "orders" | "crm" | "products" | "reviews" | "warehouse" | "wholesale" | "promotions" | "subscribers" | "team" | "settings";
 
 const NAV: { id: Tab; label: string; icon: string }[] = [
   { id: "overview", label: "Overview", icon: "M3 12l9-8 9 8v8a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" },
   { id: "orders", label: "Orders", icon: "M4 8h16v12H4zM4 8l2-4h12l2 4M10 12h4" },
   { id: "crm", label: "CRM & Leads", icon: "M12 11a3.5 3.5 0 1 0-3.5-3.5A3.5 3.5 0 0 0 12 11zm-7 9a7 7 0 0 1 14 0" },
   { id: "products", label: "Products", icon: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12v9M4 7.5l8 4.5 8-4.5" },
+  { id: "reviews", label: "Reviews", icon: "M12 2.9l2.85 5.8 6.4.93-4.63 4.52 1.09 6.37L12 17.52l-5.71 3 1.09-6.37L2.75 9.63l6.4-.93z" },
   { id: "warehouse", label: "Warehouse Inventory", icon: "M3 9h18v11H3zM7 9V5h10v4M7 13h4M7 16h7" },
   { id: "wholesale", label: "Wholesale Catalog", icon: "M4 6h16M4 12h16M4 18h10M17 16l3 3-3 3" },
   { id: "team", label: "Team & Audit", icon: "M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8M17 11h5M19 8v6" },
@@ -34,7 +35,7 @@ const ROLE_LABEL: Record<string, string> = { super: "Super Admin", warehouse: "W
 
 const isDesktopViewport = () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
 
-export default function AdminShell({ brandName: _brandName, tab, badges, index, children, actor, lowStockAlert = true }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole }; lowStockAlert?: boolean }) {
+export default function AdminShell({ brandName: _brandName, tab, badges, index, children, actor, lowStockAlert = true }: { brandName: string; tab: string; badges: { orders: number; leads: number; stock: number; reviews: number }; index: SearchItem[]; children: ReactNode; actor: { name: string; role: AdminRole }; lowStockAlert?: boolean }) {
   const [open, setOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [desktopHoverOpen, setDesktopHoverOpen] = useState(false);
@@ -163,7 +164,7 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
           ? item.id !== "team"
           : actor.role === "warehouse"
             ? ["orders", "products", "warehouse"].includes(item.id)
-            : ["crm", "subscribers", "products", "wholesale"].includes(item.id),
+            : ["crm", "subscribers", "products", "wholesale", "reviews"].includes(item.id),
     ),
     [actor.role],
   );
@@ -181,7 +182,7 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
   }, [filteredIndex, deferredTerm]);
 
   const effectiveStockBadge = activeStockBadge ?? badges.stock;
-  const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: effectiveStockBadge };
+  const counters: Partial<Record<Tab, number>> = { orders: badges.orders, crm: badges.leads, products: effectiveStockBadge, reviews: badges.reviews };
 
   const mobileStateClass = mobileDrawerOpen
     ? "visible translate-x-0 shadow-2xl"
@@ -230,6 +231,9 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
           {allowedTabs.map((item) => {
             const active = tab === item.id;
             const count = counters[item.id];
+            // The Reviews tab always renders its live review count (including 0), so the sidebar badge
+            // reads as a real, updating metric instead of a hidden control.
+            const showCount = count !== undefined && (count > 0 || item.id === "reviews");
             return (
               <a
                 key={item.id}
@@ -249,7 +253,7 @@ export default function AdminShell({ brandName: _brandName, tab, badges, index, 
                   <path d={item.icon} />
                 </svg>
                 <span className="flex-1">{item.label}</span>
-                {!!count && <span className="rounded-full bg-[#e3b3a8] px-2 py-0.5 text-[11px] font-semibold leading-4 text-[#2e1520]">{count}</span>}
+                {showCount && <span className="rounded-full bg-[#e3b3a8] px-2 py-0.5 text-[11px] font-semibold leading-4 text-[#2e1520]">{count}</span>}
               </a>
             );
           })}

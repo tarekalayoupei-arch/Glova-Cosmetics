@@ -8,7 +8,7 @@ import { getSettings } from "@/lib/settings";
 import { getAdminActor, isAdminConfigured } from "@/lib/admin-auth";
 import { canAccess } from "@/lib/team";
 import { listStaff } from "@/lib/team";
-import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES, getProductEconomics, getAuditLog, getWarehouseBatches, type ProductEconomics } from "@/lib/operations";
+import { LEAD_STAGES, ORDER_STATUSES, buildCustomers, companyOf, dashboard, getLeadMeta, getOrderMeta, getPromos, getSubscriberMeta, leadStage, orderLines, orderPayment, orderStatus, phoneOf, SUBSCRIBER_STATUSES, getProductEconomics, getAuditLog, getWarehouseBatches, getReviews, type ProductEconomics } from "@/lib/operations";
 import { deleteProduct, duplicateProduct, saveProduct } from "./actions";
 import AdminLoginPortal from "./AdminLoginPortal";
 import AdminShell from "./AdminShell";
@@ -27,6 +27,7 @@ import Promotions from "./Promotions";
 import SettingsModule from "./SettingsModule";
 import WarehouseInventory from "./WarehouseInventory";
 import WholesaleCatalog from "./WholesaleCatalog";
+import ReviewsPanel from "./ReviewsPanel";
 import SubscribersManager from "./SubscribersManager";
 import ProductGallery from "./ProductGallery";
 import TeamManager from "./TeamManager";
@@ -35,7 +36,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Glova Admin", robots: { index: false, follow: false } };
 
 const inp = "w-full border border-[#dfc1b5] rounded-lg px-3 py-2 text-sm bg-white";
-const TABS = ["overview", "orders", "crm", "products", "warehouse", "wholesale", "promotions", "subscribers", "team", "settings"];
+const TABS = ["overview", "orders", "crm", "products", "reviews", "warehouse", "wholesale", "promotions", "subscribers", "team", "settings"];
 
 export default async function Admin({ searchParams }: { searchParams: Promise<{ tab?: string; saved?: string; edit?: string; login?: string; mode?: string; delete?: string }> }) {
   const params = await searchParams;
@@ -82,7 +83,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const tab = allowed ? candidate : actor.role === "warehouse" ? "orders" : actor.role === "b2b" ? "crm" : "overview";
   const editId = params.edit ? Number(params.edit) : undefined;
   // Batches are re-read on every render (dynamic page, no cache) so freshly scanned parcels are never stale.
-  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit, warehouseBatches, catalogMetaRows] = await Promise.all([
+  const [s, productList, orderRows, enquiryRows, subscriberRows, promos, orderMeta, leadMeta, subscriberMeta, economics, staff, audit, warehouseBatches, catalogMetaRows, reviewRows] = await Promise.all([
     getSettings(),
     getAllProducts(),
     db.select().from(orders).orderBy(desc(orders.createdAt)),
@@ -97,6 +98,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
     actor.role === "super" ? getAuditLog() : Promise.resolve([]),
     getWarehouseBatches(),
     db.select().from(settings).where(eq(settings.id, 41)).catch(() => []),
+    getReviews(),
   ]);
 
   let productMeta: Record<number, OverviewProductMeta> = {};
@@ -147,7 +149,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   ].sort((a, b) => a.label.localeCompare(b.label));
 
   return (
-    <AdminShell lowStockAlert={s.adminLowStockBanner !== "false"} actor={actor} brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length }} index={index}>
+    <AdminShell lowStockAlert={s.adminLowStockBanner !== "false"} actor={actor} brandName={s.brandName} tab={tab} badges={{ orders: stats.newOrders, leads: stats.newLeads, stock: stats.lowStock.length, reviews: reviewRows.length }} index={index}>
       {params.saved && <div className="mb-4 rounded-xl border border-[#bfe0c8] bg-[#e9f6ee] px-4 py-3 text-sm text-[#1d5634]">Saved successfully ✓</div>}
       {tab === "overview" && (
         <Overview
@@ -165,6 +167,9 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
       )}
       {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} isGuest={preview} canViewProfit={actor.role === "super" && !preview && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
       {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} wholesaleItems={wholesaleItems} />}
+      {/* Dedicated Reviews workspace: view, filter and delete verified-buyer reviews.
+          Guest preview renders the same panel read-only (deletion is blocked server-side too). */}
+      {tab === "reviews" && <ReviewsPanel products={rows} isGuest={preview} defaultOpen />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
         <SubscribersManager

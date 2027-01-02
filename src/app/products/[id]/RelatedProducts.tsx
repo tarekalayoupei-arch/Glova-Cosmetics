@@ -27,7 +27,13 @@ function readCart(): Cart {
 }
 
 /** "You may also like" cards in the upgraded catalogue style, with a working Add to Bag. */
-export default function RelatedProducts({ items, currency, canOrder, showRatings = true }: { items: Product[]; currency: string; canOrder: boolean; showRatings?: boolean }) {
+/** Live verified-buyer rating for a card, falling back to the catalogue rating when nobody has reviewed it. */
+function liveRating(p: Product, summaries: Record<number, { count: number; average: number; distribution: number[] }>) {
+  const stat = summaries[p.id];
+  return stat && stat.count > 0 ? { value: stat.average, count: stat.count } : { value: p.rating, count: 0 };
+}
+
+export default function RelatedProducts({ items, currency, canOrder, showRatings = true, reviewSummaries = {} }: { items: Product[]; currency: string; canOrder: boolean; showRatings?: boolean; /** Live verified-buyer ratings keyed by product id. */ reviewSummaries?: Record<number, { count: number; average: number; distribution: number[] }> }) {
   const { t, lang } = useLang();
   const [addedId, setAddedId] = useState<number | null>(null);
   const addedTimer = useRef<number | undefined>(undefined);
@@ -73,10 +79,10 @@ export default function RelatedProducts({ items, currency, canOrder, showRatings
               <Link href={`/products/${p.id}`} className="hover:text-[var(--primary)]">{productName(p, lang)}</Link>
             </h3>
             <p className="mt-1.5 line-clamp-2 min-h-[2rem] text-xs font-light leading-4 text-[#2e1520]/70">{productDescription(p, lang)}</p>
-            <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", p.rating.toFixed(1))}>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", liveRating(p, reviewSummaries).value.toFixed(1))}>
               {p.size && <span dir="auto">{productSize(p, lang)}</span>}
               {p.size && showRatings && <span aria-hidden="true">·</span>}
-              {showRatings && <><span aria-hidden="true">★</span><span className="text-[var(--dark)]">{p.rating.toFixed(1)}</span></>}
+              {showRatings && <><span aria-hidden="true">★</span><span className="text-[var(--dark)]">{liveRating(p, reviewSummaries).value.toFixed(1)}{liveRating(p, reviewSummaries).count > 0 ? ` (${liveRating(p, reviewSummaries).count})` : ""}</span></>}
             </p>
             <div className="mt-auto pt-3">
               {canOrder ? (

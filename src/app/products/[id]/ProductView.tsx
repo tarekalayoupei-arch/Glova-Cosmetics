@@ -13,6 +13,8 @@ import EnquiryForm from "./EnquiryForm";
 import { WhatsAppIcon } from "@/app/SocialIcons";
 import { BAG_EVENT } from "./ProductHeader";
 import RelatedProducts from "./RelatedProducts";
+import ReviewsSection from "./ReviewsSection";
+import type { ProductReview, ReviewSummary } from "@/lib/operations";
 import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
 
 type BiText = Record<Lang, string>;
@@ -361,11 +363,19 @@ export default function ProductView({
   related,
   settings,
   canOrder,
+  reviews = [],
+  reviewSummary = { count: 0, average: 0, distribution: [0, 0, 0, 0, 0] },
+  reviewSummaries = {},
 }: {
   product: Product;
   related: Product[];
   settings: SiteSettings;
   canOrder: boolean;
+  /** Verified-buyer reviews for this product, newest first. */
+  reviews?: ProductReview[];
+  reviewSummary?: ReviewSummary;
+  /** Per-product summaries so the "you may also like" cards show live stars too. */
+  reviewSummaries?: Record<number, ReviewSummary>;
 }) {
   const { t, lang } = useLang();
   /** Same rule as the homepage: the env flag or the dashboard switch turns ordering on. */
@@ -454,7 +464,13 @@ export default function ProductView({
           <p className="inline-flex rounded-full border border-[var(--line)] px-3 py-1 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{product.brand}</p>
           <h1 className="mt-3 font-serif text-4xl italic leading-tight sm:text-5xl" dir="auto">{productName(product, lang)}</h1>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-            {settings.featureRatings !== "false" && <span className="text-[var(--primary)]" aria-label={t("product.rated").replace("{n}", product.rating.toFixed(1))}>{"★".repeat(Math.round(product.rating))}<span className="ms-2 text-[var(--dark)]">{product.rating.toFixed(1)}</span></span>}
+            {settings.featureRatings !== "false" && (
+              <a href="#reviews" className="text-[var(--primary)] hover:underline" aria-label={t("product.rated").replace("{n}", (reviewSummary.count > 0 ? reviewSummary.average : product.rating).toFixed(1))}>
+                {"★".repeat(Math.round(reviewSummary.count > 0 ? reviewSummary.average : product.rating))}
+                <span className="ms-2 text-[var(--dark)]">{(reviewSummary.count > 0 ? reviewSummary.average : product.rating).toFixed(1)}</span>
+                <span className="ms-1.5 text-xs text-[var(--dark)]/60">({reviewSummary.count})</span>
+              </a>
+            )}
             <span className="text-xs text-[var(--dark)]/60">{t("product.ref")}: <span dir="ltr">{productRef(product.id)}</span></span>
           </div>
           <ul className="mt-4 flex flex-wrap gap-2 text-[11px] text-[var(--dark)]/80">
@@ -491,7 +507,9 @@ export default function ProductView({
         </aside>
       </section>
 
-      <RelatedProducts items={related} currency={settings.currency} canOrder={orderingActive} showRatings={settings.featureRatings !== "false"} />
+      <ReviewsSection productId={product.id} initialReviews={reviews} initialSummary={reviewSummary} />
+
+      <RelatedProducts items={related} currency={settings.currency} canOrder={orderingActive} showRatings={settings.featureRatings !== "false"} reviewSummaries={reviewSummaries} />
 
       <Modal
         open={modal !== null}

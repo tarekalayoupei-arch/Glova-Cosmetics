@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import type { CSSProperties } from "react";
 import { orderRequestsEnabled } from "@/lib/order-requests";
 import { getProductById, getRelatedProducts } from "@/lib/products";
+import { getReviews, reviewSummaries as reviewSummariesOf, summarizeReviews } from "@/lib/operations";
 import { productRef } from "@/lib/product-details";
 import { getSettings } from "@/lib/settings";
 import ProductHeader from "./ProductHeader";
@@ -59,6 +60,12 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   const product = await loadProduct(id);
   if (!product) notFound();
   const related = await getRelatedProducts(product);
+  // Verified-buyer reviews drive the stars on this page and the rich-result aggregate rating.
+  const allReviews = await getReviews();
+  const reviewSummaries = reviewSummariesOf(allReviews);
+  const reviews = allReviews.filter((review) => review.productId === product.id);
+  reviews.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  const reviewSummary = summarizeReviews(reviews);
   const vars = {
     "--primary": settings.primaryColor,
     "--dark": settings.darkColor,
@@ -81,7 +88,19 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     brand: { "@type": "Brand", name: product.brand },
     category: product.category,
     // Google requires an offer for Product rich results. It mirrors the price and availability shown on the page.
-    // Prices are stored in fils, so the value is converted to AED; no reviews are invented.
+    // Prices are stored in fils, so the value is converted to AED. The aggregate rating below is only
+    // emitted when at least one verified buyer has actually reviewed this product.
+    ...(reviewSummary.count > 0
+      ? {
+          aggregateRating: {
+            "@type": "AggregateRating",
+            ratingValue: reviewSummary.average,
+            reviewCount: reviewSummary.count,
+            bestRating: 5,
+            worstRating: 1,
+          },
+        }
+      : {}),
     offers: {
       "@type": "Offer",
       priceCurrency: "AED",
@@ -114,7 +133,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     <div className="min-h-screen bg-[var(--bg)] text-[var(--dark)]" style={vars}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
       <ProductHeader brandName={settings.brandName} logoUrl={settings.logoUrl} announcement={settings.announcement} orderingActive={orderingActive} arabicEnabled={settings.featureArabic !== "false"} />
-      <ProductView product={product} related={related} settings={settings} canOrder={orderingActive} />
+      <ProductView product={product} related={related} settings={settings} canOrder={orderingActive} reviews={reviews} reviewSummary={reviewSummary} reviewSummaries={reviewSummaries} />
       <SiteFooter s={settings} />
     </div>
   );

@@ -1,5 +1,5 @@
 import { randomInt, timingSafeEqual } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { warehouseUnits } from "@/lib/warehouse-utils";
 import type { WarehouseBatch } from "@/lib/warehouse-utils";
 
@@ -7,6 +7,10 @@ export { warehouseUnits } from "@/lib/warehouse-utils";
 export type { WarehouseBatch } from "@/lib/warehouse-utils";
 import { db } from "@/db";
 import { enquiries, orders, products, settings } from "@/db/schema";
+import type { ProductReview, ReviewSummary } from "@/lib/review-types";
+export type { ProductReview, ReviewSummary } from "@/lib/review-types";
+import { EMPTY_REVIEW_SUMMARY } from "@/lib/review-types";
+export { EMPTY_REVIEW_SUMMARY } from "@/lib/review-types";
 
 /**
  * CRM and ERP data (promo codes, order status and notes, lead stages and notes) is stored in
@@ -18,6 +22,13 @@ const LEAD_META_ROW = 5;
 const COURIER_CONFIG_ROW = 43;
 /** Driver roster lives in its own settings row, exactly like the other ERP JSON stores. */
 const DRIVERS_ROW = 44;
+
+/**
+ * Verified-buyer product reviews live in their own settings row, exactly like promos, order meta,
+ * lead stages, the driver roster and the warehouse store — so no database migration is needed and the
+ * Guest preview role can be short-circuited by the same guard used everywhere else.
+ */
+const REVIEWS_ROW = 45;
 
 export type Promo = { code: string; type: "percent" | "fixed"; value: number; minOrder: number; active: boolean; uses: number };
 export type OrderStatus = "new" | "confirmed" | "packing" | "out" | "delivered" | "cancelled";
@@ -678,4 +689,114 @@ export async function syncWarehouseStock(productId: number, batches: WarehouseBa
   if (!productId) return;
   const stock = batches.filter((batch) => batch.productId === productId).reduce((sum, batch) => sum + warehouseUnits(batch), 0);
   await db.update(products).set({ stock }).where(eq(products.id, productId));
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Verified-buyer product reviews (Amazon-style, published immediately).
+ * ------------------------------------------------------------------ */
+
+// Review vocabulary lives in a client-safe module so browser bundles never pull in the database.
+export { REVIEW_SKIN_LABELS, REVIEW_SKIN_TYPES } from "@/lib/review-labels";
+export type { ReviewSkinType } from "@/lib/review-labels";
+import { REVIEW_SKIN_TYPES } from "@/lib/review-labels";
+
+export async function getReviews(): Promise<ProductReview[]> {
+  const row = await readRow<{ reviews: ProductReview[] }>(REVIEWS_ROW, { reviews: [] });
+  if (!Array.isArray(row.reviews)) return [];
+  return row.reviews.filter(
+    (review): review is ProductReview =>
+      !!review &&
+      typeof review === "object" &&
+      Number.isSafeInteger(review.productId) &&
+      Number.isSafeInteger(review.orderId) &&
+      typeof review.comment === "string",
+  );
+}
+
+export async function saveReviews(reviews: ProductReview[]) {
+  await writeRow(REVIEWS_ROW, { reviews });
+}
+
+/** Rolls a list of reviews up into the average, total and 5★→1★ breakdown. */
+export function summarizeReviews(reviews: ProductReview[]): ReviewSummary {
+  if (reviews.length === 0) return EMPTY_REVIEW_SUMMARY;
+  const distribution = [0, 0, 0, 0, 0];
+  let total = 0;
+  for (const review of reviews) {
+    const stars = Math.min(5, Math.max(1, Math.round(review.rating)));
+    distribution[5 - stars] += 1;
+    total += review.rating;
+  }
+  return { count: reviews.length, average: Math.round((total / reviews.length) * 10) / 10, distribution };
+}
+
+/** One summary per product id — fed to the storefront cards so they render ★ 4.9 (12). */
+export function reviewSummaries(reviews: ProductReview[]): Record<number, ReviewSummary> {
+  const grouped = new Map<number, ProductReview[]>();
+  for (const review of reviews) {
+    const bucket = grouped.get(review.productId);
+    if (bucket) bucket.push(review);
+    else grouped.set(review.productId, [review]);
+  }
+  const out: Record<number, ReviewSummary> = {};
+  for (const [productId, list] of grouped) out[productId] = summarizeReviews(list);
+  return out;
+}
+
+export type ReviewEligibility = {
+  eligible: boolean;
+  reason: "ok" | "no_order" | "not_delivered" | "not_in_order" | "already_reviewed";
+  orderId?: number;
+  name?: string;
+  email?: string;
+};
+
+/** True only for the terminal positive states a buyer is allowed to review against. */
+export function isReviewableStatus(status: OrderStatus | string | null | undefined): boolean {
+  return status === "delivered" || status === "completed";
+}
+
+/**
+ * Server-side verification: the order must exist, must be Delivered, must contain the product and must
+ * not already carry a review for it. `orderId` comes from the magic `?review=` link or browser storage;
+ * `lookup` is the single-field fallback (a phone number, an e-mail or an order id — any one of them).
+ */
+export async function resolveReviewOrder(input: { productId: number; orderId?: number; lookup?: string }): Promise<ReviewEligibility> {
+  const productId = Number(input.productId);
+  if (!Number.isSafeInteger(productId) || productId <= 0) return { eligible: false, reason: "no_order" };
+
+  let row: OrderRow | undefined;
+  const explicitId = Number(input.orderId);
+  if (Number.isSafeInteger(explicitId) && explicitId > 0) {
+    row = (await db.select().from(orders).where(eq(orders.id, explicitId)))[0];
+  } else {
+    const key = String(input.lookup ?? "").trim();
+    if (!key) return { eligible: false, reason: "no_order" };
+    const isEmail = /^\S+@\S+\.\S+$/.test(key);
+    const digits = digitsOf(key);
+    if (isEmail) {
+      row = (await db.select().from(orders).where(eq(orders.email, key.toLowerCase())))[0];
+    } else if (/^\d{1,9}$/.test(key)) {
+      // A short number is read as an order id first…
+      row = (await db.select().from(orders).where(eq(orders.id, Number(key))))[0];
+      // …and, when no such order exists, it is re-read as part of a phone number (e.g. "050123456").
+    }
+    if (!row && digits.length >= 6) {
+      // The phone number lives inside the address column ("… · Phone: +971 …").
+      const candidates = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(500);
+      row = candidates.find((candidate) => digitsOf(phoneOf(candidate.address)).includes(digits));
+    }
+  }
+  if (!row) return { eligible: false, reason: "no_order" };
+
+  const meta = await getOrderMeta();
+  if (!isReviewableStatus(orderStatus(row, meta))) return { eligible: false, reason: "not_delivered", orderId: row.id, name: row.name, email: row.email };
+  if (!orderLines(row).some((line) => line.id === productId)) return { eligible: false, reason: "not_in_order", orderId: row.id, name: row.name, email: row.email };
+
+  const existing = await getReviews();
+  if (existing.some((review) => review.productId === productId && review.orderId === row!.id)) {
+    return { eligible: false, reason: "already_reviewed", orderId: row.id, name: row.name, email: row.email };
+  }
+  return { eligible: true, reason: "ok", orderId: row.id, name: row.name, email: row.email };
 }

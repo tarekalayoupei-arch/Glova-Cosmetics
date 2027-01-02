@@ -14,3 +14,4 @@ export default async function AboutPage() {
   const settings = await getSettings();
   return <StorefrontShell s={settings}><AboutContent s={settings} /></StorefrontShell>;
 }
+

@@ -134,7 +134,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--dark)]" style={vars}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
-      <ProductHeader brandName={settings.brandName} logoUrl={settings.logoUrl} announcement={settings.announcement} orderingActive={orderingActive} arabicEnabled={settings.featureArabic !== "false"} />
+      <ProductHeader brandName={settings.brandName} logoUrl={settings.logoUrl} announcement={settings.announcement} orderingActive={orderingActive} arabicEnabled={settings.featureArabic !== "false"} showWholesaleNav={settings.featureWholesaleNav !== "false"} />
       <ProductView product={product} related={related} settings={settings} canOrder={orderingActive} reviews={reviews} reviewSummary={reviewSummary} reviewSummaries={reviewSummaries} salesProof={salesProof} />
       <SiteFooter s={settings} />
     </div>

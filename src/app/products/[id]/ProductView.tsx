@@ -489,7 +489,7 @@ export default function ProductView({
 
         <div className="lg:col-span-4">
           <p className="inline-flex rounded-full border border-[var(--line)] px-3 py-1 text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)]">{product.brand}</p>
-          <h1 className="mt-3 font-serif text-4xl italic leading-tight sm:text-5xl" dir="auto">{productName(product, lang)}</h1>
+          <h1 className="mt-2.5 font-serif text-xl italic leading-snug sm:text-2xl lg:text-[26px]" dir="auto">{productName(product, lang)}</h1>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
             {settings.featureRatings !== "false" && (
               <a href="#reviews" className="text-[var(--primary)] hover:underline" aria-label={t("product.rated").replace("{n}", (reviewSummary.count > 0 ? reviewSummary.average : product.rating).toFixed(1))}>

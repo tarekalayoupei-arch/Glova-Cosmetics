@@ -28,12 +28,15 @@ export default function ProductHeader({
   announcement,
   orderingActive,
   arabicEnabled = true,
+  showWholesaleNav = true,
 }: {
   brandName: string;
   logoUrl?: string;
   announcement?: string;
   orderingActive: boolean;
   arabicEnabled?: boolean;
+  /** Admin switch "Show Wholesale Page in Navigation". */
+  showWholesaleNav?: boolean;
 }) {
   const [bagCount, setBagCount] = useState(0);
 
@@ -55,6 +58,7 @@ export default function ProductHeader({
       announcement={announcement}
       canOrder={orderingActive}
       arabicEnabled={arabicEnabled}
+      showWholesaleNav={showWholesaleNav}
       bagCount={bagCount}
       onOpenBag={() => window.location.assign("/#bag")}
     />

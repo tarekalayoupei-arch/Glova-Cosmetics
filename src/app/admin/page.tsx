@@ -168,8 +168,9 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
       {tab === "orders" && <OrdersModule orders={orderViews} currency={s.currency} statuses={ORDER_STATUSES} costs={costs} isGuest={preview} canViewProfit={actor.role === "super" && !preview && s.adminProfitDisplay !== "false"} canDelete={actor.role === "super"} strictPrintLock={s.adminStrictPrintLock !== "false"} />}
       {tab === "crm" && <Crm customers={customers} leads={leadViews} currency={s.currency} stages={LEAD_STAGES} wholesaleItems={wholesaleItems} />}
       {/* Dedicated Reviews workspace: view, filter and delete verified-buyer reviews.
-          Guest preview renders the same panel read-only (deletion is blocked server-side too). */}
-      {tab === "reviews" && <ReviewsPanel products={rows} isGuest={preview} defaultOpen />}
+          The panel opens itself when it is the active tab (?tab=reviews); Guest preview renders the
+          same panel read-only (deletion is blocked server-side too). */}
+      {tab === "reviews" && <ReviewsPanel products={rows} isGuest={preview} />}
       {tab === "promotions" && <Promotions promos={promos} currency={s.currency} />}
       {tab === "subscribers" && (
         <SubscribersManager

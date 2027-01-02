@@ -11,12 +11,20 @@ import { useLang } from "./LanguageProvider";
 import Modal from "./Modal";
 import { InstagramIcon, TikTokIcon, WhatsAppIcon } from "./SocialIcons";
 
-const QUICK_LINKS: { key: TKey; href: string }[] = [
+const BASE_QUICK_LINKS: { key: TKey; href: string }[] = [
   { key: "footer.catalog", href: NAV_TARGETS["nav.shop"] },
   { key: "nav.brands", href: NAV_TARGETS["nav.brands"] },
   { key: "nav.about", href: NAV_TARGETS["nav.about"] },
   { key: "nav.contact", href: NAV_TARGETS["nav.contact"] },
 ];
+
+/** Quick links, with the Wholesale page inserted only while the admin switch is on. */
+function quickLinks(showWholesale: boolean): { key: TKey; href: string }[] {
+  if (!showWholesale) return BASE_QUICK_LINKS;
+  const wholesale = { key: "nav.wholesale" as TKey, href: NAV_TARGETS["nav.wholesale"] };
+  const index = BASE_QUICK_LINKS.findIndex((link) => link.key === "nav.contact");
+  return [...BASE_QUICK_LINKS.slice(0, index < 0 ? BASE_QUICK_LINKS.length : index), wholesale, ...BASE_QUICK_LINKS.slice(index < 0 ? BASE_QUICK_LINKS.length : index)];
+}
 
 function ColumnTitle({ children }: { children: ReactNode }) {
   return <h3 className="mb-5 text-[11px] font-medium uppercase tracking-[0.22em] text-[#dfc1b5]">{children}</h3>;
@@ -117,7 +125,7 @@ export default function SiteFooter({ s }: { s: SiteSettings }) {
         <nav aria-label={t("footer.quick")}>
           <ColumnTitle>{t("footer.quick")}</ColumnTitle>
           <ul className="space-y-3">
-            {QUICK_LINKS.map((link) => (
+            {quickLinks(s.featureWholesaleNav !== "false").map((link) => (
               <li key={link.key}>
                 <a href={link.href} className={linkClass}>
                   {t(link.key)}

@@ -477,6 +477,7 @@ export default function Store({ products, s, canOrder, promos, reviewSummaries =
         logoUrl={s.logoUrl}
         announcement={s.announcement}
         arabicEnabled={s.featureArabic !== "false"}
+        showWholesaleNav={s.featureWholesaleNav !== "false"}
         canOrder={orderingActive}
         bagCount={count}
         onOpenBag={() => setOpen(true)}

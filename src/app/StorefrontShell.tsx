@@ -20,7 +20,7 @@ export default function StorefrontShell({ s, children }: { s: SiteSettings; chil
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--dark)]" style={colors}>
       <a href="#main-content" className="skip-link">{t("skip.link")}</a>
-      <SiteHeader brandName={s.brandName} logoUrl={s.logoUrl} announcement={s.announcement} />
+      <SiteHeader brandName={s.brandName} logoUrl={s.logoUrl} announcement={s.announcement} showWholesaleNav={s.featureWholesaleNav !== "false"} />
       {children}
       <SiteFooter s={s} />
     </div>

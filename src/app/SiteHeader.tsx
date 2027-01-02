@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { NAV_KEYS, NAV_TARGETS } from "@/lib/i18n";
+import { NAV_TARGETS, navKeysFor } from "@/lib/i18n";
 import type { TKey } from "@/lib/i18n";
 import { useLang } from "./LanguageProvider";
 
@@ -70,6 +70,8 @@ export type SiteHeaderProps = {
   /** Hide the catalogue links, e.g. on the admin-facing product pages. */
   compact?: boolean;
   arabicEnabled?: boolean;
+  /** Admin switch "Show Wholesale Page in Navigation" (Enable & Disable). Defaults to shown. */
+  showWholesaleNav?: boolean;
 };
 
 export default function SiteHeader({
@@ -84,8 +86,11 @@ export default function SiteHeader({
   savedActive = false,
   compact = false,
   arabicEnabled = true,
+  showWholesaleNav = true,
 }: SiteHeaderProps) {
   const { t, toggle, lang } = useLang();
+  /** Wholesale disappears from the menus when the admin switch is off; /wholesale stays reachable. */
+  const navKeys = navKeysFor(showWholesaleNav);
   const [savedCount, setSavedCount] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -205,7 +210,7 @@ export default function SiteHeader({
           {!compact && (
             <nav aria-label={t("nav.main")} className="hidden justify-center md:flex">
               <ul className="flex items-center gap-3 text-xs lg:gap-6 lg:text-[13px] xl:gap-8">
-                {NAV_KEYS.map((key) => (
+                {navKeys.map((key) => (
                   <li key={key}>
                     <a
                       href={NAV_TARGETS[key]}
@@ -316,7 +321,7 @@ export default function SiteHeader({
           <nav aria-label={t("nav.mobile")} className="flex-1 overflow-y-auto px-5 py-4">
             <ul className="space-y-1">
               {!compact &&
-                NAV_KEYS.map((key) => (
+                navKeys.map((key) => (
                   <li key={key}>
                     <a
                       href={NAV_TARGETS[key]}

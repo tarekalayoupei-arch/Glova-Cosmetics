@@ -353,6 +353,7 @@ export default function OrdersModule({
   const [pinDraft, setPinDraft] = useState("");
   const [pinToast, setPinToast] = useState("");
   const [copiedOtpId, setCopiedOtpId] = useState<number | null>(null);
+  const [copiedReviewId, setCopiedReviewId] = useState<number | null>(null);
 
   // In-house driver roster (unlimited drivers, managed 100% inside /admin)
   const [drivers, setDrivers] = useState<Driver[]>([]);
@@ -418,6 +419,27 @@ export default function OrdersModule({
     const t = window.setTimeout(() => setCopiedOtpId(null), 1800);
     return () => window.clearTimeout(t);
   }, [copiedOtpId]);
+
+  /** 1-click review link for the first product in a Delivered order — ready to paste into WhatsApp. */
+  function reviewLinkFor(order: OrderView) {
+    const first = order.items[0];
+    if (!first) return "";
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://glova.ae";
+    return `${origin}/products/${first.id}?review=${order.id}`;
+  }
+
+  async function copyReviewLink(order: OrderView) {
+    const link = reviewLinkFor(order);
+    if (!link) return;
+    await copyText(link);
+    setCopiedReviewId(order.id);
+  }
+
+  useEffect(() => {
+    if (copiedReviewId === null) return;
+    const t = window.setTimeout(() => setCopiedReviewId(null), 1800);
+    return () => window.clearTimeout(t);
+  }, [copiedReviewId]);
 
   // Merge live Glova Waybill, Customer OTP, POD & COD Cash Settlement state onto orders
   const enrichedOrders = useMemo(
@@ -1269,6 +1291,16 @@ export default function OrdersModule({
                       <span>OTP: {order.deliveryOtp}</span>
                       {copiedOtpId === order.id && <span className="text-[#1d5634]">✓</span>}
                     </button>
+                    {order.status === "delivered" && order.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void copyReviewLink(order)}
+                        title="Copy the 1-click verified review link (opens the product page pre-verified for this order)"
+                        className="inline-flex items-center gap-1 rounded-full border border-[#2f6b4a]/40 bg-[#e9f6ee] px-2 py-0.5 text-[10.5px] font-semibold text-[#1d5634] transition hover:bg-[#2f6b4a] hover:text-white"
+                      >
+                        ⭐ Copy Review Link {copiedReviewId === order.id && <span>✓</span>}
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="text-end">
@@ -1558,6 +1590,16 @@ export default function OrdersModule({
                       <p className="mt-1 break-all text-[#6b5a56]">{order.email}</p>
                       <p className="mt-1">{order.phone || "—"}</p>
                       <p title={addressOnly(order.address)} className="mt-1 line-clamp-2 break-words leading-4 text-[#6b5a56]">{addressOnly(order.address)}</p>
+                      {order.status === "delivered" && order.items.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void copyReviewLink(order)}
+                          title="Copy the 1-click verified review link (opens the product page pre-verified for this order)"
+                          className="mt-1.5 inline-flex items-center gap-1 rounded border border-[#2f6b4a]/40 bg-[#e9f6ee] px-1.5 py-0.5 text-[10px] font-semibold text-[#1d5634] transition hover:bg-[#2f6b4a] hover:text-white"
+                        >
+                          ⭐ Copy Review Link {copiedReviewId === order.id && "✓"}
+                        </button>
+                      )}
                     </td>
                   )}
                   <td className="px-2 py-2.5">

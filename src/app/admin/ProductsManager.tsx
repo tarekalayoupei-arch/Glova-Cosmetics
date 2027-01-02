@@ -17,6 +17,7 @@ import {
 } from "./actions";
 import type { LiveWarehouseBatch, ProductCatalogMeta, ProductInventoryInsight, UnlinkedWarehouseBatchView } from "./actions";
 import ExportCsv from "./ExportCsv";
+import ReviewsPanel from "./ReviewsPanel";
 import { WholesalePrintButton, usableThumbnailUrl } from "./WholesaleCatalog";
 
 export type ProductRow = {
@@ -545,6 +546,8 @@ export default function ProductsManager({ list, currency, lowStockAlert = true, 
           {lockedCount > 0 ? ` (${lockedCount} locked product${lockedCount === 1 ? "" : "s"} excluded)` : ""}.
         </div>
       )}
+
+      <ReviewsPanel products={list} isGuest={isGuest} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f1e4df] p-4">
         <div>

@@ -17,7 +17,7 @@ import { STATUS_IDS, STAGE_IDS, ensureOrdersWaybillAndOtp, formatGlovaWaybill, g
   masterDriverIdentity, normalizeDriverPin, isValidDriverPin, generateDriverPin, isDriverPinTaken, driverNameOf,
   DRIVER_PIN_LENGTH,
   type Driver, type DriverStatus,
-  cartonPackByProduct, isDriverPickupVerified, markDriverPickup, productInventoryStats } from "@/lib/operations";
+  cartonPackByProduct, isDriverPickupVerified, markDriverPickup, productInventoryStats, getReviews, saveReviews } from "@/lib/operations";
 import type { WarehouseBatch } from "@/lib/operations";
 import { whatsappNumber } from "@/lib/phone";
 
@@ -2806,5 +2806,24 @@ export async function reportCourierDeliveryAttempt(input: {
   revalidatePath("/deliver", "page");
   revalidatePath("/admin", "page");
 
+  return { ok: true };
+}
+
+/**
+ * Review moderation: removes one published review (spam / abuse).
+ *
+ * The Guest preview role is blocked BEFORE any read or write, exactly like every other mutating
+ * action in this file, so a guest can never delete (or even re-save) real review data.
+ */
+export async function deleteReview(id: string): Promise<{ ok: boolean }> {
+  if (await isGuestPreviewSession()) return SIMULATED_WRITE as unknown as Promise<{ ok: boolean }>;
+  const actor = await guard(["super"]);
+  if (!actor || typeof id !== "string" || !id || id.length > 64) return { ok: false };
+  const reviews = await getReviews();
+  const target = reviews.find((review) => review.id === id);
+  if (!target) return { ok: false };
+  await saveReviews(reviews.filter((review) => review.id !== id));
+  await recordAudit(actor.name, "Review deleted", `Product #${target.productId} · order #${target.orderId} · ${target.rating}★ · ${target.name}`);
+  revalidatePath("/", "layout");
   return { ok: true };
 }

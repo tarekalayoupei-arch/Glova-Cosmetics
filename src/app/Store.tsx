@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { CSSProperties, FormEvent, ReactNode } from "react";
 import type { Product } from "@/lib/products";
 import type { SiteSettings } from "@/lib/settings";
@@ -17,6 +18,7 @@ import { brandsFor, defaultBrandLogo } from "@/lib/brands-config";
 import { productBadge, productDescription, productName, productSize } from "@/lib/product-translations";
 import { quoteOrder, shippingSettings } from "@/lib/pricing";
 import type { Promo } from "@/lib/operations";
+import { stockScarcity } from "@/lib/merchandising";
 import type { ConcernId } from "@/lib/concerns";
 
 type Cart = Record<number, number>;
@@ -165,13 +167,28 @@ export default function Store({ products, s, canOrder, promos, reviewSummaries =
   /** Master feature breakers: all default to enabled for backward compatibility. */
   const cardVisible = s.enableCardPayment !== "false" && s.featureStripe !== "false";
   const codVisible = s.featureCod !== "false";
+  const router = useRouter();
   const orderingActive = s.featureCheckout !== "false" && (cardVisible || codVisible) && (canOrder || s.enableOrdering === "true");
   const payByCard = cardVisible && (!codVisible || payment === "card");
+  /**
+   * Ultra-short two-tier scarcity counter, identical to the product page:
+   *   · 3–5 left → "Only 4 left"
+   *   · 1–2 left → "Only 2 left — order now before it's gone"
+   * Nothing is reserved by the bag; the live units are claimed at checkout by the first shopper
+   * who completes it.
+   */
   const stockLabel = (stock: number | null) => {
     if (stock === 0) return t("avail.out");
     if (stock === null) return t("avail.request");
-    if (stock <= 10 && s.featureLowStockCounter !== "false") return lang === "ar" ? `متبقي ${stock} قطع فقط` : `Only ${stock} left in stock`;
+    const scarcity = s.featureLowStockCounter !== "false" ? stockScarcity(stock) : null;
+    if (scarcity) return lang === "ar" ? scarcity.ar : scarcity.en;
     return lang === "ar" ? "متوفر" : "In Stock";
+  };
+  /** The scarcity sentence for a bag line, or "" when the product is comfortable. */
+  const bagScarcity = (stock: number | null) => {
+    if (s.featureLowStockCounter === "false") return "";
+    const scarcity = stockScarcity(stock);
+    return scarcity ? (lang === "ar" ? scarcity.ar : scarcity.en) : "";
   };
   useEffect(() => {
     if (!codVisible && cardVisible) setPayment("card");
@@ -422,6 +439,9 @@ export default function Store({ products, s, canOrder, promos, reviewSummaries =
         // The Stripe key is not set yet: invite the customer to finish with Cash on Delivery instead.
         if (payByCard && data.code === "STRIPE_NOT_CONFIGURED") setCardNotice(true);
         else setOrderError(data.error || t("error.saveOrder"));
+        // FIRST TO COMPLETE CHECKOUT WINS: another shopper took the last units. Re-read the live
+        // stock so the bag and the cards show the real remaining count straight away.
+        if (response.status === 409) router.refresh();
         return;
       }
       if (payByCard) {
@@ -583,7 +603,7 @@ export default function Store({ products, s, canOrder, promos, reviewSummaries =
                       </>
                     )}
                   </p>
-                  <p className="mt-1 text-[11px] text-[var(--dark)]/70">{stockLabel(p.stock)}</p>
+                  <p className={`mt-1 text-[11px] ${stockScarcity(p.stock) ? "font-semibold text-[#b4532a]" : "text-[var(--dark)]/70"}`}>{stockLabel(p.stock)}</p>
                   <div className="mt-auto pt-3">
                     {orderingActive ? <>
                       <span className="block text-sm font-semibold tabular-nums sm:text-base" dir="ltr">{fmt(p.price)}</span>
@@ -656,6 +676,9 @@ export default function Store({ products, s, canOrder, promos, reviewSummaries =
                       <div className="min-w-0 flex-1">
                         <p className="text-[9px] uppercase tracking-widest text-[var(--primary)]">{p.brand}</p>
                         <p className="mt-0.5 text-xs font-medium leading-5">{productName(p, lang)}</p>
+                        {bagScarcity(p.stock) && (
+                          <p className="mt-0.5 text-[10.5px] font-semibold text-[#b4532a]">{bagScarcity(p.stock)}</p>
+                        )}
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs">{fmt(p.price * qty)}</span>
                           <div className="flex items-center gap-2 text-xs">

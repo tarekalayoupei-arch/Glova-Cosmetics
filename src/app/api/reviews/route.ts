@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getAdminActor } from "@/lib/admin-auth";
 import {
   getReviews,
+  normalizePhoneDigits,
   resolveReviewOrder,
   REVIEW_SKIN_TYPES,
   saveReviews,
@@ -79,7 +80,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `Please write between 3 and ${MAX_COMMENT} characters.` }, { status: 400 });
   }
   if (skinType && !SKIN_TYPES.has(skinType)) return NextResponse.json({ error: "Unknown skin type." }, { status: 400 });
-  if (!orderId && !lookup.trim()) return NextResponse.json({ error: "Please provide your phone, e-mail or order number." }, { status: 400 });
+  // Manual verification is PHONE NUMBER ONLY: the number the customer used on their order.
+  const phoneDigits = normalizePhoneDigits(lookup);
+  if (!orderId && !lookup.trim()) {
+    return NextResponse.json({ error: "Please enter the phone number you used on your order." }, { status: 400 });
+  }
+  if (!orderId && (phoneDigits.length < 7 || phoneDigits.length > 15)) {
+    return NextResponse.json({ error: "Please enter a valid phone number, e.g. +971 50 123 4567." }, { status: 400 });
+  }
 
   const eligibility = await resolveReviewOrder({ productId, orderId: orderId > 0 ? orderId : undefined, lookup });
   if (!eligibility.eligible || !eligibility.orderId) {
@@ -90,7 +98,7 @@ export async function POST(req: Request) {
           ? "That order does not contain this product."
           : eligibility.reason === "already_reviewed"
             ? "Thank you — this order has already reviewed this product."
-            : "We could not find a delivered order with that phone, e-mail or order number.";
+            : "We could not find a delivered order with that phone number for this product.";
     return NextResponse.json({ error: message, reason: eligibility.reason }, { status: 403 });
   }
 

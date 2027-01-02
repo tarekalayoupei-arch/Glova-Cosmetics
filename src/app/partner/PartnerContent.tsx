@@ -85,14 +85,18 @@ function Track({ kind }: { kind: Kind }) {
     }
   }
 
-  const heading = buyer ? "partner.buyers" : "partner.suppliers";
-  const card = buyer ? "border border-[#dfc1b5]/60 bg-white shadow-xs" : "border border-[#dfc1b5]/40 bg-[#f4e2db]";
+  const heading = buyer ? "partner.buyers" : supplier ? "partner.suppliers" : "partner.contact";
+  const card = buyer
+    ? "border border-[#dfc1b5]/60 bg-white shadow-xs"
+    : supplier
+      ? "border border-[#dfc1b5]/40 bg-[#f4e2db]"
+      : "border border-[#dfc1b5]/60 bg-white shadow-xs";
   const placeholder = buyer ? "partner.buyers.placeholder" : supplier ? "partner.suppliers.placeholder" : "enquiry.placeholderGeneral";
 
   return (
-    <section aria-labelledby={`${kind}-title`} className={`mx-auto w-full max-w-3xl rounded-2xl ${card} p-6 sm:p-8`}>
+    <section aria-labelledby={`${kind}-title`} className={`w-full rounded-2xl ${card} p-5 sm:p-6`}>
       <p className="text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)] rtl:tracking-normal">{t(`${heading}.eyebrow` as const)}</p>
-      <h2 id={`${kind}-title`} className="mt-2 font-serif text-3xl italic leading-tight text-[var(--primary)]">{t(`${heading}.title` as const)}</h2>
+      <h2 id={`${kind}-title`} className="mt-1.5 font-serif text-2xl italic leading-snug text-[var(--primary)] sm:text-[28px]">{t(`${heading}.title` as const)}</h2>
       <p className="mt-2 max-w-2xl text-sm font-light leading-7">{t(`${heading}.text` as const)}</p>
       <form onSubmit={submit} className="mt-6 space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -142,12 +146,82 @@ export default function PartnerContent({ s, initialType }: { s: SiteSettings; in
         <h1 className="font-serif text-4xl italic leading-tight text-[var(--primary)] sm:text-5xl">{mode === "general" ? pick(s.contactPageTitle, s.contactPageTitleAr) : pick(s.partnerPageTitle, s.partnerPageTitleAr)}</h1>
         <p className="mt-4 text-sm font-light leading-7">{mode === "general" ? pick(s.contactPageSubtitle, s.contactPageSubtitleAr) : pick(s.partnerText, s.partnerTextAr)}</p>
       </div>
-      {/* Wholesale buyers come first; Korean brands and manufacturers have their own form below. */}
-      <div className="mt-10 space-y-10">
-        {mode === "general" && <Track kind="contact" />}
-        <Track kind="buyer" />
-        <Track kind="supplier" />
-      </div>
+      {mode === "general" ? (
+        /* Contact Us: ONE general-enquiry form side by side with a clean info card (e-mail only). */
+        <div className="mt-10 grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+          <Track kind="contact" />
+          <ContactInfoCard s={s} />
+        </div>
+      ) : (
+        /* Partner With Us: wholesale buyers and Korean brands, side by side on desktop. */
+        <div className="mt-10 grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+          <Track kind="buyer" />
+          <Track kind="supplier" />
+        </div>
+      )}
     </main>
+  );
+}
+
+/**
+ * Contact Us info card. Company e-mail ONLY — no phone or WhatsApp numbers are published here.
+ * The address and the two quick links keep the page useful without duplicating the forms.
+ */
+function ContactInfoCard({ s }: { s: SiteSettings }) {
+  const { t, lang } = useLang();
+  const pick = (en: string, ar: string) => (lang === "ar" && ar.trim() ? ar : en);
+  const email = s.contactEmail || "info@glova.ae";
+  const rows: { label: string; value: string; href?: string }[] = [
+    { label: pick("Company e-mail", "بريد الشركة"), value: email, href: `mailto:${email}` },
+    { label: pick("Location", "الموقع"), value: pick("Business Bay, Dubai, United Arab Emirates", "الخليج التجاري، دبي، الإمارات العربية المتحدة") },
+    { label: pick("Company", "الشركة"), value: "Glova Swiss General Trading L.L.C" },
+  ];
+  return (
+    <aside aria-labelledby="contact-info-title" className="w-full rounded-2xl border border-[#dfc1b5]/60 bg-[#f4e2db] p-5 sm:p-6">
+      <p className="text-[10px] font-medium uppercase tracking-[0.25em] text-[var(--primary)] rtl:tracking-normal">
+        {pick("Contact details", "بيانات التواصل")}
+      </p>
+      <h2 id="contact-info-title" className="mt-1.5 font-serif text-2xl italic leading-snug text-[var(--primary)] sm:text-[28px]">
+        {pick("We usually reply within one business day", "نرد عادة خلال يوم عمل واحد")}
+      </h2>
+      <p className="mt-2 text-sm font-light leading-7">
+        {pick(
+          "For order help, product availability or delivery questions, message us — our Dubai team answers every enquiry by e-mail.",
+          "للمساعدة في الطلبات أو توفر المنتجات أو الاستفسار عن التوصيل، راسلنا — يجيب فريقنا في دبي على كل استفسار عبر البريد الإلكتروني.",
+        )}
+      </p>
+
+      <dl className="mt-5 space-y-3">
+        {rows.map((row) => (
+          <div key={row.label} className="rounded-xl border border-[#dfc1b5]/70 bg-white px-4 py-3">
+            <dt className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--primary)] rtl:tracking-normal">{row.label}</dt>
+            <dd className="mt-1 text-sm text-[var(--dark)]" dir="auto">
+              {row.href ? (
+                <a href={row.href} className="font-medium text-[var(--primary)] underline underline-offset-4" dir="ltr">
+                  {row.value}
+                </a>
+              ) : (
+                row.value
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      <div className="mt-5 grid gap-2 sm:grid-cols-2">
+        <a
+          href="/wholesale"
+          className="rounded-xl border border-[var(--dark)] px-4 py-3 text-center text-xs font-semibold text-[var(--dark)] transition hover:bg-[var(--dark)] hover:text-white"
+        >
+          {pick("Wholesale & B2B rate card", "الجملة وبطاقة أسعار B2B")}
+        </a>
+        <a
+          href="/partner?type=wholesale"
+          className="rounded-xl bg-[var(--dark)] px-4 py-3 text-center text-xs font-semibold text-white transition hover:bg-[var(--primary)]"
+        >
+          {t("nav.partner")}
+        </a>
+      </div>
+    </aside>
   );
 }

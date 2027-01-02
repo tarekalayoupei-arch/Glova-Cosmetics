@@ -103,3 +103,4 @@ export default function AboutContent({ s }: { s: SiteSettings }) {
     </main>
   );
 }
+

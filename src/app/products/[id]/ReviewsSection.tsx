@@ -270,7 +270,7 @@ export default function ReviewsSection({ productId, initialReviews, initialSumma
           </div>
           <p className="mt-2 text-xs text-[var(--dark)]/65">
             {total === 0
-              ? label("No reviews yet — be the first", "لا توجد مراجعات — كن الأول")
+              ? label("No reviews yet — be the first verified buyer to review", "لا توجد مراجعات بعد — كن أول مشترٍ موثق يكتب مراجعة")
               : label(`${total} verified review${total === 1 ? "" : "s"}`, `${total} مراجعة موثقة`)}
           </p>
         </div>
@@ -417,7 +417,7 @@ export default function ReviewsSection({ productId, initialReviews, initialSumma
       <div className="mt-6 space-y-3">
         {reviews.length === 0 ? (
           <p className="rounded-xl border border-dashed border-[var(--line)] bg-white px-4 py-8 text-center text-sm text-[var(--dark)]/60">
-            {label("No reviews yet for this product — yours will be the first.", "لا توجد مراجعات لهذا المنتج بعد — مراجعتك ستكون الأولى.")}
+            {label("No reviews yet — be the first verified buyer to review", "لا توجد مراجعات بعد — كن أول مشترٍ موثق يكتب مراجعة")}
           </p>
         ) : (
           reviews.map((review) => {

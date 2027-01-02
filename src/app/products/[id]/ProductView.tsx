@@ -507,6 +507,9 @@ export default function ProductView({
         </aside>
       </section>
 
+      {/* Customer Reviews & Feedback — ALWAYS rendered on every product page, directly below the
+          product details/description. There is no feature flag or conditional here: an empty catalogue
+          still shows the "No reviews yet" state together with the review submission box. */}
       <ReviewsSection productId={product.id} initialReviews={reviews} initialSummary={reviewSummary} />
 
       <RelatedProducts items={related} currency={settings.currency} canOrder={orderingActive} showRatings={settings.featureRatings !== "false"} reviewSummaries={reviewSummaries} />
